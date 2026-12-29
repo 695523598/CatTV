@@ -32,6 +32,19 @@ object HomeSettings {
         RoundGrid,
     }
 
+    /** 评分图标种类（设置格子与徽章行共用），label 与 MdbListApi.Rating.label 对应。 */
+    enum class RatingBadgeKind(val key: String, val label: String) {
+        Age("age", "分级"),
+        IMDb("imdb", "IMDb"),
+        TMDB("tmdb", "TMDB"),
+        Douban("douban", "豆瓣"),
+        Trakt("trakt", "Trakt"),
+        Tomatoes("tomatoes", "烂番茄"),
+        Popcorn("popcorn", "爆米花"),
+        MC("mc", "MC"),
+    }
+
+
     private const val KEY_LAYOUT = "home_layout"
 
     private val defaultLayout: HomeLayout =
@@ -88,6 +101,75 @@ object HomeSettings {
     private val mutableCategoryStyle = MutableStateFlow(categoryStyle)
 
     val categoryStyleFlow: StateFlow<CategoryStyle> = mutableCategoryStyle
+
+    private const val KEY_RATING_BADGE_SCALE = "rating_badge_scale_percent"
+    private const val KEY_RATING_BADGE_ORDER = "rating_badge_order"
+    private const val KEY_RATING_BADGE_HIDDEN = "rating_badge_hidden"
+
+    /** 评分图标大小百分比，60–160、步进 10，默认 100 = 原大小。 */
+    var ratingBadgeScalePercent: Int
+        get() = KV.get(KEY_RATING_BADGE_SCALE, 100).coerceIn(60, 160)
+        set(value) {
+            val snapped = ((value.coerceIn(60, 160) + 5) / 10) * 10
+            KV.put(KEY_RATING_BADGE_SCALE, snapped)
+            mutableRatingBadgeScalePercent.value = snapped
+        }
+
+    private val mutableRatingBadgeScalePercent = MutableStateFlow(ratingBadgeScalePercent)
+
+    val ratingBadgeScalePercentFlow: StateFlow<Int> = mutableRatingBadgeScalePercent
+
+    private fun parseKinds(stored: String): List<RatingBadgeKind> =
+        stored.split(",").mapNotNull { key ->
+            RatingBadgeKind.entries.firstOrNull { it.key == key.trim() }
+        }.distinct()
+
+    /** 评分图标顺序，未存/存坏时回默认顺序，缺的种类补到末尾。 */
+    var ratingBadgeOrder: List<RatingBadgeKind>
+        get() {
+            val stored = parseKinds(KV.get(KEY_RATING_BADGE_ORDER, ""))
+            return stored + RatingBadgeKind.entries.filter { it !in stored }
+        }
+        set(value) {
+            val normalized = value.distinct() +
+                RatingBadgeKind.entries.filter { it !in value }
+            KV.put(KEY_RATING_BADGE_ORDER, normalized.joinToString(",") { it.key })
+            mutableRatingBadgeOrder.value = normalized
+        }
+
+    private val mutableRatingBadgeOrder = MutableStateFlow(ratingBadgeOrder)
+
+    val ratingBadgeOrderFlow: StateFlow<List<RatingBadgeKind>> = mutableRatingBadgeOrder
+
+    /** 隐藏的评分图标种类。 */
+    var ratingBadgeHidden: Set<RatingBadgeKind>
+        get() = parseKinds(KV.get(KEY_RATING_BADGE_HIDDEN, "")).toSet()
+        set(value) {
+            KV.put(KEY_RATING_BADGE_HIDDEN, value.joinToString(",") { it.key })
+            mutableRatingBadgeHidden.value = value
+        }
+
+    private val mutableRatingBadgeHidden = MutableStateFlow(ratingBadgeHidden)
+
+    val ratingBadgeHiddenFlow: StateFlow<Set<RatingBadgeKind>> = mutableRatingBadgeHidden
+
+    fun toggleRatingBadge(kind: RatingBadgeKind) {
+        ratingBadgeHidden = ratingBadgeHidden.toMutableSet().apply {
+            if (!add(kind)) remove(kind)
+        }
+    }
+
+    /** 把 kind 移到顺序中的 targetIndex 处（长按拖动排序用），即时保存。 */
+    fun moveRatingBadge(kind: RatingBadgeKind, targetIndex: Int) {
+        val order = ratingBadgeOrder.toMutableList()
+        val from = order.indexOf(kind)
+        if (from < 0) return
+        val to = targetIndex.coerceIn(0, order.lastIndex)
+        if (from == to) return
+        order.removeAt(from)
+        order.add(to, kind)
+        ratingBadgeOrder = order
+    }
 
     private fun smallestWidthDp(): Int =
         AppContextHolder.context()?.resources?.configuration?.smallestScreenWidthDp ?: 0
