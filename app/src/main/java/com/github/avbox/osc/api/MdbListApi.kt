@@ -72,20 +72,20 @@ object MdbListApi {
             val value = item.doubleOrNull("value") ?: item.doubleOrNull("score") ?: continue
             if (value <= 0.0) continue
             val rating = when (source) {
-                "imdb" -> Rating("IMDb", oneDecimal(value))
-                "tmdb" -> Rating("TMDB", oneDecimal(value))
-                "trakt" -> Rating("Trakt", oneDecimal(if (value > 10.0) value / 10.0 else value))
+                "imdb" -> Rating("IMDb", oneDecimal(foldToTen(value)))
+                "tmdb" -> Rating("TMDB", oneDecimal(foldToTen(value)))
+                "trakt" -> Rating("Trakt", oneDecimal(foldToTen(value)))
                 "tomatoes", "rotten", "rottentomatoes", "rt" ->
                     Rating("烂番茄", percentText(value))
                 "popcorn", "tomatoesaudience", "audience" ->
                     Rating("爆米花", percentText(value))
                 "metacritic", "meta" -> Rating("MC", value.toInt().toString())
-                "letterboxd" -> Rating("Letterboxd", oneDecimal(value))
+                // Letterboxd 参考图没有，不显示
                 else -> continue
             }
             byLabel.putIfAbsent(rating.label, rating)
         }
-        val order = listOf("IMDb", "TMDB", "Trakt", "烂番茄", "爆米花", "MC", "Letterboxd")
+        val order = listOf("IMDb", "TMDB", "Trakt", "烂番茄", "爆米花", "MC")
         return byLabel.values.sortedBy { order.indexOf(it.label) }
     }
 
@@ -109,6 +109,9 @@ object MdbListApi {
         }
         return text.uppercase(Locale.US)
     }
+
+    // MDBList 的 tmdb/trakt 实际回 0-100（如 79.0），折成 0-10 一位小数（7.9）
+    private fun foldToTen(value: Double): Double = if (value > 10.0) value / 10.0 else value
 
     private fun percentText(value: Double): String =
         if (value <= 10.0) "${(value * 10).toInt()}%" else "${value.toInt()}%"

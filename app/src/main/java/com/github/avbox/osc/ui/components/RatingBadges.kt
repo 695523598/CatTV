@@ -42,8 +42,8 @@ fun RatingBadgesRow(
 ) {
     if (badges.isEmpty() && ageRating.isNullOrEmpty()) return
     FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
         modifier = modifier.fillMaxWidth(),
     ) {
         if (!ageRating.isNullOrEmpty()) {
@@ -58,21 +58,24 @@ fun RatingBadgesRow(
 /** 分级徽章：年龄段实色块 + 白底分级名左右拼合；分级名拿不到就只显示年龄段。 */
 @Composable
 internal fun AgeRatingBadge(ageRating: String) {
-    // 年龄段配色仿截图分级制：0+ 绿、12+ 黄、18+ 红，其余橙
+    // 年龄段配色+分级名按区间映射（7+ 属保护级，不再误标限制级）
+    val ageNumber = ageRating.filter { it.isDigit() }.toIntOrNull()
     val ageColor = when {
-        ageRating.startsWith("0") -> Color(0xFF00B51D)
-        ageRating.startsWith("12") -> Color(0xFFF5C518)
-        ageRating.startsWith("18") -> Color(0xFFE5484D)
-        else -> Color(0xFFF29900)
+        ageNumber == null -> Color(0xFFF29900)
+        ageNumber < 6 -> Color(0xFF00B51D)
+        ageNumber < 12 -> Color(0xFFF29900)
+        ageNumber < 15 -> Color(0xFFF5C518)
+        ageNumber < 18 -> Color(0xFFF29900)
+        else -> Color(0xFFE5484D)
     }
-    val ageTextColor = if (ageRating.startsWith("12")) Color.Black else Color.White
-    val ageName = when (ageRating.trim()) {
-        "0+", "0" -> "普遍级"
-        "6+", "6" -> "保护级"
-        "12+", "12" -> "辅12级"
-        "15+", "15" -> "辅15级"
-        "18+", "18" -> "限制级"
-        else -> null
+    val ageTextColor = if (ageNumber != null && ageNumber in 12..14) Color.Black else Color.White
+    val ageName = when {
+        ageNumber == null -> null
+        ageNumber < 6 -> "普遍级"
+        ageNumber < 12 -> "保护级"
+        ageNumber < 15 -> "辅12级"
+        ageNumber < 18 -> "辅15级"
+        else -> "限制级"
     }
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -81,7 +84,7 @@ internal fun AgeRatingBadge(ageRating: String) {
         Box(
             modifier = Modifier
                 .background(ageColor)
-                .padding(horizontal = 5.dp, vertical = 2.dp),
+                .padding(horizontal = 4.dp, vertical = 1.dp),
         ) {
             Text(
                 text = ageRating,
@@ -95,7 +98,7 @@ internal fun AgeRatingBadge(ageRating: String) {
             Box(
                 modifier = Modifier
                     .background(Color.White)
-                    .padding(horizontal = 5.dp, vertical = 2.dp),
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
             ) {
                 Text(
                     text = ageName,
@@ -126,7 +129,6 @@ private fun ratingBadgeStyle(label: String): RatingBadgeStyle = when (label) {
     "烂番茄" -> RatingBadgeStyle("🍅", Color.Transparent, Color.White, emoji = true)
     "爆米花" -> RatingBadgeStyle("🍿", Color.Transparent, Color.White, emoji = true)
     "MC" -> RatingBadgeStyle("MC", Color(0xFF66CC33), Color.White)
-    "Letterboxd" -> RatingBadgeStyle("LB", Color(0xFF40BCF4), Color.White)
     else -> RatingBadgeStyle(label, Color(0xFF555555), Color.White)
 }
 
@@ -138,13 +140,13 @@ private fun SolidRatingBadge(badge: MdbListApi.Rating) {
         when {
             style.emoji -> Text(
                 text = style.label,
-                fontSize = 15.sp,
+                fontSize = 13.sp,
                 maxLines = 1,
             )
 
             style.circle -> Box(
                 modifier = Modifier
-                    .size(19.dp)
+                    .size(16.dp)
                     .clip(CircleShape)
                     .background(style.badgeColor),
                 contentAlignment = Alignment.Center,
@@ -162,7 +164,7 @@ private fun SolidRatingBadge(badge: MdbListApi.Rating) {
                 modifier = Modifier
                     .clip(RoundedCornerShape(4.dp))
                     .background(style.badgeColor)
-                    .padding(horizontal = 5.dp, vertical = 2.dp),
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
             ) {
                 Text(
                     text = style.label,
@@ -179,17 +181,17 @@ private fun SolidRatingBadge(badge: MdbListApi.Rating) {
             fontWeight = FontWeight.Bold,
             color = Color.White,
             maxLines = 1,
-            modifier = Modifier.padding(start = 4.dp),
+            modifier = Modifier.padding(start = 3.dp),
         )
     }
 }
 
 // 徽章字号偏小紧凑（仿截图不大不小的比例），不跟随主题大字号
-private val BadgeLabelStyle = TextStyle(fontSize = 11.sp, lineHeight = 14.sp)
+private val BadgeLabelStyle = TextStyle(fontSize = 10.sp, lineHeight = 12.sp)
 
 private val BadgeValueStyle = TextStyle(
-    fontSize = 13.sp,
-    lineHeight = 16.sp,
+    fontSize = 12.sp,
+    lineHeight = 14.sp,
     shadow = Shadow(
         color = Color.Black.copy(alpha = 0.55f),
         offset = Offset(0f, 1f),

@@ -183,7 +183,7 @@ fun HomePage(
             ?.takeIf { homeLayout == HomeSettings.HomeLayout.Horizontal }
             ?.let { Color(HomeBackdrop.surfaceOf(it, darkTheme)) }
             ?: MaterialTheme.colorScheme.surfaceContainer,
-        animationSpec = tween(200),
+        animationSpec = tween(600),
         label = "homeBackdrop",
     )
 

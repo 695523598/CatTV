@@ -266,8 +266,14 @@ fun HeroSpotlight(
 @Composable
 private fun HeroSpotlightCaption(video: Movie.Video, ratings: RatingLookup.Result?) {
     val logoPath = ratings?.logoPath
-    if (!logoPath.isNullOrEmpty()) {
-        HeroSpotlightLogoTitle(title = video.name ?: "", logoPath = logoPath)
+    // logo 图加载失败时回退文字标题，别留空白
+    var logoFailed by remember(logoPath) { mutableStateOf(false) }
+    if (!logoPath.isNullOrEmpty() && !logoFailed) {
+        HeroSpotlightLogoTitle(
+            title = video.name ?: "",
+            logoPath = logoPath,
+            onError = { logoFailed = true },
+        )
     } else {
         Text(
             text = video.name ?: "",
@@ -335,7 +341,7 @@ private fun HeroSpotlightCaption(video: Movie.Video, ratings: RatingLookup.Resul
 
 /** 艺术字标题：TMDB 官方 logo 图居中显示，底层垫一层黑色剪影当阴影，压亮海报也可读。 */
 @Composable
-private fun HeroSpotlightLogoTitle(title: String, logoPath: String) {
+private fun HeroSpotlightLogoTitle(title: String, logoPath: String, onError: () -> Unit = {}) {
     val model = TmdbImages.logoUrl(logoPath)
     Box(
         modifier = Modifier
@@ -356,6 +362,7 @@ private fun HeroSpotlightLogoTitle(title: String, logoPath: String) {
             model = model,
             contentDescription = title,
             contentScale = ContentScale.Fit,
+            onError = { onError() },
             modifier = Modifier.fillMaxSize(),
         )
     }

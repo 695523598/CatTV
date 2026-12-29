@@ -627,7 +627,11 @@ object TmdbApi {
 
         override suspend fun logos(apiKey: String, apiBaseUrl: String, mediaType: String, id: Int): List<String> {
             val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/" + mediaType + "/" + id + "/" + IMAGES_PATH
-            val response = Http.getRaw(url, authInit(apiKey))
+            // 必须带 include_image_language，否则 TMDB 只回默认语言图片，
+            // 中文 logo 没有时英文/无语言艺术字也拿不到（parseLogoPaths 已按 zh>en>null 排序）
+            val response = Http.getRaw(url, authInit(apiKey) {
+                params("include_image_language", "zh,en,null")
+            })
             val text = String(response.body, Charsets.UTF_8)
             if (response.code !in HTTP_SUCCESS_MIN..HTTP_SUCCESS_MAX) {
                 AppLog.i("echo-tmdb http path=logos code=${response.code} body=${text.take(180)}")
@@ -649,7 +653,27 @@ object TmdbApi {
                 AppLog.i("echo-tmdb http path=detail code=${response.code} body=${text.take(180)}")
                 throw HttpException(response.code)
             }
-            return parseDetail(text)
+            val detail = parseDetail(text)
+            // 中文简介为空时用英文简介兜底，海报/详情页至少有简介可显示
+            if (detail != null && detail.overview.isBlank() &&
+                !searchLanguage().startsWith("en")
+            ) {
+                try {
+                    val enResponse = Http.getRaw(url, authInit(apiKey) {
+                        params("language", LANGUAGE_EN)
+                    })
+                    val enText = String(enResponse.body, Charsets.UTF_8)
+                    if (enResponse.code in HTTP_SUCCESS_MIN..HTTP_SUCCESS_MAX) {
+                        val enOverview = parseDetail(enText)?.overview.orEmpty()
+                        if (enOverview.isNotBlank()) {
+                            return detail.copy(overview = enOverview)
+                        }
+                    }
+                } catch (e: Exception) {
+                    AppLog.i("echo-tmdb detail en-overview fail id=$id msg=" + e.message)
+                }
+            }
+            return detail
         }
 
         override suspend fun person(apiKey: String, apiBaseUrl: String, id: Int): TmdbPerson? {

@@ -46,6 +46,8 @@ object RatingLookup {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val cache = ConcurrentHashMap<String, Result>()
+    // 不完整结果（缺 logo/简介）的缓存时间，过期后允许重试，避免空结果长期粘住
+    private val incompleteAt = ConcurrentHashMap<String, Long>()
     private val inFlight = ConcurrentHashMap<String, Deferred<Result>>()
 
     private fun cacheKey(name: String, altName: String?, year: Int, apiKey: String): String =
@@ -55,7 +57,10 @@ object RatingLookup {
     fun cached(name: String?, altName: String?, year: Int): Result? {
         if (name.isNullOrBlank()) return empty
         val apiKey = KV.get(KVKeys.MDBLIST_API_KEY, "").trim()
-        return cache[cacheKey(name, altName, year, apiKey)]
+        val key = cacheKey(name, altName, year, apiKey)
+        val hit = cache[key] ?: return null
+        // 缺 logo/简介且已过重试间隔时当未缓存，触发重新查询
+        return if (isIncomplete(hit) && retryDue(key)) null else hit
     }
 
     /** 查评分：先看缓存，没缓存才发请求。失败/超时返回空结果，不抛异常。 */
@@ -63,7 +68,7 @@ object RatingLookup {
         if (name.isNullOrBlank()) return empty
         val apiKey = KV.get(KVKeys.MDBLIST_API_KEY, "").trim()
         val key = cacheKey(name, altName, year, apiKey)
-        cache[key]?.let { return it }
+        cache[key]?.takeIf { !(isIncomplete(it) && retryDue(key)) }?.let { return it }
         val deferred = inFlight.computeIfAbsent(key) {
             scope.async { fetch(name, altName, year, apiKey, key) }
         }
@@ -143,8 +148,24 @@ object RatingLookup {
         }
         // 超时不缓存，下次停稳还能重试；正常完成（含查不到）才写缓存
         if (result == null) return empty
-        if (cache.size > 256) cache.clear()
+        if (cache.size > 256) {
+            cache.clear()
+            incompleteAt.clear()
+        }
         cache[key] = result
+        if (isIncomplete(result)) incompleteAt[key] = System.currentTimeMillis()
+        else incompleteAt.remove(key)
         return result
     }
+
+    /** logo 或简介缺失视为不完整（评分徽章不算，有些片本来就没有）。 */
+    private fun isIncomplete(result: Result): Boolean =
+        result.logoPath.isNullOrEmpty() || result.overview.isNullOrBlank()
+
+    private fun retryDue(key: String): Boolean {
+        val at = incompleteAt[key] ?: return true
+        return System.currentTimeMillis() - at > INCOMPLETE_RETRY_MS
+    }
+
+    private const val INCOMPLETE_RETRY_MS = 60_000L
 }
