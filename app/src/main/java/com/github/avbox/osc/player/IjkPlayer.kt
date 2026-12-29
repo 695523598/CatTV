@@ -245,7 +245,7 @@ class IjkPlayer(context: Context) : KernelPlayer() {
     }
 
     override val speed: Float
-        get() = runCatching { player?.getSpeed() }.getOrNull() ?: pendingSpeed
+        get() = pendingSpeed
 
     override val tcpSpeed: Long
         get() = runCatching { player?.tcpSpeed }.getOrNull() ?: 0L
