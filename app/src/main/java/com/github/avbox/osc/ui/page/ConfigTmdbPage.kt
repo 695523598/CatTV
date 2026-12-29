@@ -13,6 +13,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.res.stringResource
@@ -126,6 +128,20 @@ fun ConfigTmdbScreen(
                 }
             }
         }
+        // 评分状态提示：豆瓣无 key 独立显示；IMDb/TMDB/烂番茄等需要
+        // TMDB 开关打开+填 TMDB key（拿 tmdb id）且填 MDBList key，三样缺一不出
+        val ratingHint = when {
+            !state.enabled -> R.string.rating_hint_tmdb_off
+            state.apiKey.isBlank() -> R.string.rating_hint_tmdb_key_missing
+            state.mdblistApiKey.isBlank() -> R.string.rating_hint_mdb_key_missing
+            else -> R.string.rating_hint_ready
+        }
+        Text(
+            text = stringResource(ratingHint),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
         SettingsGroup(title = null) {
             SettingsCard(SettingsCardPosition.SINGLE) {
                 TmdbTextField(

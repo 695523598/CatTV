@@ -10,6 +10,10 @@ data class TmdbSearchHit(
     val year: Int,
     val posterPath: String,
     val originalLanguage: String? = null,
+    // 匹配打分用：热度/评分/投票数，旧缓存 JSON 缺字段时 Gson 给 0，兼容
+    val popularity: Double = 0.0,
+    val voteAverage: Double = 0.0,
+    val voteCount: Int = 0,
 )
 
 data class TmdbCastMember(

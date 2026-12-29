@@ -80,14 +80,14 @@ object TmdbApi {
     private val TITLE_INVISIBLE = Regex("[\u200B-\u200F\u2060\uFEFF\u00AD]") // i18n: keep(片名清洗词表)
 
     private val TITLE_TRAILING_LABEL = Regex(
-        """\s*(?:更新至\d+集|连载至\d+集|杜比视界|杜比全景声|全景声|中英双字|国语版|粤语版|台版|港版|日版|美版|英版|韩版|泰版|未删减|无删减|删减版|修复版|加长版|导演剪辑版|完结|国语|粤语|英语|中字|双语|原声|高清|超清|蓝光|真彩|臻彩|帧享|巨幕|高帧|高码|无水印|HDR|2160P|1080I|1080P|720P|4K|8K|HD|H\.265|H265|HEVC|X265|X264|60帧|120帧|60FPS|120FPS|杜比)$""", // i18n: keep(片名清洗词表)
+        """\s*(?:更新至\d+集|连载至\d+集|第\d+集|全\d+集|抢先版|抢先|HDTC|HDTS|TC版|TS版|CAM版|枪版|杜比视界|杜比全景声|全景声|中英双字|国语版|粤语版|台版|港版|日版|美版|英版|韩版|泰版|未删减|无删减|删减版|修复版|加长版|导演剪辑版|完结版|全集|完结|国语|粤语|英语|中字|中英字幕|双字|双语|原声|高清|超清|蓝光|真彩|臻彩|帧享|巨幕|高帧|高码|无水印|HDR|2160P|1080I|1080P|720P|4K|8K|HD|H\.265|H265|HEVC|X265|X264|60帧|120帧|60FPS|120FPS|杜比)$""", // i18n: keep(片名清洗词表)
         RegexOption.IGNORE_CASE,
     )
 
     private val TITLE_BRACKETS = Regex("""[\[【][^\]】]*[\]】]""")
 
     private val TITLE_LABEL_PARENS = Regex(
-        """[（(]\s*(?:\d{4}|国语版|粤语版|台版|港版|日版|美版|韩版|未删减|无删减|删减版|修复版|导演剪辑版|加长版|杜比视界|杜比|全景声|真彩|臻彩|帧享|巨幕|高帧|高码|无水印|国语|粤语|英语|中字|双语|高清|蓝光|全集|完结|抢先版|HDR|4K|8K|HD|BD|TS|TC|DVD|WEB-?DL|BluRay|REMUX|H\.?265|X265|X264|HEVC)\s*[)）]""", // i18n: keep(片名清洗词表)
+        """[（(]\s*(?:\d{4}|国语版|粤语版|台版|港版|日版|美版|韩版|未删减|无删减|删减版|修复版|导演剪辑版|加长版|杜比视界|杜比|全景声|真彩|臻彩|帧享|巨幕|高帧|高码|无水印|国语|粤语|英语|中字|双语|高清|蓝光|全集|完结|抢先版|抢先|中英双字|双字|HDR|4K|8K|HD|BD|TS|TC|DVD|WEB-?DL|BluRay|REMUX|H\.?265|X265|X264|HEVC)\s*[)）]""", // i18n: keep(片名清洗词表)
         RegexOption.IGNORE_CASE,
     )
 
@@ -130,6 +130,95 @@ object TmdbApi {
         '九' to 9,
     )
 
+
+    // 常用繁简对照（只覆盖片名高频字）：源站繁体片名与 TMDB 简体标题对齐用，
+    // 两侧都过一遍，简体标题不受影响。没有现成 OpenCC 表，小表够用。
+    private val TRAD_TO_SIMP = mapOf(
+        '愛' to '爱', '國' to '国', '語' to '语', '劇' to '剧', '場' to '场', '戰' to '战',
+        '爭' to '争', '夢' to '梦', '龍' to '龙', '鳳' to '凤', '俠' to '侠', '劍' to '剑',
+        '靈' to '灵', '魂' to '魂', '殺' to '杀', '死' to '死', '惡' to '恶', '魔' to '魔',
+        '聖' to '圣', '傳' to '传', '說' to '说', '話' to '话', '記' to '记', '錄' to '录',
+        '實' to '实', '現' to '现', '時' to '时', '間' to '间', '長' to '长', '門' to '门',
+        '開' to '开', '關' to '关', '風' to '风', '雲' to '云', '電' to '电', '視' to '视',
+        '影' to '影', '動' to '动', '畫' to '画', '書' to '书', '寫' to '写', '讀' to '读',
+        '聽' to '听', '見' to '见', '覺' to '觉', '戀' to '恋', '歡' to '欢', '樂' to '乐',
+        '憂' to '忧', '傷' to '伤', '淚' to '泪', '笑' to '笑', '哭' to '哭', '紅' to '红',
+        '綠' to '绿', '藍' to '蓝', '黃' to '黄', '黑' to '黑', '白' to '白', '金' to '金',
+        '銀' to '银', '鐵' to '铁', '鋼' to '钢', '錢' to '钱', '買' to '买', '賣' to '卖',
+        '東' to '东', '西' to '西', '南' to '南', '北' to '北', '來' to '来', '去' to '去',
+        '還' to '还', '這' to '这', '裡' to '里', '後' to '后', '前' to '前', '上' to '上',
+        '下' to '下', '大' to '大', '小' to '小', '天' to '天', '地' to '地', '人' to '人',
+        '們' to '们', '個' to '个', '為' to '为', '與' to '与', '對' to '对', '從' to '从',
+        '到' to '到', '在' to '在', '有' to '有', '無' to '无', '不' to '不', '是' to '是',
+        '萬' to '万', '億' to '亿', '歲' to '岁', '年' to '年', '月' to '月', '日' to '日',
+        '偵' to '侦', '探' to '探', '警' to '警', '匪' to '匪', '諜' to '谍', '特' to '特',
+        '工' to '工', '軍' to '军', '隊' to '队', '員' to '员', '長' to '长', '官' to '官',
+        '醫' to '医', '生' to '生', '學' to '学', '校' to '校', '師' to '师', '徒' to '徒',
+        '父' to '父', '母' to '母', '兒' to '儿', '女' to '女', '子' to '子', '孫' to '孙',
+        '爺' to '爷', '奶' to '奶', '媽' to '妈', '爸' to '爸', '哥' to '哥', '弟' to '弟',
+        '姊' to '姐', '妹' to '妹', '婦' to '妇', '妻' to '妻', '夫' to '夫', '戀' to '恋',
+        '情' to '情', '緣' to '缘', '結' to '结', '婚' to '婚', '離' to '离', '異' to '异',
+        '復' to '复', '仇' to '仇', '報' to '报', '恩' to '恩', '義' to '义', '氣' to '气',
+        '俠' to '侠', '客' to '客', '武' to '武', '林' to '林', '功' to '功',
+        '絕' to '绝', '招' to '招', '秘' to '秘', '密' to '密', '寶' to '宝', '藏' to '藏',
+        '探' to '探', '險' to '险', '奇' to '奇', '幻' to '幻', '科' to '科', '技' to '技',
+        '機' to '机', '器' to '器', '人' to '人', '智' to '智', '慧' to '慧', '腦' to '脑',
+        '網' to '网', '絡' to '络', '遊' to '游', '戲' to '戏', '玩' to '玩', '家' to '家',
+        '賽' to '赛', '車' to '车', '飛' to '飞', '機' to '机', '船' to '船', '艦' to '舰',
+        '島' to '岛', '嶼' to '屿', '海' to '海', '洋' to '洋', '河' to '河', '湖' to '湖',
+        '山' to '山', '峰' to '峰', '谷' to '谷', '森' to '森', '林' to '林', '樹' to '树',
+        '花' to '花', '草' to '草', '葉' to '叶', '根' to '根', '果' to '果', '實' to '实',
+        '貓' to '猫', '狗' to '狗', '鳥' to '鸟', '魚' to '鱼', '蟲' to '虫', '獸' to '兽',
+        '妖' to '妖', '怪' to '怪', '鬼' to '鬼', '神' to '神', '仙' to '仙', '佛' to '佛',
+        '廟' to '庙', '寺' to '寺', '觀' to '观', '宮' to '宫', '殿' to '殿', '城' to '城',
+        '鎮' to '镇', '鄉' to '乡', '村' to '村', '街' to '街', '路' to '路', '橋' to '桥',
+        '樓' to '楼', '房' to '房', '屋' to '屋', '室' to '室', '廳' to '厅', '堂' to '堂',
+        '廚' to '厨', '餐' to '餐', '廳' to '厅', '飯' to '饭', '菜' to '菜', '湯' to '汤',
+        '酒' to '酒', '茶' to '茶', '糖' to '糖', '鹽' to '盐', '油' to '油',
+        '歷' to '历', '史' to '史', '朝' to '朝', '代' to '代', '帝' to '帝', '王' to '王',
+        '皇' to '皇', '后' to '后', '太' to '太', '子' to '子', '公' to '公', '主' to '主',
+        '將' to '将', '軍' to '军', '兵' to '兵', '士' to '士', '戰' to '战', '爭' to '争',
+        '勝' to '胜', '敗' to '败', '輸' to '输', '贏' to '赢', '強' to '强', '弱' to '弱',
+        '真' to '真', '假' to '假', '虛' to '虚', '實' to '实', '幻' to '幻', '想' to '想',
+        '願' to '愿', '望' to '望', '希' to '希', '盼' to '盼', '等' to '等', '待' to '待',
+        '尋' to '寻', '找' to '找', '失' to '失', '蹤' to '踪', '謎' to '谜', '團' to '团',
+        '線' to '线', '索' to '索', '證' to '证', '據' to '据', '審' to '审', '判' to '判',
+        '獄' to '狱', '囚' to '囚', '犯' to '犯', '罪' to '罪', '罰' to '罚', '律' to '律',
+        '醫' to '医', '院' to '院', '病' to '病', '毒' to '毒', '藥' to '药', '療' to '疗',
+        '愈' to '愈', '康' to '康', '復' to '复', '健' to '健', '體' to '体', '育' to '育',
+        '運' to '运', '動' to '动', '員' to '员', '冠' to '冠', '軍' to '军', '亞' to '亚',
+        '季' to '季', '節' to '节', '目' to '目', '綜' to '综', '藝' to '艺', '娛' to '娱',
+        '樂' to '乐', '歌' to '歌', '舞' to '舞', '唱' to '唱', '跳' to '跳', '演' to '演',
+        '員' to '员', '導' to '导', '演' to '演', '編' to '编', '劇' to '剧', '製' to '制',
+        '片' to '片', '攝' to '摄', '影' to '影', '師' to '师', '鏡' to '镜', '頭' to '头',
+        '畫' to '画', '面' to '面', '聲' to '声', '音' to '音', '樂' to '乐', '曲' to '曲',
+        '詞' to '词', '詩' to '诗', '歌' to '歌', '賦' to '赋', '文' to '文', '章' to '章',
+        '小' to '小', '說' to '说', '漫' to '漫', '畫' to '画', '動' to '动', '畫' to '画',
+        '總' to '总', '裁' to '裁', '老' to '老', '闆' to '板', '經' to '经', '理' to '理',
+        '員' to '员', '工' to '工', '職' to '职', '場' to '场', '商' to '商', '業' to '业',
+        '貿' to '贸', '易' to '易', '金' to '金', '融' to '融', '股' to '股', '票' to '票',
+        '債' to '债', '務' to '务', '貸' to '贷', '款' to '款', '銀' to '银', '行' to '行',
+        '保' to '保', '險' to '险', '投' to '投', '資' to '资', '財' to '财', '富' to '富',
+        '貧' to '贫', '窮' to '穷', '貴' to '贵', '賤' to '贱', '富' to '富', '豪' to '豪',
+        '門' to '门', '戶' to '户', '家' to '家', '族' to '族', '親' to '亲', '戚' to '戚',
+        '鄰' to '邻', '居' to '居', '朋' to '朋', '友' to '友', '夥' to '伙', '伴' to '伴',
+        '敵' to '敌', '人' to '人', '對' to '对', '手' to '手', '競' to '竞', '爭' to '争',
+        '聯' to '联', '盟' to '盟', '團' to '团', '隊' to '队', '組' to '组', '織' to '织',
+        '機' to '机', '構' to '构', '單' to '单', '位' to '位', '部' to '部', '門' to '门',
+        '處' to '处', '科' to '科', '室' to '室', '廳' to '厅', '局' to '局', '委' to '委',
+        '會' to '会', '議' to '议', '決' to '决', '定' to '定', '策' to '策', '劃' to '划',
+        '計' to '计', '畫' to '画', '方' to '方', '案' to '案', '目' to '目', '標' to '标',
+        '任' to '任', '務' to '务', '責' to '责', '任' to '任', '義' to '义', '務' to '务',
+        '權' to '权', '利' to '利', '義' to '义', '務' to '务', '責' to '责', '任' to '任',
+    )
+
+    private fun toSimplified(text: String): String {
+        if (text.none { it in TRAD_TO_SIMP }) return text
+        val builder = StringBuilder(text.length)
+        for (char in text) builder.append(TRAD_TO_SIMP[char] ?: char)
+        return builder.toString()
+    }
+
     interface TmdbClient {
         suspend fun testApi(apiKey: String, apiBaseUrl: String): Boolean
         suspend fun testImage(imageBaseUrl: String): Boolean
@@ -141,6 +230,7 @@ object TmdbApi {
         suspend fun person(apiKey: String, apiBaseUrl: String, id: Int): TmdbPerson?
         suspend fun alternativeTitles(apiKey: String, apiBaseUrl: String, mediaType: String, id: Int): List<String>
         suspend fun season(apiKey: String, apiBaseUrl: String, tvId: Int, seasonNumber: Int): List<TmdbEpisode>
+        suspend fun imdbId(apiKey: String, apiBaseUrl: String, mediaType: String, id: Int): String? = null
     }
 
     private data class PosterEntry(val path: String, val vote: Double)
@@ -205,7 +295,7 @@ object TmdbApi {
         val cleaned = cleanTitle(toHalfWidth(raw?.trim().orEmpty()))
         if (cleaned.isEmpty()) return ""
         // 站点“仙逆剧场弑仙之战” vs TMDB“仙逆剧场版：弑仙之战”：折叠“剧场版→剧场”对齐两侧
-        val folded = cleaned.replace("剧场版", "剧场")
+        val folded = toSimplified(cleaned).replace("剧场版", "剧场").replace("电影版", "电影")
         return MATCH_PUNCTUATION.replace(folded.lowercase(Locale.ROOT), "")
     }
 
@@ -254,22 +344,58 @@ object TmdbApi {
         tvOnly: Boolean = parseSeasonHint(name) != null,
     ): TmdbSearchHit? {
         val target = normalizeForMatch(name)
-        if (target.isEmpty()) return null
-        val matched = hits.filter { hit ->
-            hit.posterPath.isNotEmpty() &&
-                (!tvOnly || hit.mediaType == MEDIA_TV) &&
-                (normalizeForMatch(hit.title) == target || normalizeForMatch(hit.originalTitle) == target)
+        if (target.isEmpty() || hits.isEmpty()) return null
+        // 打分匹配（放宽版）：完全相等最高，包含/前缀/相似度次之；
+        // 年份差只扣分不淘汰（±1 年基本不扣，无年份不扣），
+        // 季号提示只加分不锁死类型（猜错类型时电影/剧集两边都试），
+        // 无海报不再淘汰（评分查询不需要海报），热度/投票数做决胜。
+        // 低于阈值才放弃，防串片。
+        fun titleScore(candidate: String): Double {
+            val t = normalizeForMatch(candidate)
+            if (t.isEmpty()) return 0.0
+            if (t == target) return 100.0
+            val shorter = minOf(t.length, target.length)
+            val longer = maxOf(t.length, target.length)
+            if (shorter >= 2 && (t.contains(target) || target.contains(t))) {
+                return 70.0 + 25.0 * shorter / longer
+            }
+            // 二元组 Dice 相似度
+            fun bigrams(text: String): Set<String> =
+                if (text.length < 2) setOf(text)
+                else (0 until text.length - 1).map { text.substring(it, it + 2) }.toSet()
+            val a = bigrams(target)
+            val b = bigrams(t)
+            if (a.isEmpty() || b.isEmpty()) return 0.0
+            val dice = 2.0 * a.intersect(b).size / (a.size + b.size)
+            return dice * 85.0
         }
-        if (matched.isEmpty()) return null
-        // 完全相等候选内决胜：年份距离 → 站点无年份取最早原版 → 中文原声优先 → id 稳定
-        return matched.minWithOrNull(
-            compareBy(
-                { if (year > 0) kotlin.math.abs(it.year - year) else 0 },
-                { if (year > 0) 0 else if (it.year > 0) it.year else Int.MAX_VALUE },
-                { if (it.originalLanguage == "zh") 0 else 1 },
-                { it.id },
-            ),
-        )
+        fun score(hit: TmdbSearchHit): Double {
+            var value = maxOf(titleScore(hit.title), titleScore(hit.originalTitle))
+            if (value <= 0.0) return value
+            if (year > 0 && hit.year > 0) {
+                val diff = kotlin.math.abs(hit.year - year)
+                value -= when {
+                    diff == 0 -> 0.0
+                    diff == 1 -> 2.0
+                    diff == 2 -> 6.0
+                    else -> minOf(25.0, diff * 4.0)
+                }
+            }
+            if (tvOnly) value += if (hit.mediaType == MEDIA_TV) 5.0 else -5.0
+            if (hit.posterPath.isNotEmpty()) value += 3.0
+            if (hit.originalLanguage == "zh") value += 2.0
+            // 热度/投票决胜：封顶小分，不压过片名分
+            value += minOf(4.0, kotlin.math.log10(hit.voteCount + 1.0))
+            value += minOf(2.0, hit.popularity / 50.0)
+            return value
+        }
+        val ranked = hits.map { it to score(it) }
+            .filter { it.second >= 62.0 }
+            .sortedByDescending { it.second }
+        if (ranked.isEmpty()) return null
+        // 第一名与第二名太接近且都不是完全相等时，年份更近的优先已在分数里体现；
+        // 仍接近就取热度高的（排序已含热度分），不直接放弃
+        return ranked.first().first
     }
 
     fun parseSearchHits(json: String): List<TmdbSearchHit> {
@@ -293,6 +419,9 @@ object TmdbApi {
                     .toIntOrNull() ?: 0,
                 posterPath = item.stringOrNull("poster_path").orEmpty(),
                 originalLanguage = item.stringOrNull("original_language"),
+                popularity = item.doubleOrNull("popularity") ?: 0.0,
+                voteAverage = item.doubleOrNull("vote_average") ?: 0.0,
+                voteCount = item.intOrNull("vote_count") ?: 0,
             )
         }
     }
@@ -768,5 +897,23 @@ object TmdbApi {
             }
             return parseSeasonEpisodes(text)
         }
+        override suspend fun imdbId(apiKey: String, apiBaseUrl: String, mediaType: String, id: Int): String? {
+            // 电影详情顶层 imdb_id；剧集走 external_ids。append 一次拿全
+            val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/" + mediaType + "/" + id
+            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), authInit(apiKey) {
+                params("append_to_response", "external_ids")
+            })
+            val text = String(response.body, Charsets.UTF_8)
+            if (response.code !in HTTP_SUCCESS_MIN..HTTP_SUCCESS_MAX) {
+                AppLog.i("echo-tmdb http path=external_ids code=${response.code}")
+                throw HttpException(response.code)
+            }
+            val root = parseJsonObject(text) ?: return null
+            val direct = root.stringOrNull("imdb_id")
+            if (!direct.isNullOrBlank()) return direct
+            val external = root.get("external_ids")?.takeIf { it.isJsonObject }?.asJsonObject
+            return external?.stringOrNull("imdb_id")?.takeIf { it.isNotBlank() }
+        }
+
     }
 }

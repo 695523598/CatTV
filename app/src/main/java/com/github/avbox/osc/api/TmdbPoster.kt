@@ -37,9 +37,11 @@ object TmdbPoster {
     private const val PERSON_CACHE_PREFIX = "cache_tmdb_person_"
     private const val ALIAS_HIT_CACHE_PREFIX = "cache_tmdb_alias_"
     private const val ALTS_CACHE_PREFIX = "cache_tmdb_alts_"
-    private const val MAX_ALIAS_CANDIDATES = 2
+    private const val MAX_ALIAS_CANDIDATES = 5
     private const val NEGATIVE_MARK = "-"
     private const val NEGATIVE_TTL_MS = 7L * 24 * 60 * 60 * 1000
+    // 搜索无结果只负缓存 6 小时：片名清理/匹配放宽后不被旧空结果锁死一周
+    private const val HITS_NEGATIVE_TTL_MS = 6L * 60 * 60 * 1000
     private const val BACKOFF_MS = 60_000L
     private const val MAX_MEMORY_ENTRIES = 512
     private const val MAX_CONCURRENT_REQUESTS = 4
@@ -92,13 +94,23 @@ object TmdbPoster {
     private fun isActive(): Boolean = TmdbImages.isActive()
 
     internal fun nameCandidates(name: String?, altName: String?): List<String> {
-        val primary = name.orEmpty().trim()
-        val alt = altName.orEmpty().trim()
-        return when {
-            primary.isEmpty() -> if (alt.isEmpty()) emptyList() else listOf(alt)
-            alt.isEmpty() || alt == primary -> listOf(primary)
-            else -> listOf(primary, alt)
+        // 主名、别名/英文名、各自清理版（去国语/4K/季集等后缀）都试一遍，去重保序
+        val result = LinkedHashSet<String>()
+        for (raw in listOf(name, altName)) {
+            val text = raw.orEmpty().trim()
+            if (text.isEmpty()) continue
+            result.add(text)
+            val cleaned = TmdbApi.cleanTitle(text)
+            if (cleaned.isNotEmpty()) result.add(cleaned)
+            val variant = TmdbApi.qualityTagVariant(text)
+            if (variant.isNotEmpty()) result.add(variant)
+            // 斜杠分隔的双名（中文/英文）拆开都试
+            for (part in text.split('/', '／')) {
+                val piece = TmdbApi.cleanTitle(part)
+                if (piece.isNotEmpty()) result.add(piece)
+            }
         }
+        return result.toList()
     }
 
     fun cachedPoster(name: String?, year: Int, altName: String? = null): String? {
@@ -196,6 +208,20 @@ object TmdbPoster {
             pickBestWithAlias(hits, candidate, year)?.let { return it }
         }
         return null
+    }
+
+    /** 拿命中条目的 IMDb id（tt 开头），供 MDBList 按 IMDb 兜底查评分；拿不到返回 null。 */
+    suspend fun resolveImdbId(hit: TmdbSearchHit): String? {
+        if (!isActive() || onBackoff()) return null
+        return try {
+            clientFactory().imdbId(readApiKey(), readApiBase(), hit.mediaType, hit.id)
+                ?.takeIf { it.startsWith("tt") }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.e("TmdbPoster", e)
+            null
+        }
     }
 
     fun cachedDetail(name: String?, year: Int, altName: String? = null): TmdbDetail? {
@@ -324,7 +350,7 @@ object TmdbPoster {
     }
 
     internal fun encodeHitsValue(hits: List<TmdbSearchHit>, now: Long): String =
-        if (hits.isEmpty()) NEGATIVE_MARK + (now + NEGATIVE_TTL_MS) else gson.toJson(hits, hitsType)
+        if (hits.isEmpty()) NEGATIVE_MARK + (now + HITS_NEGATIVE_TTL_MS) else gson.toJson(hits, hitsType)
 
     internal fun decodeHitsValue(raw: String, now: Long): List<TmdbSearchHit>? {
         if (raw.startsWith(NEGATIVE_MARK)) {
@@ -371,7 +397,6 @@ object TmdbPoster {
         val key = aliasHitKey(name) ?: return null
         val raw = readCached(key) ?: return null
         val hit = decodeAliasHitValue(raw) ?: return null
-        if (TmdbApi.parseSeasonHint(name) != null && hit.mediaType != TmdbApi.MEDIA_TV) return null
         return hit
     }
 
@@ -382,10 +407,11 @@ object TmdbPoster {
         val target = TmdbApi.normalizeForMatch(name)
         if (target.isEmpty()) return null
         val tvOnly = TmdbApi.parseSeasonHint(name) != null
-        val candidates = hits.filter { it.posterPath.isNotEmpty() && (!tvOnly || it.mediaType == TmdbApi.MEDIA_TV) }
+        val candidates = hits.sortedByDescending { it.popularity + it.voteCount / 100.0 }
         for (hit in candidates.take(MAX_ALIAS_CANDIDATES)) {
             val titles = ensureAlternativeTitles(hit.mediaType, hit.id) ?: continue
-            if (titles.any { TmdbApi.normalizeForMatch(it) == target }) {
+            if (titles.any { TmdbApi.normalizeForMatch(it) == target ||
+                    (target.length >= 2 && TmdbApi.normalizeForMatch(it).contains(target)) }) {
                 AppLog.i("echo-tmdb alias hit id=${hit.id} media=${hit.mediaType} title=${hit.title}")
                 writeAliasHit(name, hit)
                 return hit

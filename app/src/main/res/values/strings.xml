@@ -793,7 +793,11 @@
     <string name="osd_preload">预载</string>
     <string name="osd_cache">缓存</string>
     <string name="mdblist_api_key">MDBList API Key</string>
-    <string name="mdblist_api_key_hint">选填，填了详情页显示烂番茄/IMDb 等评分</string>
+    <string name="mdblist_api_key_hint">填了才显示 IMDb/烂番茄/爆米花等评分</string>
+    <string name="rating_hint_tmdb_off">评分提示：豆瓣不用填 key 就能显示。IMDb、TMDB、烂番茄等评分还要打开上面的 TMDB 开关、填 TMDB API Key，并填下面的 MDBList API Key，三样缺一都不显示。</string>
+    <string name="rating_hint_tmdb_key_missing">评分提示：TMDB 开关已开，还差 TMDB API Key。填好后再填下面的 MDBList API Key，IMDb、烂番茄等评分才会显示（豆瓣不用填）。</string>
+    <string name="rating_hint_mdb_key_missing">评分提示：TMDB 已就绪，还差 MDBList API Key。填好后 IMDb、TMDB、烂番茄、爆米花等评分才会显示（豆瓣不用填）。</string>
+    <string name="rating_hint_ready">评分提示：TMDB 与 MDBList 都已填好，IMDb、TMDB、豆瓣、烂番茄等评分应能显示；若仍只有豆瓣，多半是网络连不上评分接口或 key 填错，点上面测试按钮验证。</string>
     <string name="config_custom_source_py_js">自定义站源 · PY + JS</string>
     <string name="config_import_py">导入 PY</string>
     <string name="config_interface_count">%1$d 个接口</string>

@@ -92,6 +92,31 @@ object MdbListApi {
         }
     }
 
+
+    /**
+     * 按 IMDb id 兜底查评分（TMDB id 查不到时用）。
+     * 走 MDBList 旧接口 mdblist.com/api/?apikey=&i=tt...，返回结构与新接口
+     * 同为 ratings 数组，解析复用；接口不支持/查不到时静默返回空，不影响原链路。
+     */
+    suspend fun ratingsByImdb(apiKey: String, imdbId: String): Result {
+        if (apiKey.isBlank() || !imdbId.startsWith("tt")) return Result(emptyList(), null)
+        return try {
+            val response = RatingHttp.getRaw("https://mdblist.com/api/") {
+                params("apikey", apiKey.trim())
+                params("i", imdbId)
+            }
+            val text = String(response.body, Charsets.UTF_8)
+            if (response.code !in 200..299) {
+                AppLog.i("echo-mdblist imdb http code=${response.code}")
+                return Result(emptyList(), null)
+            }
+            Result(parseRatings(text), parseAgeRating(text))
+        } catch (e: Exception) {
+            AppLog.e("MdbListApi", e)
+            Result(emptyList(), null)
+        }
+    }
+
     internal fun parseRatings(json: String): List<Rating> {
         val root = try {
             JsonParser.parseString(json)

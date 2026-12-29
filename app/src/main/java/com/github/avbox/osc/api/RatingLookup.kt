@@ -73,8 +73,10 @@ object RatingLookup {
         }
     }
 
-    private fun writePersisted(key: String, result: Result) {
-        if (result.isEmpty) return
+    private fun writePersisted(key: String, result: Result, apiKey: String) {
+        // 填了 MDBList key 却只查到豆瓣（MDBList/TMDB 那条失败）时不落盘，
+        // 否则豆瓣单徽章会被缓存 7 天，开 VPN/网络恢复后其他评分也出不来
+        if (result.isEmpty || isIncomplete(result, apiKey)) return
         try {
             KV.put(
                 PERSIST_PREFIX + key.hashCode(),
@@ -93,10 +95,11 @@ object RatingLookup {
         val hit = cache[key]
         if (hit != null) {
             // 缺 logo/简介且已过重试间隔时当未缓存，触发重新查询
-            return if (isIncomplete(hit) && retryDue(key)) null else hit
+            return if (isIncomplete(hit, apiKey) && retryDue(key)) null else hit
         }
         // 内存没有就读落盘缓存，先显示上次查到的
-        return readPersisted(key)?.result?.also { cache[key] = it }
+        return readPersisted(key)?.takeIf { !isIncomplete(it.result, apiKey) }
+            ?.result?.also { cache[key] = it }
     }
 
     /** 查评分：先看缓存，没缓存才发请求。失败/超时返回空结果，不抛异常。 */
@@ -104,9 +107,9 @@ object RatingLookup {
         if (name.isNullOrBlank()) return empty
         val apiKey = KV.get(KVKeys.MDBLIST_API_KEY, "").trim()
         val key = cacheKey(name, altName, year, apiKey)
-        cache[key]?.takeIf { !(isIncomplete(it) && retryDue(key)) }?.let { return it }
+        cache[key]?.takeIf { !(isIncomplete(it, apiKey) && retryDue(key)) }?.let { return it }
         // 有落盘缓存先返回显示，超过 6 小时在后台刷新一份新的
-        readPersisted(key)?.let { persisted ->
+        readPersisted(key)?.takeIf { !isIncomplete(it.result, apiKey) }?.let { persisted ->
             cache[key] = persisted.result
             if (System.currentTimeMillis() - persisted.at > REFRESH_AFTER_MS) {
                 inFlight.computeIfAbsent(key) {
@@ -145,7 +148,16 @@ object RatingLookup {
                             if (hit == null) {
                                 MdbListApi.Result(emptyList(), null)
                             } else {
-                                MdbListApi.ratings(apiKey, hit.mediaType, hit.id)
+                                val byTmdb = MdbListApi.ratings(apiKey, hit.mediaType, hit.id)
+                                if (byTmdb.ratings.isNotEmpty()) {
+                                    byTmdb
+                                } else {
+                                    // TMDB id 查不到评分时，用 IMDb id 再兜底查一次
+                                    val imdbId = TmdbPoster.resolveImdbId(hit)
+                                    if (imdbId == null) byTmdb
+                                    else MdbListApi.ratingsByImdb(apiKey, imdbId)
+                                        .takeIf { it.ratings.isNotEmpty() } ?: byTmdb
+                                }
                             }
                         } catch (e: Exception) {
                             AppLog.e("RatingLookup", e)
@@ -200,15 +212,20 @@ object RatingLookup {
             incompleteAt.clear()
         }
         cache[key] = result
-        writePersisted(key, result)
-        if (isIncomplete(result)) incompleteAt[key] = System.currentTimeMillis()
+        writePersisted(key, result, apiKey)
+        if (isIncomplete(result, apiKey)) incompleteAt[key] = System.currentTimeMillis()
         else incompleteAt.remove(key)
         return result
     }
 
-    /** logo 或简介缺失视为不完整（评分徽章不算，有些片本来就没有）。 */
-    private fun isIncomplete(result: Result): Boolean =
-        result.logoPath.isNullOrEmpty() || result.overview.isNullOrBlank()
+    /**
+     * 不完整判定：logo/简介缺失，或填了 MDBList key 却没有任何 MDBList 徽章
+     * （只剩豆瓣）。后者多半是 TMDB 没开/没填 key、MDBList 请求失败，
+     * 60 秒后允许重试，不被内存/落盘缓存长期锁死。
+     */
+    private fun isIncomplete(result: Result, apiKey: String): Boolean =
+        result.logoPath.isNullOrEmpty() || result.overview.isNullOrBlank() ||
+            (apiKey.isNotEmpty() && result.badges.none { it.label != "豆瓣" })
 
     private fun retryDue(key: String): Boolean {
         val at = incompleteAt[key] ?: return true

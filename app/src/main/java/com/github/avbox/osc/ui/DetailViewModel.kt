@@ -178,11 +178,23 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
             val result = withTimeoutOrNull(25_000) {
                 val hit = TmdbPoster.resolveHit(name, year, altName)
                     ?: return@withTimeoutOrNull MdbListApi.Result(emptyList(), null)
-                MdbListApi.ratings(apiKey, hit.mediaType, hit.id)
+                val byTmdb = MdbListApi.ratings(apiKey, hit.mediaType, hit.id)
+                if (byTmdb.ratings.isNotEmpty()) {
+                    byTmdb
+                } else {
+                    val imdbId = TmdbPoster.resolveImdbId(hit)
+                    if (imdbId == null) byTmdb
+                    else MdbListApi.ratingsByImdb(apiKey, imdbId)
+                        .takeIf { it.ratings.isNotEmpty() } ?: byTmdb
+                }
             } ?: MdbListApi.Result(emptyList(), null)
             if (mdbRatingsKey == key && result.ratings.isNotEmpty()) {
                 _mdbRatings.value = result.ratings
                 _ageRating.value = result.ageRating
+            } else if (mdbRatingsKey == key) {
+                // 查失败/匹配不到不锁死：清掉 key，下次进详情页重新查
+                // （朋友开 VPN 或补填 key 后回来就能出评分）
+                mdbRatingsKey = null
             }
         }
     }
