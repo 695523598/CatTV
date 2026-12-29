@@ -1,7 +1,8 @@
 package com.github.avbox.osc.api
 
 import com.github.avbox.osc.util.AppLog
-import com.github.avbox.osc.util.net.Http
+import com.github.avbox.osc.util.KV
+import com.github.avbox.osc.util.net.RatingHttp
 import com.google.gson.JsonParser
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -28,13 +29,36 @@ object DoubanApi {
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) " +
             "Chrome/126.0 Mobile Safari/537.36"
 
-    // 值用字符串存，空串表示查过但没有，避免重复请求
-    private val cache = ConcurrentHashMap<String, String>()
+    // 内存负缓存只留 60 秒：网络失败/风控不能把「查不到」锁死，稍后可重试
+    private val negativeAt = ConcurrentHashMap<String, Long>()
+
+    // 落盘缓存（7 天）：开 VPN 查过一次后，不开 VPN 也能先显示
+    private const val CACHE_PREFIX = "cache_douban_"
+    private const val CACHE_TTL_MS = 7L * 24 * 60 * 60 * 1000
+    private const val NEGATIVE_TTL_MS = 60_000L
+
+    /** 同步读落盘缓存（未过期才返回），给界面先显示、再后台刷新。 */
+    fun cachedRating(name: String, year: Int): String? {
+        return try {
+            val raw = KV.get<String>(CACHE_PREFIX + normalize(name) + "|" + year) ?: return null
+            val parts = raw.split("|", limit = 2)
+            if (parts.size != 2) return null
+            val at = parts[0].toLongOrNull() ?: return null
+            if (System.currentTimeMillis() - at > CACHE_TTL_MS) null
+            else parts[1].takeIf { it.isNotBlank() }
+        } catch (e: Exception) {
+            AppLog.e("DoubanApi", e)
+            null
+        }
+    }
 
     /** 返回形如 "8.7" 的豆瓣评分，查不到/失败返回 null。不抛异常。 */
     suspend fun rating(name: String, altName: String?, year: Int): String? {
         val cacheKey = "${normalize(name)}|$year"
-        cache[cacheKey]?.let { return it.ifEmpty { null } }
+        val negative = negativeAt[cacheKey]
+        if (negative != null && System.currentTimeMillis() - negative < NEGATIVE_TTL_MS) {
+            return cachedRating(name, year)
+        }
         val result = try {
             lookup(name, year) ?: altName?.takeIf { it.isNotBlank() && it != name }
                 ?.let { lookup(it, year) }
@@ -42,8 +66,18 @@ object DoubanApi {
             AppLog.e("DoubanApi", e)
             null
         }
-        cache[cacheKey] = result.orEmpty()
-        return result
+        if (result != null) {
+            negativeAt.remove(cacheKey)
+            try {
+                KV.put(CACHE_PREFIX + cacheKey, System.currentTimeMillis().toString() + "|" + result)
+            } catch (e: Exception) {
+                AppLog.e("DoubanApi", e)
+            }
+            return result
+        }
+        // 失败只记 60 秒负缓存，并用落盘缓存兜底显示
+        negativeAt[cacheKey] = System.currentTimeMillis()
+        return cachedRating(name, year)
     }
 
     private suspend fun lookup(query: String, year: Int): String? {
@@ -54,7 +88,8 @@ object DoubanApi {
     }
 
     private suspend fun getText(url: String, param: Pair<String, String>): String? {
-        val response = Http.getRaw(url) {
+        // 走评分容错网络层：DoH 解析 + 15 秒超时 + 失败重试
+        val response = RatingHttp.getRaw(url) {
             params(param.first, param.second)
             headers("User-Agent", USER_AGENT)
             headers("Referer", "https://movie.douban.com/")

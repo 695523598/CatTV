@@ -21,6 +21,7 @@ import com.github.avbox.osc.sourcedata.SourceViewModel
 import com.github.avbox.osc.util.AppContextHolder
 import com.github.avbox.osc.api.DoubanApi
 import com.github.avbox.osc.api.MdbListApi
+import com.github.avbox.osc.api.RatingLookup
 import com.github.avbox.osc.api.TmdbApi
 import com.github.avbox.osc.api.TmdbPoster
 import com.github.avbox.osc.bean.TmdbDetail
@@ -169,15 +170,17 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
         val key = listOf(name, altName, year, apiKey)
         if (mdbRatingsKey == key) return
         mdbRatingsKey = key
-        _mdbRatings.value = emptyList()
-        _ageRating.value = null
+        // 先显示落盘缓存（开 VPN 查过的），再后台刷新；没缓存才清空
+        val seeded = RatingLookup.cached(name, altName, year)
+        _mdbRatings.value = seeded?.badges?.filter { it.label != "豆瓣" }.orEmpty()
+        _ageRating.value = seeded?.ageRating
         viewModelScope.launch {
-            val result = withTimeoutOrNull(10_000) {
+            val result = withTimeoutOrNull(25_000) {
                 val hit = TmdbPoster.resolveHit(name, year, altName)
                     ?: return@withTimeoutOrNull MdbListApi.Result(emptyList(), null)
                 MdbListApi.ratings(apiKey, hit.mediaType, hit.id)
             } ?: MdbListApi.Result(emptyList(), null)
-            if (mdbRatingsKey == key) {
+            if (mdbRatingsKey == key && result.ratings.isNotEmpty()) {
                 _mdbRatings.value = result.ratings
                 _ageRating.value = result.ageRating
             }
@@ -197,12 +200,15 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
         val key = listOf(name, altName, year)
         if (doubanRatingKey == key) return
         doubanRatingKey = key
-        _doubanRating.value = null
+        // 先显示落盘缓存，再后台刷新
+        _doubanRating.value = DoubanApi.cachedRating(name, year)
+            ?: RatingLookup.cached(name, altName, year)?.badges
+                ?.firstOrNull { it.label == "豆瓣" }?.valueText
         viewModelScope.launch {
-            val rating = withTimeoutOrNull(10_000) {
+            val rating = withTimeoutOrNull(25_000) {
                 DoubanApi.rating(name, altName, year)
             }
-            if (doubanRatingKey == key) _doubanRating.value = rating
+            if (doubanRatingKey == key && rating != null) _doubanRating.value = rating
         }
     }
 

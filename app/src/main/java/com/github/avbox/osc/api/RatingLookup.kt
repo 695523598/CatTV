@@ -3,6 +3,7 @@ package com.github.avbox.osc.api
 import com.github.avbox.osc.util.AppLog
 import com.github.avbox.osc.util.KV
 import com.github.avbox.osc.util.KVKeys
+import com.google.gson.Gson
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.CoroutineScope
@@ -53,14 +54,49 @@ object RatingLookup {
     private fun cacheKey(name: String, altName: String?, year: Int, apiKey: String): String =
         "$name|${altName.orEmpty()}|$year|${apiKey.hashCode()}"
 
+    // 落盘缓存（7 天）：开 VPN 查过一次后，不开 VPN 打开也先显示缓存再后台刷新
+    private const val PERSIST_PREFIX = "cache_rating_lookup_"
+    private const val PERSIST_TTL_MS = 7L * 24 * 60 * 60 * 1000
+    private const val REFRESH_AFTER_MS = 6L * 60 * 60 * 1000
+    private val gson = Gson()
+
+    private data class Persisted(val at: Long, val result: Result)
+
+    private fun readPersisted(key: String): Persisted? {
+        return try {
+            val raw = KV.get<String>(PERSIST_PREFIX + key.hashCode()) ?: return null
+            val persisted = gson.fromJson(raw, Persisted::class.java) ?: return null
+            if (System.currentTimeMillis() - persisted.at > PERSIST_TTL_MS) null else persisted
+        } catch (e: Exception) {
+            AppLog.e("RatingLookup", e)
+            null
+        }
+    }
+
+    private fun writePersisted(key: String, result: Result) {
+        if (result.isEmpty) return
+        try {
+            KV.put(
+                PERSIST_PREFIX + key.hashCode(),
+                gson.toJson(Persisted(System.currentTimeMillis(), result)),
+            )
+        } catch (e: Exception) {
+            AppLog.e("RatingLookup", e)
+        }
+    }
+
     /** 同步读缓存，命中直接返回（含空结果），没查过返回 null。 */
     fun cached(name: String?, altName: String?, year: Int): Result? {
         if (name.isNullOrBlank()) return empty
         val apiKey = KV.get(KVKeys.MDBLIST_API_KEY, "").trim()
         val key = cacheKey(name, altName, year, apiKey)
-        val hit = cache[key] ?: return null
-        // 缺 logo/简介且已过重试间隔时当未缓存，触发重新查询
-        return if (isIncomplete(hit) && retryDue(key)) null else hit
+        val hit = cache[key]
+        if (hit != null) {
+            // 缺 logo/简介且已过重试间隔时当未缓存，触发重新查询
+            return if (isIncomplete(hit) && retryDue(key)) null else hit
+        }
+        // 内存没有就读落盘缓存，先显示上次查到的
+        return readPersisted(key)?.result?.also { cache[key] = it }
     }
 
     /** 查评分：先看缓存，没缓存才发请求。失败/超时返回空结果，不抛异常。 */
@@ -69,6 +105,16 @@ object RatingLookup {
         val apiKey = KV.get(KVKeys.MDBLIST_API_KEY, "").trim()
         val key = cacheKey(name, altName, year, apiKey)
         cache[key]?.takeIf { !(isIncomplete(it) && retryDue(key)) }?.let { return it }
+        // 有落盘缓存先返回显示，超过 6 小时在后台刷新一份新的
+        readPersisted(key)?.let { persisted ->
+            cache[key] = persisted.result
+            if (System.currentTimeMillis() - persisted.at > REFRESH_AFTER_MS) {
+                inFlight.computeIfAbsent(key) {
+                    scope.async { fetch(name, altName, year, apiKey, key) }
+                }
+            }
+            return persisted.result
+        }
         val deferred = inFlight.computeIfAbsent(key) {
             scope.async { fetch(name, altName, year, apiKey, key) }
         }
@@ -86,7 +132,8 @@ object RatingLookup {
         apiKey: String,
         key: String,
     ): Result {
-        val result = withTimeoutOrNull(10_000) {
+        // 超时放宽到 25 秒配合容错网络层重试；全程异步，不阻塞首页看门狗
+        val result = withTimeoutOrNull(25_000) {
             coroutineScope {
                 // MDBList 与豆瓣各自独立，任一失败不影响另一个
                 val mdbDeferred = async {
@@ -153,6 +200,7 @@ object RatingLookup {
             incompleteAt.clear()
         }
         cache[key] = result
+        writePersisted(key, result)
         if (isIncomplete(result)) incompleteAt[key] = System.currentTimeMillis()
         else incompleteAt.remove(key)
         return result

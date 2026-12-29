@@ -1,7 +1,9 @@
 package com.github.avbox.osc.api
 
 import com.github.avbox.osc.util.AppLog
-import com.github.avbox.osc.util.net.Http
+import com.github.avbox.osc.util.KV
+import com.github.avbox.osc.util.net.RatingHttp
+import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import java.util.Locale
@@ -26,15 +28,49 @@ object MdbListApi {
 
     private const val BASE_URL = "https://api.mdblist.com/tmdb"
 
+    // 落盘缓存：开 VPN 查过一次后，不开 VPN 也能先显示缓存（7 天过期）
+    private const val CACHE_PREFIX = "cache_mdblist_"
+    private const val CACHE_TTL_MS = 7L * 24 * 60 * 60 * 1000
+    private val gson = Gson()
+
+    private data class CachedResult(val at: Long, val ratings: List<Rating>, val ageRating: String?)
+
+    /** 同步读落盘缓存（未过期才返回），给界面先显示、再后台刷新。 */
+    fun cachedRatings(mediaType: String, tmdbId: Int): Result? {
+        if (tmdbId <= 0) return null
+        return try {
+            val raw = KV.get<String>(CACHE_PREFIX + segment(mediaType) + "_" + tmdbId) ?: return null
+            val cached = gson.fromJson(raw, CachedResult::class.java) ?: return null
+            if (System.currentTimeMillis() - cached.at > CACHE_TTL_MS) null
+            else Result(cached.ratings.orEmpty(), cached.ageRating)
+        } catch (e: Exception) {
+            AppLog.e("MdbListApi", e)
+            null
+        }
+    }
+
+    private fun segment(mediaType: String): String =
+        if (mediaType == "tv" || mediaType == "show") "show" else "movie"
+
+    private fun storeCache(mediaType: String, tmdbId: Int, result: Result) {
+        try {
+            val cached = CachedResult(System.currentTimeMillis(), result.ratings, result.ageRating)
+            KV.put(CACHE_PREFIX + segment(mediaType) + "_" + tmdbId, gson.toJson(cached))
+        } catch (e: Exception) {
+            AppLog.e("MdbListApi", e)
+        }
+    }
+
     /**
      * 按 TMDB id 查评分。mediaType 接受 TMDB 的 "movie"/"tv"，
      * 内部转 MDBList 的 "movie"/"show"。失败/无数据返回空列表，不抛异常。
      */
     suspend fun ratings(apiKey: String, mediaType: String, tmdbId: Int): Result {
         if (apiKey.isBlank() || tmdbId <= 0) return Result(emptyList(), null)
-        val segment = if (mediaType == "tv" || mediaType == "show") "show" else "movie"
+        val segment = segment(mediaType)
         return try {
-            val response = Http.getRaw("$BASE_URL/$segment/$tmdbId") {
+            // 走评分容错网络层：DoH 解析 + 15 秒超时 + 失败重试
+            val response = RatingHttp.getRaw("$BASE_URL/$segment/$tmdbId") {
                 params("apikey", apiKey.trim())
                 // 同一次请求顺带拿年龄分级，不多发请求
                 params("append_to_response", "parental")
@@ -42,12 +78,17 @@ object MdbListApi {
             val text = String(response.body, Charsets.UTF_8)
             if (response.code !in 200..299) {
                 AppLog.i("echo-mdblist ratings http code=${response.code}")
-                return Result(emptyList(), null)
+                // 请求失败先用落盘缓存兜底，没有缓存才返回空
+                return cachedRatings(mediaType, tmdbId) ?: Result(emptyList(), null)
             }
-            Result(parseRatings(text), parseAgeRating(text))
+            val result = Result(parseRatings(text), parseAgeRating(text))
+            if (result.ratings.isNotEmpty() || result.ageRating != null) {
+                storeCache(mediaType, tmdbId, result)
+            }
+            result
         } catch (e: Exception) {
             AppLog.e("MdbListApi", e)
-            Result(emptyList(), null)
+            cachedRatings(mediaType, tmdbId) ?: Result(emptyList(), null)
         }
     }
 

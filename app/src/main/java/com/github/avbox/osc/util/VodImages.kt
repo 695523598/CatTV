@@ -3,7 +3,11 @@ package com.github.avbox.osc.util
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.request.crossfade
+import com.github.avbox.osc.util.net.RatingDns
+import com.github.avbox.osc.util.net.RatingHttp
 import com.google.gson.Gson
+import java.io.IOException
+import java.net.InetAddress
 import com.google.gson.JsonObject
 import java.io.File
 import java.net.URLDecoder
@@ -44,13 +48,37 @@ object VodImages {
     }
 
     private fun picClient(): OkHttpClient = OkHttpClient.Builder()
-        .apply { dnsProvider?.invoke()?.let { dns(it) } }
+        // TMDB 图片域名走容错 DNS（DoH 优先），其余图片保持原解析方式
+        .dns(object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> =
+                if (RatingHttp.isRatingHost(hostname)) RatingDns.lookup(hostname)
+                else (dnsProvider?.invoke() ?: Dns.SYSTEM).lookup(hostname)
+        })
+        .addInterceptor(tmdbImageFallbackInterceptor)
         .cache(picCache()?.let { Cache(it, PIC_HTTP_CACHE_MB * 1024L * 1024L) })
         .addInterceptor(picHeaderInterceptor)
         .addNetworkInterceptor(picForceCacheInterceptor)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
+
+    // TMDB 图片域名兜底：images.tmdb.org 连不上自动换 image.tmdb.org（反之亦然）
+    private val tmdbImageFallbackInterceptor = Interceptor { chain ->
+        val request = chain.request()
+        try {
+            chain.proceed(request)
+        } catch (e: IOException) {
+            val swapped = when (request.url.host) {
+                "images.tmdb.org" -> "image.tmdb.org"
+                "image.tmdb.org" -> "images.tmdb.org"
+                else -> throw e
+            }
+            val retry = request.newBuilder()
+                .url(request.url.newBuilder().host(swapped).build())
+                .build()
+            chain.proceed(retry)
+        }
+    }
 
     private val picForceCacheInterceptor = Interceptor { chain ->
         val response = chain.proceed(chain.request())
