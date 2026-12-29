@@ -22,11 +22,11 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -89,6 +89,7 @@ import com.github.avbox.osc.ui.components.ImagePalette
 import com.github.avbox.osc.ui.components.LocalTopBarGlassBackdrop
 import com.github.avbox.osc.ui.components.PosterSize
 import com.github.avbox.osc.ui.components.PressMorphButtonShapes
+import com.github.avbox.osc.ui.components.AgeRatingBadge
 import com.github.avbox.osc.ui.components.RatingBadgesRow
 import com.github.avbox.osc.ui.components.TopBarActionBox
 import com.github.avbox.osc.ui.components.VodPoster
@@ -131,7 +132,7 @@ private const val HERO_TMDB_LOADING_TIMEOUT_MS = 1200L
 
 private const val HERO_TMDB_LOGO_TIMEOUT_MS = 1200L
 
-private const val HeroLogoWidthFraction = 0.85f
+private const val HeroLogoWidthFraction = 0.72f
 
 private const val HeroFlatLogoWidthFraction = 0.42f
 
@@ -153,35 +154,36 @@ private val HeroContentBottomPadding = 4.dp
 
 private val HeroLogoBottomPadding = 16.dp
 
-private val HeroPlayCapsuleHeight = 52.dp
-
-private val HeroPlayCapsuleMinWidth = 180.dp
+private val HeroPlayCapsuleHeight = 48.dp
 
 private val HeroPlayCapsuleHorizontalPadding = 32.dp
 
-private val HeroCircleButtonSize = 50.dp
+private val HeroCircleButtonSize = 44.dp
 
-private val HeroCircleButtonSpacing = 24.dp
+private val HeroCircleButtonSpacing = 20.dp
 
 private val HeroActionSpacing = 16.dp
 
 private val HeroButtonRowSpacing = 16.dp
 
-private val HeroLogoHeight = 84.dp
+private val HeroLogoHeight = 64.dp
 
 private val HeroRatingIconSize = 14.dp
 
 private val HeroRatingStarColor = Color(0xFFFFC107)
 
-private val HeroDescriptionSpacing = 14.dp
+private val HeroDescriptionSpacing = 12.dp
 
 private const val HeroDescriptionAlpha = 0.82f
 
 private const val HeroDescriptionCollapsedLines = 3
 
-private val MetaSeparator = " · "
+private val MetaSeparator = " | "
 
 private val TypeSeparators = Regex("[,，、/|;；]+")
+
+// 画质标识别：note 里带 4K/1080P/HDR 等字样时拆出来单独居中显示
+private val QualityPattern = Regex("(?i)8K|4K|1080P|720P|HDR10\\+?|HDR|杜比视界|蓝光|HD|SD")
 
 @Composable
 internal fun DetailTopScrim(modifier: Modifier = Modifier, alpha: Float = 1f) {
@@ -248,11 +250,17 @@ internal fun DetailHero(
         .map { it.trim() }
         .filter { it.isNotEmpty() }
         .joinToString(MetaSeparator)
+    val noteText = note?.trim().orEmpty().takeIf { it.isNotEmpty() && !isRatingNote(it) }
+    val qualityText = noteText?.let { QualityPattern.find(it)?.value?.uppercase() }
+    val noteMeta = noteText
+        ?.replace(QualityPattern, "")
+        ?.trim(' ', '·', '|', '/', '，', ',')
+        ?.takeIf { it.isNotEmpty() }
     val metaTail = listOfNotNull(
-        note?.trim().orEmpty().takeIf { it.isNotEmpty() && !isRatingNote(it) },
         year.takeIf { it > 0 }?.toString(),
         area?.takeIf { it.isNotBlank() },
         types.takeIf { it.isNotEmpty() },
+        noteMeta,
     ).joinToString(MetaSeparator)
     val descriptionText = detail?.overview?.takeIf { it.isNotBlank() }
         ?: description?.takeIf { it.isNotBlank() }
@@ -305,6 +313,12 @@ internal fun DetailHero(
                     ratingBadges = ratingBadges,
                     ageRating = ageRating,
                     metaTail = metaTail,
+            qualityText = qualityText,
+            collected = collected,
+            onCollect = onCollect,
+                    qualityText = qualityText,
+                    collected = collected,
+                    onCollect = onCollect,
                     descriptionText = descriptionText,
                     descriptionExpanded = descriptionExpanded,
                     onToggleDescription = { descriptionExpanded = !descriptionExpanded },
@@ -397,6 +411,9 @@ internal fun DetailHero(
             ratingBadges = ratingBadges,
             ageRating = ageRating,
             metaTail = metaTail,
+            qualityText = qualityText,
+            collected = collected,
+            onCollect = onCollect,
             descriptionText = descriptionText,
             descriptionExpanded = descriptionExpanded,
             onToggleDescription = { descriptionExpanded = !descriptionExpanded },
@@ -460,6 +477,9 @@ private fun DetailHeroInfoBlock(
     ratingBadges: List<MdbListApi.Rating>,
     ageRating: String?,
     metaTail: String,
+    qualityText: String?,
+    collected: Boolean,
+    onCollect: () -> Unit,
     descriptionText: String?,
     descriptionExpanded: Boolean,
     onToggleDescription: () -> Unit,
@@ -479,32 +499,38 @@ private fun DetailHeroInfoBlock(
             .clipToBounds(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (ratingText != null || metaTail.isNotEmpty()) {
-            DetailHeroRatingLine(rating = ratingText, tail = metaTail, color = captionColor)
-        }
-        if (ratingBadges.isNotEmpty() || !ageRating.isNullOrEmpty()) {
-            // 液态玻璃评分徽章（与首页沉浸海报共用 RatingBadgesRow）
-            RatingBadgesRow(
-                badges = ratingBadges,
+        // 元信息小字一行居中：⭐评分 | 年份 | 地区 | 类型 | 分级徽章
+        if (ratingText != null || metaTail.isNotEmpty() || !ageRating.isNullOrEmpty()) {
+            DetailHeroRatingLine(
+                rating = ratingText,
+                tail = metaTail,
                 ageRating = ageRating,
-                modifier = Modifier.padding(top = 8.dp),
-            )
-        }
-        if (!descriptionText.isNullOrEmpty()) {
-            DetailHeroDescription(
-                text = descriptionText,
-                expanded = descriptionExpanded,
-                onToggle = onToggleDescription,
                 color = captionColor,
-                flat = flat,
             )
         }
+        // 画质标单独一行居中（如 4K），没有就不占位
+        if (!qualityText.isNullOrEmpty()) {
+            Text(
+                text = qualityText,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Bold,
+                color = captionColor.copy(alpha = 0.85f),
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+        // 大号白色圆角播放按钮（仿截图），点击沿用现有播放逻辑
         val playInteraction = remember { MutableInteractionSource() }
         Button(
             onClick = onPlay,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color.White,
+                contentColor = Color.Black,
+            ),
             modifier = Modifier
                 .padding(top = HeroActionSpacing)
-                .widthIn(min = HeroPlayCapsuleMinWidth)
+                .fillMaxWidth(if (flat) 0.42f else 0.72f)
                 .height(HeroPlayCapsuleHeight)
                 .pressScale(playInteraction, PLAYER_PRESS_SCALE),
             shapes = PressMorphButtonShapes,
@@ -514,24 +540,45 @@ private fun DetailHeroInfoBlock(
             Image(
                 painter = painterResource(R.drawable.player_ic_play),
                 contentDescription = null,
-                colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onPrimary),
-                modifier = Modifier.size(22.dp),
+                colorFilter = ColorFilter.tint(Color.Black),
+                modifier = Modifier.size(20.dp),
             )
             Text(
                 text = stringResource(R.string.common_play),
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onPrimary,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.Black,
                 modifier = Modifier.padding(start = 6.dp),
             )
         }
+        // 功能图标一排：音乐/投屏/收藏/追更，沿用现有功能
         DetailActionRow(
             followed = followed,
+            collected = collected,
             onMusic = onMusic,
             onCast = onCast,
+            onCollect = onCollect,
             onFollow = onFollow,
             modifier = Modifier.padding(top = HeroButtonRowSpacing),
         )
+        // 简介在徽章上方（仿截图），3 行折叠点开
+        if (!descriptionText.isNullOrEmpty()) {
+            DetailHeroDescription(
+                text = descriptionText,
+                expanded = descriptionExpanded,
+                onToggle = onToggleDescription,
+                color = captionColor,
+                flat = flat,
+            )
+        }
+        // 实色小评分徽章居中一排（与首页共用，分级已在元信息行不重复）
+        if (ratingBadges.isNotEmpty()) {
+            RatingBadgesRow(
+                badges = ratingBadges,
+                ageRating = null,
+                modifier = Modifier.padding(top = 10.dp),
+            )
+        }
     }
 }
 
@@ -542,6 +589,8 @@ internal fun DetailActionRow(
     onCast: () -> Unit,
     onFollow: () -> Unit,
     modifier: Modifier = Modifier,
+    collected: Boolean = false,
+    onCollect: (() -> Unit)? = null,
 ) {
     Row(
         modifier = modifier,
@@ -560,6 +609,16 @@ internal fun DetailActionRow(
             selected = false,
             onClick = onCast,
         )
+        if (onCollect != null) {
+            HeroCircleButton(
+                iconRes = if (collected) R.drawable.ic_tab_collect_filled else R.drawable.ic_tab_collect,
+                contentDescription = stringResource(
+                    if (collected) R.string.detail_uncollect else R.string.detail_collect,
+                ),
+                selected = collected,
+                onClick = onCollect,
+            )
+        }
         HeroCircleButton(
             iconRes = R.drawable.ic_tab_following,
             contentDescription = stringResource(R.string.tab_following),
@@ -587,7 +646,7 @@ private fun HeroCircleButton(
             painter = painterResource(iconRes),
             contentDescription = contentDescription,
             tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(24.dp),
+            modifier = Modifier.size(22.dp),
         )
     }
 }
@@ -634,7 +693,7 @@ private fun DetailHeroTitle(vm: DetailViewModel, title: String, altTitle: String
 private fun DetailHeroTitleText(title: String, color: Color) {
     Text(
         text = title,
-        style = MaterialTheme.typography.headlineSmall,
+        style = MaterialTheme.typography.titleLarge,
         fontWeight = FontWeight(800),
         color = color,
         textAlign = TextAlign.Center,
@@ -644,8 +703,9 @@ private fun DetailHeroTitleText(title: String, color: Color) {
     )
 }
 
+/** 元信息小字行：⭐评分 | 年份 | 地区 | 类型 | 分级徽章，居中，有哪个显示哪个。 */
 @Composable
-private fun DetailHeroRatingLine(rating: String?, tail: String, color: Color) {
+private fun DetailHeroRatingLine(rating: String?, tail: String, ageRating: String?, color: Color) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.Center,
@@ -660,23 +720,33 @@ private fun DetailHeroRatingLine(rating: String?, tail: String, color: Color) {
             )
             Text(
                 text = rating,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 color = color,
                 maxLines = 1,
-                modifier = Modifier.padding(start = 4.dp),
+                modifier = Modifier.padding(start = 3.dp),
             )
         }
         if (tail.isNotEmpty()) {
             Text(
                 text = if (rating != null) MetaSeparator + tail else tail,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Medium,
-                color = color,
+                style = MaterialTheme.typography.bodyMedium,
+                color = color.copy(alpha = 0.9f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
+        }
+        if (!ageRating.isNullOrEmpty()) {
+            if (rating != null || tail.isNotEmpty()) {
+                Text(
+                    text = MetaSeparator,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = color.copy(alpha = 0.9f),
+                    maxLines = 1,
+                )
+            }
+            AgeRatingBadge(ageRating = ageRating)
         }
     }
 }
@@ -692,7 +762,6 @@ private fun DetailHeroDescription(
     Text(
         text = text,
         style = MaterialTheme.typography.bodyMedium,
-        fontWeight = FontWeight.Medium,
         color = color.copy(alpha = HeroDescriptionAlpha),
         textAlign = if (flat) TextAlign.Center else TextAlign.Start,
         maxLines = if (expanded) Int.MAX_VALUE else HeroDescriptionCollapsedLines,

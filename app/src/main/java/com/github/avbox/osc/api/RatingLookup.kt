@@ -13,10 +13,11 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * 评分徽章共用查询（首页沉浸海报用，逻辑与详情页一致）：
- * MDBList（IMDb/TMDB/Trakt/烂番茄/爆米花/MC + 年龄分级，需用户自己填的 key）
- * 与豆瓣（无 key）并行查，合并顺序 IMDb、TMDB、豆瓣、其余。
- * 没填 MDBList key 时只查豆瓣；查不到/失败静默返回空，不抛异常。
+ * 首页沉浸海报共用查询：评分徽章 + 艺术字 logo + 简介，一次查完。
+ * MDBList（IMDb/TMDB/Trakt/烂番茄/爆米花/MC + 年龄分级，需用户自己填的 key）、
+ * 豆瓣（无 key）、TMDB 官方 logo 与 overview 并行查，徽章合并顺序 IMDb、TMDB、豆瓣、其余。
+ * 没填 MDBList key 时徽章只查豆瓣，logo/简介走 TMDB 现有缓存；TMDB 没开则没有
+ * logo/简介，调用方回退文字标题和源自带简介。查不到/失败静默返回空，不抛异常。
  *
  * 结果按片名+别名+年份+key 是否变化做内存缓存（含查不到的空结果），
  * 轮播来回切换不重复请求，避免触发豆瓣风控；超时不缓存，下次停稳可重试。
@@ -24,9 +25,19 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 object RatingLookup {
 
-    /** badges 为评分徽章数据，ageRating 为年龄分级（如 "18+"、"PG-13"），拿不到为 null。 */
-    data class Result(val badges: List<MdbListApi.Rating>, val ageRating: String?) {
-        val isEmpty: Boolean get() = badges.isEmpty() && ageRating.isNullOrEmpty()
+    /**
+     * badges 为评分徽章数据，ageRating 为年龄分级（如 "18+"、"PG-13"），
+     * logoPath 为 TMDB 官方艺术字 logo 路径，overview 为 TMDB 简介；拿不到均为 null。
+     */
+    data class Result(
+        val badges: List<MdbListApi.Rating>,
+        val ageRating: String?,
+        val logoPath: String? = null,
+        val overview: String? = null,
+    ) {
+        val isEmpty: Boolean
+            get() = badges.isEmpty() && ageRating.isNullOrEmpty() &&
+                logoPath.isNullOrEmpty() && overview.isNullOrBlank()
     }
 
     private val empty = Result(emptyList(), null)
@@ -98,15 +109,36 @@ object RatingLookup {
                         null
                     }
                 }
+                // 艺术字 logo 与简介走 TMDB 现有缓存（resolveLogo/resolveDetail 内部带缓存，
+                // TMDB 没开时返回空），与评分同节奏并行查，不阻塞首页加载
+                val logoDeferred = async {
+                    try {
+                        TmdbPoster.resolveLogo(name, year, altName).takeIf { it.isNotEmpty() }
+                    } catch (e: Exception) {
+                        AppLog.e("RatingLookup", e)
+                        null
+                    }
+                }
+                val overviewDeferred = async {
+                    try {
+                        TmdbPoster.resolveDetail(name, year, altName)?.overview
+                            ?.takeIf { it.isNotBlank() }
+                    } catch (e: Exception) {
+                        AppLog.e("RatingLookup", e)
+                        null
+                    }
+                }
                 val mdb = mdbDeferred.await()
                 val douban = doubanDeferred.await()
+                val logoPath = logoDeferred.await()
+                val overview = overviewDeferred.await()
                 // 徽章顺序与详情页一致：IMDb、TMDB、豆瓣、Trakt、烂番茄、爆米花、MC
                 val badges = buildList {
                     addAll(mdb.ratings.filter { it.label == "IMDb" || it.label == "TMDB" })
                     douban?.let { add(MdbListApi.Rating("豆瓣", it)) }
                     addAll(mdb.ratings.filter { it.label != "IMDb" && it.label != "TMDB" })
                 }
-                Result(badges, mdb.ageRating)
+                Result(badges, mdb.ageRating, logoPath, overview)
             }
         }
         // 超时不缓存，下次停稳还能重试；正常完成（含查不到）才写缓存

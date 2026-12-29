@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
@@ -33,10 +34,14 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,6 +52,8 @@ import com.github.avbox.osc.api.RatingLookup
 import com.github.avbox.osc.bean.Movie
 import com.github.avbox.osc.bean.TMDB_SOURCE_KEY
 import com.github.avbox.osc.util.AppLog
+import com.github.avbox.osc.util.TmdbImages
+import coil3.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -54,9 +61,9 @@ import kotlinx.coroutines.withContext
 
 private const val HERO_SPOTLIGHT_PAGES_PER_SET = 100_000
 
-private const val HERO_SPOTLIGHT_HEIGHT_RATIO = 0.58f
+private const val HERO_SPOTLIGHT_HEIGHT_RATIO = 0.62f
 
-// 轮播停稳多久后才查评分，快速滑过的不发请求
+// 轮播停稳多久后才查评分/logo/简介，快速滑过的不发请求
 private const val HERO_RATINGS_SETTLE_DELAY_MS = 350L
 
 internal val HeroSpotlightFadeStops = arrayOf(
@@ -69,9 +76,9 @@ internal val HeroSpotlightFadeStops = arrayOf(
     1f to 1f,
 )
 
-private val HeroSpotlightMinHeight = 360.dp
+private val HeroSpotlightMinHeight = 380.dp
 
-private val HeroSpotlightMaxHeight = 560.dp
+private val HeroSpotlightMaxHeight = 600.dp
 
 internal fun heroSpotlightHeight(screenHeightDp: Int): Dp =
     (screenHeightDp * HERO_SPOTLIGHT_HEIGHT_RATIO).dp
@@ -251,42 +258,117 @@ fun HeroSpotlight(
     }
 }
 
+/**
+ * 海报下部信息区（仿参考截图分布）：艺术字标题 → 分级+评分徽章 → 两行简介，
+ * 指示点在调用处紧随其后。有 TMDB 官方 logo 就显示艺术字图，没有回退粗体文字标题；
+ * 简介优先 TMDB overview，其次源自带 des，都没有就不显示这一行。
+ */
 @Composable
 private fun HeroSpotlightCaption(video: Movie.Video, ratings: RatingLookup.Result?) {
-    Text(
-        text = video.name ?: "",
-        style = MaterialTheme.typography.headlineSmall,
-        fontWeight = FontWeight(800),
-        color = MaterialTheme.colorScheme.onSurface,
-        textAlign = TextAlign.Center,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 24.dp, end = 24.dp),
-    )
-    if (ratings != null && !ratings.isEmpty) {
-        RatingBadgesRow(
-            badges = ratings.badges,
-            ageRating = ratings.ageRating,
-            modifier = Modifier.padding(top = 6.dp, start = 16.dp, end = 16.dp),
-        )
-        return
-    }
-    val rating = ratingBadgeText(video.note)
-    if (!rating.isNullOrBlank()) {
+    val logoPath = ratings?.logoPath
+    if (!logoPath.isNullOrEmpty()) {
+        HeroSpotlightLogoTitle(title = video.name ?: "", logoPath = logoPath)
+    } else {
         Text(
-            text = if (rating != video.note?.trim()) stringResource(R.string.detail_rating, rating) else rating,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
+            text = video.name ?: "",
+            style = MaterialTheme.typography.headlineSmall.copy(
+                shadow = Shadow(
+                    color = Color.Black.copy(alpha = 0.55f),
+                    offset = Offset(0f, 2f),
+                    blurRadius = 6f,
+                ),
+            ),
+            fontWeight = FontWeight(800),
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 4.dp, start = 24.dp, end = 24.dp),
+                .padding(start = 24.dp, end = 24.dp),
         )
     }
+    if (ratings != null && (ratings.badges.isNotEmpty() || !ratings.ageRating.isNullOrEmpty())) {
+        RatingBadgesRow(
+            badges = ratings.badges,
+            ageRating = ratings.ageRating,
+            modifier = Modifier.padding(top = 8.dp, start = 16.dp, end = 16.dp),
+        )
+    } else {
+        val rating = ratingBadgeText(video.note)
+        if (!rating.isNullOrBlank()) {
+            Text(
+                text = if (rating != video.note?.trim()) stringResource(R.string.detail_rating, rating) else rating,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp, start = 24.dp, end = 24.dp),
+            )
+        }
+    }
+    val overview = ratings?.overview?.takeIf { it.isNotBlank() }
+        ?: cleanHeroOverview(video.des)
+    if (!overview.isNullOrBlank()) {
+        Text(
+            text = overview,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                shadow = Shadow(
+                    color = Color.Black.copy(alpha = 0.55f),
+                    offset = Offset(0f, 1f),
+                    blurRadius = 4f,
+                ),
+            ),
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f),
+            textAlign = TextAlign.Start,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp, start = 20.dp, end = 20.dp),
+        )
+    }
+}
+
+/** 艺术字标题：TMDB 官方 logo 图居中显示，底层垫一层黑色剪影当阴影，压亮海报也可读。 */
+@Composable
+private fun HeroSpotlightLogoTitle(title: String, logoPath: String) {
+    val model = TmdbImages.logoUrl(logoPath)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth(0.72f)
+            .height(64.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        AsyncImage(
+            model = model,
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            colorFilter = ColorFilter.tint(Color.Black.copy(alpha = 0.45f)),
+            modifier = Modifier
+                .fillMaxSize()
+                .offset(x = 2.dp, y = 2.dp),
+        )
+        AsyncImage(
+            model = model,
+            contentDescription = title,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+/** 源自带简介兜底：去掉 HTML 标签和常见实体，空了就不显示。 */
+private fun cleanHeroOverview(des: String?): String? {
+    val cleaned = des
+        ?.replace(Regex("<[^>]+>"), "")
+        ?.replace("&nbsp;", " ")
+        ?.replace("&amp;", "&")
+        ?.trim()
+    return cleaned?.takeIf { it.isNotBlank() }
 }
 
 @Composable

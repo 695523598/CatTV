@@ -63,7 +63,7 @@ import com.github.avbox.osc.ui.theme.filterChipColors
 import com.github.avbox.osc.util.TmdbImages
 import kotlinx.coroutines.launch
 
-private val EpisodeThumbWidth = 210.dp
+private val EpisodeThumbWidth = 168.dp
 
 private const val EpisodeSheetHeightFraction = 0.6f
 
@@ -89,7 +89,7 @@ internal fun EpisodeRow(
             SectionTitleIcon(painterResource(R.drawable.ic_detail_episodes))
             Text(
                 text = stringResource(R.string.detail_episodes),
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier
                     .weight(1f)
@@ -244,7 +244,7 @@ private fun EpisodeCard(
         }
         Text(
             text = title,
-            style = MaterialTheme.typography.labelLarge,
+            style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Medium,
             color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center,
@@ -281,7 +281,7 @@ private fun EpisodeNameCard(
     ) {
         Text(
             text = name,
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.SemiBold,
             color = if (selected) {
                 MaterialTheme.colorScheme.primary
