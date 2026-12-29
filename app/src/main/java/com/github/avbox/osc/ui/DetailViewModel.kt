@@ -19,6 +19,7 @@ import com.github.avbox.osc.player.PlaybackService
 import com.github.avbox.osc.player.PlaybackSession
 import com.github.avbox.osc.sourcedata.SourceViewModel
 import com.github.avbox.osc.util.AppContextHolder
+import com.github.avbox.osc.api.DoubanApi
 import com.github.avbox.osc.api.MdbListApi
 import com.github.avbox.osc.api.TmdbApi
 import com.github.avbox.osc.api.TmdbPoster
@@ -124,6 +125,10 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
     val tmdbPosterPath = _tmdbPosterPath.asStateFlow()
     private val _mdbRatings = MutableStateFlow<List<MdbListApi.Rating>>(emptyList())
     val mdbRatings = _mdbRatings.asStateFlow()
+    private val _doubanRating = MutableStateFlow<String?>(null)
+    val doubanRating = _doubanRating.asStateFlow()
+    private val _ageRating = MutableStateFlow<String?>(null)
+    val ageRating = _ageRating.asStateFlow()
 
     fun seasonHintFor(name: String?, flag: String?): Int? =
         TmdbApi.parseSeasonHint(name) ?: TmdbApi.parseSeasonHint(flag)
@@ -157,6 +162,7 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
         val apiKey = KV.get(KVKeys.MDBLIST_API_KEY, "").trim()
         if (name.isNullOrBlank() || apiKey.isEmpty()) {
             _mdbRatings.value = emptyList()
+            _ageRating.value = null
             mdbRatingsKey = null
             return
         }
@@ -164,12 +170,39 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
         if (mdbRatingsKey == key) return
         mdbRatingsKey = key
         _mdbRatings.value = emptyList()
+        _ageRating.value = null
         viewModelScope.launch {
-            val ratings = withTimeoutOrNull(10_000) {
-                val hit = TmdbPoster.resolveHit(name, year, altName) ?: return@withTimeoutOrNull emptyList()
+            val result = withTimeoutOrNull(10_000) {
+                val hit = TmdbPoster.resolveHit(name, year, altName)
+                    ?: return@withTimeoutOrNull MdbListApi.Result(emptyList(), null)
                 MdbListApi.ratings(apiKey, hit.mediaType, hit.id)
-            }.orEmpty()
-            if (mdbRatingsKey == key) _mdbRatings.value = ratings
+            } ?: MdbListApi.Result(emptyList(), null)
+            if (mdbRatingsKey == key) {
+                _mdbRatings.value = result.ratings
+                _ageRating.value = result.ageRating
+            }
+        }
+    }
+
+    /**
+     * 详情页豆瓣评分。不依赖 MDBList key，没填 key 也查；
+     * 与 MDBList 评分各自独立异步加载，失败静默不显示。
+     */
+    fun ensureDoubanRating(name: String?, altName: String?, year: Int) {
+        if (name.isNullOrBlank()) {
+            _doubanRating.value = null
+            doubanRatingKey = null
+            return
+        }
+        val key = listOf(name, altName, year)
+        if (doubanRatingKey == key) return
+        doubanRatingKey = key
+        _doubanRating.value = null
+        viewModelScope.launch {
+            val rating = withTimeoutOrNull(10_000) {
+                DoubanApi.rating(name, altName, year)
+            }
+            if (doubanRatingKey == key) _doubanRating.value = rating
         }
     }
 
@@ -310,6 +343,7 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
 
     private var tmdbDetailKey: List<Any?>? = null
     private var mdbRatingsKey: List<Any?>? = null
+    private var doubanRatingKey: List<Any?>? = null
     private var tmdbLogoKey: List<Any?>? = null
     private var tmdbEpisodeMetaKey: List<Any?>? = null
     private val _qualityOptions = MutableStateFlow<List<String>>(emptyList())

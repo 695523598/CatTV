@@ -12,13 +12,17 @@ import java.util.Locale
  * 接口：GET https://api.mdblist.com/tmdb/{movie|show}/{tmdb_id}?apikey=...
  * 鉴权：apikey 查询参数（用户在设置里自己填，代码里不内置任何 key）。
  * 返回含 ratings 数组：[{source, value, score, votes, url}]，
- * source 常见值：tomatoes（烂番茄影评人 0-100）、popcorn/tomatoesaudience
- * （烂番茄观众 0-100）、imdb（0-10）、metacritic（0-100）、
- * tmdb（0-10）、letterboxd（0-5）。value 可能是数字或字符串，缺失为 null。
+ * source 常见值：imdb（0-10）、tmdb（0-10）、trakt（0-10 或 0-100）、
+ * tomatoes（烂番茄影评人 0-100）、popcorn/tomatoesaudience
+ * （爆米花/烂番茄观众 0-100）、metacritic（0-100）、letterboxd（0-5）。
+ * value 可能是数字或字符串，缺失为 null。豆瓣不在 MDBList 里，由 DoubanApi 单独查。
  */
 object MdbListApi {
 
     data class Rating(val label: String, val valueText: String)
+
+    /** ratings 为评分徽章数据，ageRating 为年龄分级（如 "18+"、"PG-13"），拿不到为 null。 */
+    data class Result(val ratings: List<Rating>, val ageRating: String?)
 
     private const val BASE_URL = "https://api.mdblist.com/tmdb"
 
@@ -26,22 +30,24 @@ object MdbListApi {
      * 按 TMDB id 查评分。mediaType 接受 TMDB 的 "movie"/"tv"，
      * 内部转 MDBList 的 "movie"/"show"。失败/无数据返回空列表，不抛异常。
      */
-    suspend fun ratings(apiKey: String, mediaType: String, tmdbId: Int): List<Rating> {
-        if (apiKey.isBlank() || tmdbId <= 0) return emptyList()
+    suspend fun ratings(apiKey: String, mediaType: String, tmdbId: Int): Result {
+        if (apiKey.isBlank() || tmdbId <= 0) return Result(emptyList(), null)
         val segment = if (mediaType == "tv" || mediaType == "show") "show" else "movie"
         return try {
             val response = Http.getRaw("$BASE_URL/$segment/$tmdbId") {
                 params("apikey", apiKey.trim())
+                // 同一次请求顺带拿年龄分级，不多发请求
+                params("append_to_response", "parental")
             }
             val text = String(response.body, Charsets.UTF_8)
             if (response.code !in 200..299) {
                 AppLog.i("echo-mdblist ratings http code=${response.code}")
-                return emptyList()
+                return Result(emptyList(), null)
             }
-            parseRatings(text)
+            Result(parseRatings(text), parseAgeRating(text))
         } catch (e: Exception) {
             AppLog.e("MdbListApi", e)
-            emptyList()
+            Result(emptyList(), null)
         }
     }
 
@@ -66,20 +72,42 @@ object MdbListApi {
             val value = item.doubleOrNull("value") ?: item.doubleOrNull("score") ?: continue
             if (value <= 0.0) continue
             val rating = when (source) {
+                "imdb" -> Rating("IMDb", oneDecimal(value))
+                "tmdb" -> Rating("TMDB", oneDecimal(value))
+                "trakt" -> Rating("Trakt", oneDecimal(if (value > 10.0) value / 10.0 else value))
                 "tomatoes", "rotten", "rottentomatoes", "rt" ->
                     Rating("烂番茄", percentText(value))
                 "popcorn", "tomatoesaudience", "audience" ->
-                    Rating("烂番茄观众", percentText(value))
-                "imdb" -> Rating("IMDb", oneDecimal(value))
-                "metacritic", "meta" -> Rating("Metacritic", value.toInt().toString())
-                "tmdb" -> Rating("TMDB", oneDecimal(value))
+                    Rating("爆米花", percentText(value))
+                "metacritic", "meta" -> Rating("MC", value.toInt().toString())
                 "letterboxd" -> Rating("Letterboxd", oneDecimal(value))
                 else -> continue
             }
             byLabel.putIfAbsent(rating.label, rating)
         }
-        val order = listOf("烂番茄", "烂番茄观众", "IMDb", "Metacritic", "TMDB", "Letterboxd")
+        val order = listOf("IMDb", "TMDB", "Trakt", "烂番茄", "爆米花", "MC", "Letterboxd")
         return byLabel.values.sortedBy { order.indexOf(it.label) }
+    }
+
+    /** parental.age 形如 18 / "18+" / "PG-13" / "TV-MA"，统一成徽章文字。 */
+    internal fun parseAgeRating(json: String): String? {
+        val root = try {
+            JsonParser.parseString(json)
+        } catch (e: Exception) {
+            return null
+        }
+        if (!root.isJsonObject) return null
+        val parental = root.asJsonObject.get("parental")
+            ?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+        val age = parental.get("age")?.takeIf { it.isJsonPrimitive } ?: return null
+        val text = if (age.asJsonPrimitive.isNumber) {
+            val n = age.asInt
+            if (n <= 0) return null
+            "$n+"
+        } else {
+            age.asString.trim().takeIf { it.isNotEmpty() && it != "null" } ?: return null
+        }
+        return text.uppercase(Locale.US)
     }
 
     private fun percentText(value: Double): String =

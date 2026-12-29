@@ -8,6 +8,8 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -81,6 +83,7 @@ import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
 import com.github.avbox.osc.R
+import com.github.avbox.osc.api.MdbListApi
 import com.github.avbox.osc.ui.player.PLAYER_PRESS_SCALE
 import com.github.avbox.osc.ui.player.playerPressEffect
 import com.github.avbox.osc.ui.components.HeroImageSizes
@@ -230,10 +233,17 @@ internal fun DetailHero(
         ?.let { String.format(Locale.US, "%.1f", it) }
     LaunchedEffect(vm, title, altTitle, year) {
         vm.ensureMdbRatings(title, altTitle, year)
+        vm.ensureDoubanRating(title, altTitle, year)
     }
     val mdbRatings by vm.mdbRatings.collectAsState()
-    val mdbRatingsText = mdbRatings.takeIf { it.isNotEmpty() }
-        ?.joinToString(MetaSeparator) { "${it.label} ${it.valueText}" }
+    val doubanRating by vm.doubanRating.collectAsState()
+    val ageRating by vm.ageRating.collectAsState()
+    // 徽章顺序：IMDb、TMDB、豆瓣、Trakt、烂番茄、爆米花、MC，有哪个显示哪个
+    val ratingBadges = buildList {
+        addAll(mdbRatings.filter { it.label == "IMDb" || it.label == "TMDB" })
+        doubanRating?.let { add(MdbListApi.Rating("豆瓣", it)) }
+        addAll(mdbRatings.filter { it.label != "IMDb" && it.label != "TMDB" })
+    }
     val types = type.orEmpty()
         .split(TypeSeparators)
         .map { it.trim() }
@@ -293,7 +303,8 @@ internal fun DetailHero(
                 )
                 DetailHeroInfoBlock(
                     ratingText = ratingText,
-                    mdbRatingsText = mdbRatingsText,
+                    ratingBadges = ratingBadges,
+            ageRating = ageRating,
                     metaTail = metaTail,
                     descriptionText = descriptionText,
                     descriptionExpanded = descriptionExpanded,
@@ -384,7 +395,8 @@ internal fun DetailHero(
         }
         DetailHeroInfoBlock(
             ratingText = ratingText,
-            mdbRatingsText = mdbRatingsText,
+            ratingBadges = ratingBadges,
+            ageRating = ageRating,
             metaTail = metaTail,
             descriptionText = descriptionText,
             descriptionExpanded = descriptionExpanded,
@@ -446,7 +458,8 @@ private fun DetailHeroTopActions(
 @Composable
 private fun DetailHeroInfoBlock(
     ratingText: String?,
-    mdbRatingsText: String?,
+    ratingBadges: List<MdbListApi.Rating>,
+    ageRating: String?,
     metaTail: String,
     descriptionText: String?,
     descriptionExpanded: Boolean,
@@ -470,18 +483,31 @@ private fun DetailHeroInfoBlock(
         if (ratingText != null || metaTail.isNotEmpty()) {
             DetailHeroRatingLine(rating = ratingText, tail = metaTail, color = captionColor)
         }
-        if (!mdbRatingsText.isNullOrEmpty()) {
-            Text(
-                text = mdbRatingsText,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Medium,
-                color = captionColor.copy(alpha = HeroDescriptionAlpha),
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+        if (!ageRating.isNullOrEmpty()) {
+            Row(
+                horizontalArrangement = Arrangement.Center,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp),
+                    .padding(top = 6.dp),
+            ) {
+                RatingBadgeChip(
+                    badgeText = ageRating,
+                    badgeColor = Color(0xFFD64541),
+                    badgeTextColor = Color.White,
+                )
+                Spacer(Modifier.size(6.dp))
+                RatingBadgeChip(
+                    badgeText = "限制级",
+                    badgeColor = Color.White,
+                    badgeTextColor = Color.Black,
+                )
+            }
+        }
+        if (ratingBadges.isNotEmpty()) {
+            DetailHeroRatingBadges(
+                badges = ratingBadges,
+                valueColor = captionColor,
+                modifier = Modifier.padding(top = 8.dp),
             )
         }
         if (!descriptionText.isNullOrEmpty()) {
@@ -639,6 +665,67 @@ private fun DetailHeroTitleText(title: String, color: Color) {
 }
 
 @Composable
+/**
+ * 评分徽章行（仿参考截图）：彩色圆角小色块 + 数字，居中自动换行。
+ * IMDb 黄底黑字、TMDB 青绿底黑字、豆绿底白字、Trakt 紫底对勾、
+ * 烂番茄/爆米花用 emoji、MC 绿底白字。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DetailHeroRatingBadges(
+    badges: List<MdbListApi.Rating>,
+    valueColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    FlowRow(
+        horizontalArrangement = Arrangement.Center,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        badges.forEach { badge ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 5.dp),
+            ) {
+                when (badge.label) {
+                    "IMDb" -> RatingBadgeChip("IMDb", Color(0xFFF5C518), Color.Black)
+                    "TMDB" -> RatingBadgeChip("TMDB", Color(0xFF01B4E4), Color.Black)
+                    "豆瓣" -> RatingBadgeChip("豆", Color(0xFF00B51D), Color.White)
+                    "Trakt" -> RatingBadgeChip("✓", Color(0xFF9B4DCA), Color.White)
+                    "烂番茄" -> Text(text = "🍅", style = MaterialTheme.typography.titleMedium)
+                    "爆米花" -> Text(text = "🍿", style = MaterialTheme.typography.titleMedium)
+                    "MC" -> RatingBadgeChip("MC", Color(0xFF66CC33), Color.White)
+                    else -> RatingBadgeChip(badge.label, Color(0xFF555555), Color.White)
+                }
+                Text(
+                    text = badge.valueText,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = valueColor,
+                    modifier = Modifier.padding(start = 5.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RatingBadgeChip(badgeText: String, badgeColor: Color, badgeTextColor: Color) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(badgeColor)
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = badgeText,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = badgeTextColor,
+        )
+    }
+}
+
 private fun DetailHeroRatingLine(rating: String?, tail: String, color: Color) {
     Row(
         modifier = Modifier.fillMaxWidth(),
