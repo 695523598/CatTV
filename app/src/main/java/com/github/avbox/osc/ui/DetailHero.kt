@@ -664,7 +664,6 @@ private fun DetailHeroTitleText(title: String, color: Color) {
     )
 }
 
-@Composable
 /**
  * 评分徽章行（仿参考截图）：彩色圆角小色块 + 数字，居中自动换行。
  * IMDb 黄底黑字、TMDB 青绿底黑字、豆绿底白字、Trakt 紫底对勾、
@@ -726,6 +725,7 @@ private fun RatingBadgeChip(badgeText: String, badgeColor: Color, badgeTextColor
     }
 }
 
+@Composable
 private fun DetailHeroRatingLine(rating: String?, tail: String, color: Color) {
     Row(
         modifier = Modifier.fillMaxWidth(),
