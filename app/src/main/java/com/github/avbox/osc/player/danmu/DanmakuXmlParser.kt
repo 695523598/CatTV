@@ -5,6 +5,8 @@ import android.text.TextUtils
 import com.github.avbox.osc.bean.Danmu
 import com.github.avbox.osc.io.FileUtils
 import com.github.avbox.osc.net.HttpClients
+import com.github.avbox.osc.util.DanmuColorMode
+import com.github.avbox.osc.util.DanmuEffects
 import com.github.avbox.osc.util.DanmuSettingsState
 import com.github.avbox.osc.util.AppLog
 import com.github.avbox.osc.util.RegexUtils
@@ -236,21 +238,42 @@ class DanmakuXmlParser : BaseDanmakuParser {
             val type = values[1].toInt()
             val item = mContext.mDanmakuFactory.createDanmaku(type, mContext)
             if (item == null) return null
-            val time = (values[0].toFloat() * 1000).toLong()
+            val config = DanmuSettingsState.config
+            val time = ((values[0].toFloat() * 1000).toLong() + config.delayMs).coerceAtLeast(0L)
             val size = values[2].toFloat() * Math.max(1.0f, mDispDensity - 0.6f)
-            val color = if (DanmuSettingsState.config.randomColor) {
-                DanmuSettingsState.randomColor()
-            } else {
-                (0x00000000ff000000L or java.lang.Long.parseLong(values[3])).toInt()
+            val seed = index.toLong() * 1_000_003L + time
+            var color = when (config.colorMode) {
+                DanmuColorMode.WHITE -> Color.WHITE
+                DanmuColorMode.RANDOM -> DanmuSettingsState.randomColor()
+                DanmuColorMode.GRADIENT -> DanmuSettingsState.gradientPair(seed).first
+                else -> (0x00000000ff000000L or java.lang.Long.parseLong(values[3])).toInt()
+            }
+            var shadowColor = when (config.colorMode) {
+                DanmuColorMode.GRADIENT -> DanmuSettingsState.gradientPair(seed).second
+                else -> if (color <= Color.BLACK) Color.WHITE else Color.BLACK
+            }
+            var text = decodeXmlString(data.getText())
+            var textSize = size
+            // 特效：按概率抽一部分弹幕，套前缀图标+特效文字色+同色系描边（发光感）
+            val effect = DanmuEffects.pick(config.effectMode, config.effectProbability, seed)
+            if (effect != null && item.getType() != BaseDanmaku.TYPE_SPECIAL) {
+                text = effect.prefix + " " + text
+                color = effect.textColor
+                shadowColor = DanmuEffects.glowColorWithStrength(effect.glowColor, config.effectStrength)
+                item.borderColor = shadowColor
+                textSize = size * (1f + config.effectStrength / 500f)
             }
             item.setTime(time)
             item.setTimer(mTimer)
-            item.textSize = size
+            item.textSize = textSize
             item.textColor = color
-            item.textShadowColor = if (color <= Color.BLACK) Color.WHITE else Color.BLACK
+            item.textShadowColor = shadowColor
+            if (config.marginH > 0) {
+                item.padding = (config.marginH * mDispDensity).toInt()
+            }
             item.flags = mContext.mGlobalFlagValues
             item.index = index++
-            DanmakuUtils.fillText(item, decodeXmlString(data.getText()))
+            DanmakuUtils.fillText(item, text)
             if (item.getType() == BaseDanmaku.TYPE_SPECIAL
                 && data.getText().startsWith("[")
                 && data.getText().endsWith("]")

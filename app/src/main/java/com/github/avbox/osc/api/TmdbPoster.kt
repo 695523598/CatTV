@@ -28,12 +28,11 @@ object TmdbPoster {
     private const val CACHE_KEY_PREFIX = "cache_tmdb_"
     private const val HITS_CACHE_PREFIX = "cache_tmdb_hits_"
     private const val IMAGES_CACHE_PREFIX = "cache_tmdb_images_"
-    // v2：旧版 logos 请求没带 include_image_language，空结果被负缓存 7 天，换前缀作废旧缓存
-    private const val LOGOS_CACHE_PREFIX = "cache_tmdb_logos_v2_"
+    private const val LOGOS_CACHE_PREFIX = "cache_tmdb_logos_"
     private const val DETAIL_CACHE_PREFIX = "cache_tmdb_detail2_"
-    private const val EPISODES_CACHE_PREFIX = "cache_tmdb_episodes2_"
-    private const val SEASON_CACHE_PREFIX = "cache_tmdb_season_"
-    private const val STILLS_CACHE_PREFIX = "cache_tmdb_stills_"
+    private const val EPISODES_CACHE_PREFIX = "cache_tmdb_episodes3_"
+    private const val SEASON_CACHE_PREFIX = "cache_tmdb_season2_"
+    private const val STILLS_CACHE_PREFIX = "cache_tmdb_stills_v2_"
     private const val PERSON_CACHE_PREFIX = "cache_tmdb_person_"
     private const val ALIAS_HIT_CACHE_PREFIX = "cache_tmdb_alias_"
     private const val ALTS_CACHE_PREFIX = "cache_tmdb_alts_"
@@ -187,15 +186,6 @@ object TmdbPoster {
             return ensureLogos(best.mediaType, best.id).firstOrNull().orEmpty()
         }
         return ""
-    }
-
-    /** 复用现有片名+年份匹配，返回命中的 TMDB 条目（含 id 与 mediaType），供 MDBList 评分查询用。 */
-    suspend fun resolveHit(name: String?, year: Int, altName: String? = null): TmdbSearchHit? {
-        for (candidate in nameCandidates(name, altName)) {
-            val hits = ensureHits(candidate) ?: continue
-            pickBestWithAlias(hits, candidate, year)?.let { return it }
-        }
-        return null
     }
 
     fun cachedDetail(name: String?, year: Int, altName: String? = null): TmdbDetail? {

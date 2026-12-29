@@ -15,14 +15,25 @@ class PlayContainerControlListener(private val container: PlayContainer) : VodCo
 
     override fun showDanmuSetting() {
         if (!container.isAttached()) return
+        val vod = container.scheduler.vod()
+        val series = if (vod == null) {
+            null
+        } else {
+            container.scheduler.currentSeries(vod.playFlag, vod.playIndex)
+        }
         container.playerController.getUiState().openDanmuSettingSheet(
             DanmuSettingSheetState(
                 onOpenSearch = { container.openDanmuSearchSheet() },
                 onReset = {
                     DanmuSettingsState.reset()
-                    container.applyDanmuSettings(false)
+                    container.applyDanmuSettings(true)
                 },
                 onSettingsApplied = { forColor -> container.applyDanmuSettings(forColor) },
+                title = vod?.name ?: "",
+                episode = series?.name ?: "",
+                onLoadDanmu = { danmu ->
+                    if (container.isAttached()) container.checkDanmu(danmu, null)
+                },
             ),
         )
     }

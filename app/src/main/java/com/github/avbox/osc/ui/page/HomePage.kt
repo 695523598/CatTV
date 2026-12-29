@@ -6,6 +6,7 @@
 package com.github.avbox.osc.ui.page
 
 import com.github.avbox.osc.api.SearchSourcesState
+import com.github.avbox.osc.ui.theme.NavCustomState
 import android.content.Intent
 import android.widget.Toast
 import androidx.compose.animation.Crossfade
@@ -118,6 +119,7 @@ import com.github.avbox.osc.ui.components.rememberVodCardMenuState
 import com.github.avbox.osc.ui.page.jumpToSearch
 import com.github.avbox.osc.ui.theme.AppThemeState
 import com.github.avbox.osc.ui.theme.cardContainer
+import com.github.avbox.osc.util.CardPreviewSamples
 import com.github.avbox.osc.util.HomeSettings
 import com.kyant.capsule.ContinuousCapsule
 import kotlin.math.roundToInt
@@ -160,6 +162,10 @@ fun HomePage(
     val immersiveHero by HomeSettings.immersiveHeroFlow.collectAsStateWithLifecycle()
     val dualAmbience by HomeSettings.dualAmbienceFlow.collectAsStateWithLifecycle()
     LaunchedEffect(homeLayout) { vm.onLayoutChanged() }
+    // 把已加载的真实影片发布给卡片样式预览（设置页选择视图用真海报渲染）
+    LaunchedEffect(rec.videos, partitions) {
+        CardPreviewSamples.publish(rec.videos + partitions.flatMap { it.videos })
+    }
     LaunchedEffect(vm) {
         vm.pageErrorEvents.collect { msg ->
             Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
@@ -177,8 +183,10 @@ fun HomePage(
     var showSearchSettings by remember { mutableStateOf(false) }
     var backdropSeed by remember { mutableStateOf<Int?>(null) }
     var backdropPic by remember { mutableStateOf("") }
-    // 双层氛围背景关时不渲染模糊海报层，只剩主色单层背景，沉浸海报自带渐隐到主色
-    val heroBackdropEnabled = immersiveHero && dualAmbience &&
+    // 双层氛围背景关时不渲染模糊海报层，只剩主色单层背景，沉浸海报自带渐隐到主色。
+    // 设了应用壁纸时也不渲染模糊海报层（会把壁纸盖严实），氛围主色改半透明罩在壁纸上。
+    val wallpaper by com.github.avbox.osc.util.WallpaperState.config.collectAsStateWithLifecycle()
+    val heroBackdropEnabled = immersiveHero && dualAmbience && !wallpaper.active &&
         homeLayout == HomeSettings.HomeLayout.Horizontal &&
         homeHeroBackdropSupported
     val darkTheme = AppThemeState.isDark(isSystemInDarkTheme())
@@ -254,15 +262,18 @@ fun HomePage(
             }
         },
         actions = {
+            val navCustom = NavCustomState.config
+            val topButtonDp = (40f * navCustom.topButtonPct / 100f).dp
+            val searchButtonDp = (40f * navCustom.searchButtonPct / 100f).dp
             Row(
                 modifier = Modifier
-                    .height(40.dp)
+                    .height(maxOf(topButtonDp, searchButtonDp))
                     .glassTopBarSurface(ContinuousCapsule, MaterialTheme.colorScheme.surfaceBright),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(topButtonDp)
                         .clickable { showSearchSettings = true },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -274,7 +285,7 @@ fun HomePage(
                 }
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(searchButtonDp)
                         .clickable {
                             context.startActivity(Intent(context, SearchActivity::class.java))
                         },
@@ -284,6 +295,7 @@ fun HomePage(
                         imageVector = Icons.Filled.Search,
                         contentDescription = stringResource(R.string.common_search),
                         tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size((24f * navCustom.searchIconPct / 100f).dp),
                     )
                 }
             }

@@ -233,7 +233,12 @@ internal class PlayerConfigDelegate(private val host: VideoPlayerController) {
         if (host.isInPlaybackState()) {
             speedRetryCount = 0
             try {
-                host.playerConfig?.let { host.videoView?.setSpeed(it.getDouble("sp").toFloat()) }
+                host.playerConfig?.let {
+                    val speed = it.getDouble("sp").toFloat()
+                    host.videoView?.setSpeed(speed)
+                    // 同步到底部倍速按钮文案（进播放页即显示真实倍速）
+                    host.state.updateSpeedOld(speed)
+                }
             } catch (e: JSONException) {
                 AppLog.e("VideoPlayerController", e)
             }

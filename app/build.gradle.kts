@@ -241,6 +241,8 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
+    // 媒体徽章图有 SVG（如 Obsidian 黑金包），coil-svg 自动注册解码
+    implementation(libs.coil.svg)
     implementation(libs.materialkolor)
     implementation(project(":libs:backdrop"))
     implementation(libs.capsule)

@@ -312,6 +312,15 @@ object TmdbApi {
                 val number = item.intOrNull(SEASON_NUMBER_FIELD) ?: return@mapNotNull null
                 TmdbSeason(number, item.intOrNull(EPISODE_COUNT_FIELD) ?: 0)
             }.orEmpty(),
+            // 电影 runtime（分钟）；剧集 episode_run_time 数组取第一个
+            runtimeMinutes = root.intOrNull("runtime")?.takeIf { it > 0 }
+                ?: root.arrayOrNull("episode_run_time")?.firstOrNull()
+                    ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }
+                    ?.asInt?.takeIf { it > 0 }
+                ?: 0,
+            releaseDate = root.stringOrNull("release_date")
+                ?: root.stringOrNull("first_air_date")
+                ?: "",
         )
     }
 
@@ -326,6 +335,7 @@ object TmdbApi {
                 TmdbEpisode(
                     name = item.stringOrNull("name").orEmpty(),
                     stillPath = item.stringOrNull("still_path").orEmpty(),
+                    overview = item.stringOrNull("overview").orEmpty(),
                 ),
                 number,
             )
@@ -651,7 +661,11 @@ object TmdbApi {
 
         override suspend fun stills(apiKey: String, apiBaseUrl: String, mediaType: String, id: Int): List<String> {
             val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/" + mediaType + "/" + id + "/" + IMAGES_PATH
-            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), authInit(apiKey))
+            // 必须带 include_image_language，否则 TMDB 只回默认语言剧照，
+            // 详情页轮播常常只剩一张（parseBackdropPaths 已按无字优先+评分排序）
+            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), authInit(apiKey) {
+                params("include_image_language", "zh,en,null")
+            })
             val text = String(response.body, Charsets.UTF_8)
             if (response.code !in HTTP_SUCCESS_MIN..HTTP_SUCCESS_MAX) {
                 AppLog.i("echo-tmdb http path=stills code=${response.code} body=${text.take(180)}")

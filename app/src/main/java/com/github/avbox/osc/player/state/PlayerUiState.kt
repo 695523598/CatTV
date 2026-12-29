@@ -557,6 +557,11 @@ class DanmuSettingSheetState(
     val onOpenSearch: () -> Unit,
     val onReset: () -> Unit = {},
     val onSettingsApplied: (Boolean) -> Unit = {},
+    /** 当前片名/集名，来源页重新匹配用 */
+    val title: String = "",
+    val episode: String = "",
+    /** 加载一份弹幕（地址或 XML 文本），本地导入/重新匹配成功后调用 */
+    val onLoadDanmu: (String) -> Unit = {},
 )
 
 class DanmuSearchSheetState(

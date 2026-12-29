@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
 import android.widget.Toast
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -19,6 +20,7 @@ import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
@@ -56,7 +58,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,6 +83,7 @@ import com.github.avbox.osc.ui.ConfigManageActivity
 import com.github.avbox.osc.ui.HomeDisplaySettingsActivity
 import com.github.avbox.osc.ui.PlaySettingsActivity
 import com.github.avbox.osc.ui.PreferenceSettingsActivity
+import com.github.avbox.osc.ui.RuntimeComponentsActivity
 import com.github.avbox.osc.ui.ThemeSettingsActivity
 import com.github.avbox.osc.ui.components.AVBoxAlertDialog
 import com.github.avbox.osc.ui.components.AVBoxBottomSheet
@@ -90,6 +95,8 @@ import com.github.avbox.osc.ui.components.SettingsGroup
 import com.github.avbox.osc.ui.components.SettingsOptionMenuRow
 import com.github.avbox.osc.ui.components.SettingsRow
 import com.github.avbox.osc.ui.settings.UiSettingsState
+import coil3.compose.AsyncImage
+import com.github.avbox.osc.util.AppIconState
 import com.github.avbox.osc.util.DefaultConfig
 import com.github.avbox.osc.util.HistoryHelper
 import com.github.avbox.osc.util.HomeSettings
@@ -215,7 +222,13 @@ fun SettingsPage(
                 ColorSettingsRow(it) { HomeDisplaySettingsActivity.start(context) }
             },
             entry(R.string.settings_entry_badges, "分级 徽章 评分 图标 大小 排序", Icons.Filled.Star, Color(0xFFF59E0B)) {
-                ColorSettingsRow(it) { HomeDisplaySettingsActivity.start(context) }
+                // 直接定位到首页与展示页内的「评分图标」节，不停在页顶
+                ColorSettingsRow(it) {
+                    HomeDisplaySettingsActivity.start(
+                        context,
+                        HomeDisplaySettingsActivity.SECTION_RATING_BADGES,
+                    )
+                }
             },
         ),
         R.string.settings_group_system to listOf(
@@ -314,6 +327,9 @@ fun SettingsPage(
             entry(R.string.settings_entry_advanced, "高级 偏好 隐私 无痕 手势 语言", Icons.Filled.Code, Color(0xFF6366F1)) {
                 ColorSettingsRow(it) { PreferenceSettingsActivity.start(context) }
             },
+            entry(R.string.settings_entry_runtime_components, "运行 组件 node quickjs python mpv ffmpeg 内核", Icons.Filled.Extension, Color(0xFF0E7490)) {
+                ColorSettingsRow(it) { RuntimeComponentsActivity.start(context) }
+            },
             entry(R.string.settings_entry_feedback, "联系 反馈 问题 github", Icons.Filled.ChatBubble, Color(0xFF2E7CF6)) {
                 ColorSettingsRow(it) { openExternalUrl(context, GITHUB_REPO_URL) }
             },
@@ -359,18 +375,26 @@ fun SettingsPage(
 
             // 顶部：CatTV + 版本号（照参考视频）
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_launcher_foreground),
+                // 应用内图标：自定义图片优先，其次当前预置图标
+                val iconKey by AppIconState.currentKey.collectAsState()
+                val customIcon by AppIconState.customPath.collectAsState()
+                LaunchedEffect(Unit) { AppIconState.refresh(context) }
+                val custom = customIcon
+                if (custom != null) {
+                    AsyncImage(
+                        model = java.io.File(custom.substringBefore("?")),
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(40.dp),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(14.dp)),
+                    )
+                } else {
+                    Image(
+                        painter = painterResource(AppIconState.option(iconKey).iconRes),
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(14.dp)),
                     )
                 }
                 Spacer(Modifier.width(12.dp))

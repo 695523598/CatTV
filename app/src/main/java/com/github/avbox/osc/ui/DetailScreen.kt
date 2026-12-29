@@ -4,6 +4,7 @@ package com.github.avbox.osc.ui
 
 import android.content.res.Configuration
 import android.widget.Toast
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -132,7 +133,17 @@ fun DetailScreen(activity: DetailActivity, vm: DetailViewModel) {
     val backdropSource = backdropPic.ifEmpty { pendingPic }
     val backdropSeedArgb = backdropSeed ?: HomeBackdrop.seedOf(pendingPic)
     val darkTheme = AppThemeState.isDark(isSystemInDarkTheme()) || flatHero
-    val schemeSeed = backdropSeedArgb ?: if (flatHero) AppThemeState.config.seedArgb else null
+    // 轮播换图时氛围色平滑过渡，不硬切
+    val animatedSeedColor by animateColorAsState(
+        targetValue = Color(backdropSeedArgb ?: AppThemeState.config.seedArgb),
+        animationSpec = tween(600),
+        label = "detailAmbienceSeed",
+    )
+    val schemeSeed = if (backdropSeedArgb != null || flatHero) {
+        animatedSeedColor.value.toInt()
+    } else {
+        null
+    }
     val colorScheme = schemeSeed?.let { argb ->
         remember(argb, darkTheme) {
             AppThemeState.customScheme(argb, darkTheme, AppThemeState.config.style)
@@ -263,7 +274,7 @@ fun DetailScreen(activity: DetailActivity, vm: DetailViewModel) {
                                 onImage = { image ->
                                     scope.launch {
                                         val seed = withContext(Dispatchers.Default) { ImagePalette.seedOf(image) }
-                                        if (seed != null && backdropSeed == null) backdropSeed = seed
+                                        if (seed != null) backdropSeed = seed
                                     }
                                 },
                                 onBackdropPic = { backdropPic = it },
@@ -285,7 +296,7 @@ fun DetailScreen(activity: DetailActivity, vm: DetailViewModel) {
                     onImage = { image ->
                         scope.launch {
                             val seed = withContext(Dispatchers.Default) { ImagePalette.seedOf(image) }
-                            if (seed != null && backdropSeed == null) backdropSeed = seed
+                            if (seed != null) backdropSeed = seed
                         }
                     },
                 )

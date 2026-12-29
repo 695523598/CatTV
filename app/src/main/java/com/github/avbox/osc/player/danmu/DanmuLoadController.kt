@@ -20,7 +20,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 private const val DANMU_FONT_WEIGHT = 500
-private const val DANMU_MARGIN_DP = 12
+private const val DANMU_FONT_WEIGHT_BOLD = 700
 private const val DANMU_PLACEHOLDER_MAX_COUNT = 2
 private const val DANMU_PLACEHOLDER_MAX_RETRY = 2
 private const val DANMU_PLACEHOLDER_RETRY_BASE_MS = 3000L
@@ -37,17 +37,41 @@ class DanmuLoadController(
 
     private val danmakuContext: DanmakuContext = DanmakuContext.create()
 
-    private val danmuTypeface: Typeface by lazy {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            Typeface.create(Typeface.DEFAULT, DANMU_FONT_WEIGHT, false)
+    private fun danmuTypeface(bold: Boolean): Typeface {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            Typeface.create(
+                Typeface.DEFAULT,
+                if (bold) DANMU_FONT_WEIGHT_BOLD else DANMU_FONT_WEIGHT,
+                false,
+            )
         } else {
-            Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            Typeface.create("sans-serif-medium", if (bold) Typeface.BOLD else Typeface.NORMAL)
         }
     }
 
-    private val danmuMarginPx: Int by lazy {
-        val context = danmuView?.context ?: return@lazy DANMU_MARGIN_DP
-        PlayerUtils.dp2px(context, DANMU_MARGIN_DP.toFloat())
+    private var reserveLayoutListenerAttached = false
+
+    /** 底部字幕预留：弹幕区域高度按百分比收缩，底部留给字幕。 */
+    private fun applyBottomReserve() {
+        val view = danmuView ?: return
+        val parent = view.parent as? View ?: return
+        if (!reserveLayoutListenerAttached) {
+            reserveLayoutListenerAttached = true
+            parent.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyBottomReserve() }
+        }
+        val parentHeight = parent.height
+        if (parentHeight <= 0) return
+        val reserve = DanmuSettingsState.config.bottomReserve
+        val targetHeight = if (reserve <= 0) {
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT
+        } else {
+            (parentHeight * (100 - reserve) / 100).coerceAtLeast(1)
+        }
+        val params = view.layoutParams ?: return
+        if (params.height != targetHeight) {
+            params.height = targetHeight
+            view.layoutParams = params
+        }
     }
     private val loadSeq = AtomicInteger()
     private var executor: ExecutorService? = null
@@ -85,17 +109,27 @@ class DanmuLoadController(
         }
         val maxLines = HashMap<Int, Int>()
         val maxLine = config.maxLine
-        maxLines[BaseDanmaku.TYPE_FIX_TOP] = maxLine
-        maxLines[BaseDanmaku.TYPE_SCROLL_RL] = maxLine
-        maxLines[BaseDanmaku.TYPE_SCROLL_LR] = maxLine
-        maxLines[BaseDanmaku.TYPE_FIX_BOTTOM] = 0
+        maxLines[BaseDanmaku.TYPE_FIX_TOP] = if (config.showTop) maxLine else 0
+        maxLines[BaseDanmaku.TYPE_SCROLL_RL] = if (config.showScroll) maxLine else 0
+        maxLines[BaseDanmaku.TYPE_SCROLL_LR] = if (config.showScroll) maxLine else 0
+        maxLines[BaseDanmaku.TYPE_FIX_BOTTOM] = if (config.showBottom) maxLine else 0
+        val marginPx = danmuView?.context?.let {
+            PlayerUtils.dp2px(it, config.marginV.toFloat())
+        } ?: config.marginV
         danmakuContext.setMaximumLines(maxLines)
             .setScrollSpeedFactor(config.speed)
             .setDanmakuTransparency(config.alpha)
             .setScaleTextSize(config.sizeScale)
-            .setTypeface(danmuTypeface)
-        danmakuContext.setDanmakuStyle(IDisplayer.DANMAKU_STYLE_STROKEN, 4f)
-            .setDanmakuMargin(danmuMarginPx)
+            .setTypeface(danmuTypeface(config.bold))
+        danmakuContext.setDanmakuBold(config.bold)
+        danmakuContext.setDuplicateMergingEnabled(config.mergeDuplicate)
+        danmakuContext.setR2LDanmakuVisibility(config.showScroll)
+            .setL2RDanmakuVisibility(config.showScroll)
+            .setFTDanmakuVisibility(config.showTop)
+            .setFBDanmakuVisibility(config.showBottom)
+        danmakuContext.setDanmakuStyle(IDisplayer.DANMAKU_STYLE_STROKEN, config.strokeWidth)
+            .setDanmakuMargin(marginPx)
+        applyBottomReserve()
         if (reload && !TextUtils.isEmpty(danmuText) && config.open) {
             prepare(danmuText)
         }

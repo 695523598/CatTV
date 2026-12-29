@@ -52,6 +52,7 @@ import com.github.avbox.osc.api.ApiConfig
 import com.github.avbox.osc.player.state.PlayerActions
 import com.github.avbox.osc.player.state.PlayerUiState
 import com.github.avbox.osc.util.AppLog
+import com.github.avbox.osc.util.PlaybackPrefs
 import com.github.avbox.osc.util.PlayerUtils.stringForTime
 
 private const val SEEK_MAX = 1000
@@ -119,12 +120,14 @@ fun PlayerBottomBar(
         if (portraitActions) {
             PlayerActionIcons(
                 actions = actions,
+                danmuOpen = state.danmuOpen,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 8.dp),
                 size = if (state.previewMode) TopBarActionSize else playerDim(R.dimen.vs_70),
                 iconSize = if (state.previewMode) TopBarActionIconSize else playerDim(R.dimen.vs_50),
                 spread = true,
+                speed = state.speedOld,
             )
         }
 
@@ -210,25 +213,15 @@ private fun PlayerActionRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         PlayerTransportRow(state = state, actions = actions, modifier = Modifier.weight(1f))
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(playerDim(R.dimen.vs_12)),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TransportButton(
-                iconRes = R.drawable.player_ic_menu_episodes,
-                contentDescription = stringResource(R.string.detail_episodes),
-                box = actionBox,
-                iconSize = actionIcon,
-                onClick = actions::onEpisodeClicked,
-            )
-            TransportButton(
-                iconRes = R.drawable.player_ic_params,
-                contentDescription = stringResource(R.string.player_menu_more),
-                box = actionBox,
-                iconSize = actionIcon,
-                onClick = actions::onParamsClicked,
-            )
-        }
+        // 下排按钮按「播放偏好 → 按钮布局」排布（默认倍速+设置）
+        PlayerActionIcons(
+            actions = actions,
+            danmuOpen = state.danmuOpen,
+            size = actionBox,
+            iconSize = actionIcon,
+            buttons = PlaybackPrefs.buttonLayout.bottom,
+            speed = state.speedOld,
+        )
     }
 }
 
@@ -266,7 +259,8 @@ private fun PlayerTransportRow(
                 iconRes = if (playing) R.drawable.player_ic_pause else R.drawable.player_ic_play,
                 contentDescription = stringResource(if (playing) R.string.common_pause else R.string.common_play),
                 box = box,
-                iconSize = box,
+                iconSize = box * 0.62f,
+                circleBackground = true,
                 testTag = TRANSPORT_PLAY_PAUSE_TAG,
                 onClick = actions::onPlayPauseClicked,
             )
@@ -302,10 +296,22 @@ private fun TransportButton(
     box: Dp,
     iconSize: Dp,
     onClick: () -> Unit,
+    circleBackground: Boolean = false,
     testTag: String? = null,
 ) {
     Box(
-        Modifier.size(box),
+        Modifier
+            .size(box)
+            .then(
+                if (circleBackground) {
+                    Modifier.background(
+                        Color.White.copy(alpha = 0.18f),
+                        androidx.compose.foundation.shape.CircleShape,
+                    )
+                } else {
+                    Modifier
+                }
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Image(

@@ -69,6 +69,7 @@ fun PlayerOverlay(
             ),
     ) {
         val iconBox = playerIconBox(maxWidth - playerEdgePadding() * 2)
+        OpenEffectLayer(state)
         PlayerTipLayer(state)
         PlayerSlideVisibility(
             visible = state.topLeftVisible || (state.topRightVisible && !state.previewMode),

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_anime_background">#FED9E9</color>
+    <color name="ic_launcher_bunny_background">#FEF3DC</color>
+    <color name="ic_launcher_hamster_background">#FEC896</color>
+    <color name="ic_launcher_panda_background">#BBEAD5</color>
+    <color name="ic_launcher_fox_background">#FEF0D6</color>
+    <color name="ic_launcher_penguin_background">#B6DCF3</color>
+</resources>

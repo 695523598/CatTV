@@ -1,8 +1,13 @@
 package com.github.avbox.osc.ui.page
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -19,16 +24,21 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,6 +49,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -68,12 +80,20 @@ import com.github.avbox.osc.ui.components.SettingsSwitchRow
 import com.github.avbox.osc.ui.components.TopBarActionBox
 import com.github.avbox.osc.ui.settings.UiSettingsState
 import com.github.avbox.osc.util.HistoryHelper
+import com.github.avbox.osc.util.CardPreviewSamples
+import com.github.avbox.osc.util.TmdbImages
+import com.github.avbox.osc.ui.components.MediaBadgeRow
 import com.github.avbox.osc.util.HomeSettings
+import com.github.avbox.osc.util.MediaBadges
 import com.github.avbox.osc.util.SearchSettingsState
 import com.github.avbox.osc.util.KV
 import com.github.avbox.osc.util.KVKeys
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 
 /**
  * 「首页与展示」设置页（仿参考图分组卡片）：
@@ -82,7 +102,12 @@ import kotlinx.coroutines.launch
  * 现统一收进本页，旧入口已移除，持久化键不变。
  */
 @Composable
-fun HomeDisplaySettingsScreen(onNavigateBack: () -> Unit) {
+fun HomeDisplaySettingsScreen(
+    onNavigateBack: () -> Unit,
+    // 初始定位节：HomeDisplaySettingsActivity.SECTION_RATING_BADGES 时
+    // 自动滚动到「评分图标」节；null 保持页顶（「首页与展示」入口）。
+    initialSection: String? = null,
+) {
     val smallPosterScrape by HomeSettings.smallPosterScrapeFlow.collectAsStateWithLifecycle()
     val immersiveHero by HomeSettings.immersiveHeroFlow.collectAsStateWithLifecycle()
     val dualAmbience by HomeSettings.dualAmbienceFlow.collectAsStateWithLifecycle()
@@ -91,6 +116,12 @@ fun HomeDisplaySettingsScreen(onNavigateBack: () -> Unit) {
     var posterStyle by remember {
         mutableStateOf(TmdbPosterStyle.of(KV.get(KVKeys.TMDB_POSTER_STYLE, 0)))
     }
+    // 「评分图标」节定位：从设置主页「分级与徽章」进入时滚动到该节并短暂高亮。
+    // 记录该节在滚动内容中的 y 坐标，用 scrollState 精确滚过去
+    // （bringIntoView 是最小滚动，可能把节停在屏幕底部，不可靠）。
+    val scrollState = rememberScrollState()
+    var ratingSectionY by remember { mutableStateOf(0f) }
+    val ratingHighlight = remember { Animatable(0f) }
 
     AppTopBarScaffold(
         titleContent = {
@@ -108,10 +139,34 @@ fun HomeDisplaySettingsScreen(onNavigateBack: () -> Unit) {
             )
         },
     ) { topPad, _ ->
+        val density = LocalDensity.current
+        LaunchedEffect(initialSection) {
+            if (initialSection == "rating_badges") {
+                // 等该节完成首帧布局拿到 y 坐标（最多等约 2 秒）
+                var waited = 0
+                while (ratingSectionY <= 0f && waited < 2000) {
+                    delay(50)
+                    waited += 50
+                }
+                // 再等进场动画稳定；减去顶栏高度让标题停在顶栏下方
+                delay(300)
+                val topOffsetPx = with(density) { (topPad + 8.dp).toPx() }
+                scrollState.animateScrollTo(
+                    (ratingSectionY - topOffsetPx).toInt().coerceAtLeast(0),
+                )
+                ratingHighlight.snapTo(1f)
+                // 上方卡片预览/分类样式布局若有迟到变化，再补滚一次对齐
+                delay(450)
+                scrollState.animateScrollTo(
+                    (ratingSectionY - topOffsetPx).toInt().coerceAtLeast(0),
+                )
+                ratingHighlight.animateTo(0f, tween(durationMillis = 1400))
+            }
+        }
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(28.dp),
@@ -173,27 +228,31 @@ fun HomeDisplaySettingsScreen(onNavigateBack: () -> Unit) {
             }
 
             SettingsGroup(title = "全部分类样式") {
-                Text(
-                    text = "点选样式即可应用到所有接口；自动为现在的文字胶囊按钮。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 16.dp, bottom = 8.dp),
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CategoryStyleOptions.forEach { option ->
-                        CategoryStyleOptionRow(
-                            option = option,
-                            selected = categoryStyle == option.style,
-                            previewVideos = emptyList(),
-                            previewCategoryName = "电影",
-                            onClick = { HomeSettings.categoryStyle = option.style },
-                        )
-                    }
-                }
+                CategoryStyleSection(selectedStyle = categoryStyle)
             }
 
-            SettingsGroup(title = "评分图标") {
+            SettingsGroup(
+                title = "评分图标",
+                modifier = Modifier
+                    .onGloballyPositioned { ratingSectionY = it.positionInParent().y }
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(
+                        MaterialTheme.colorScheme.primary
+                            .copy(alpha = 0.10f * ratingHighlight.value),
+                    )
+                    .border(
+                        2.dp,
+                        MaterialTheme.colorScheme.primary
+                            .copy(alpha = ratingHighlight.value),
+                        RoundedCornerShape(28.dp),
+                    ),
+            ) {
                 RatingIconsSection()
+            }
+
+            // 媒体徽章（影视徽章包）：与评分图标同属「分级与徽章」，紧跟其后
+            SettingsGroup(title = "媒体徽章") {
+                MediaBadgesSection()
             }
 
             // 首页海报排列数 / 默认启动页 / 历史记录上限（照参考图一张卡三行）
@@ -313,108 +372,129 @@ fun HomeDisplaySettingsScreen(onNavigateBack: () -> Unit) {
     }
 }
 
-/** 全部分类样式选项行：左侧真实海报预览，中间名称说明，右侧单选圈，点选即保存应用。 */
+/**
+ * 「全部分类样式」一节（照参考图布置）：说明文字 + 8 种样式每种一个
+ * 大圆角分组卡（样式名 + 右侧单选圈 + 横滑一排真实海报预览卡，
+ * 卡下示例分类名）；「自动」只有一行、无预览。点分组即应用并持久化
+ * （HomeSettings.categoryStyle，沿用原逻辑），选中态主色描边 + 单选填充。
+ * 海报用 CardPreviewSamples 样本池（当前源首页真实海报），为空时走
+ * TMDB 热门片兜底，再不行组件内渐变占位，不阻塞页面。
+ */
 @Composable
-private fun CategoryStyleOptionRow(
+private fun CategoryStyleSection(selectedStyle: HomeSettings.CategoryStyle) {
+    val homeSamples by CardPreviewSamples.flow.collectAsStateWithLifecycle()
+    var tmdbSamples by remember { mutableStateOf<List<Movie.Video>>(emptyList()) }
+    LaunchedEffect(homeSamples.isEmpty()) {
+        if (homeSamples.isEmpty() && tmdbSamples.isEmpty()) {
+            tmdbSamples = loadTmdbPreviewSamples()
+        }
+    }
+    val posterPool = homeSamples.ifEmpty { tmdbSamples }
+
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text(
+            text = "点选样式即可应用到所有接口。自动模式下，已有导航卡片时隐藏全部分类。",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+        CategoryStyleOptions.forEachIndexed { index, option ->
+            CategoryStyleGroupCard(
+                option = option,
+                selected = selectedStyle == option.style,
+                posterPool = posterPool,
+                styleIndex = index,
+                onClick = { HomeSettings.categoryStyle = option.style },
+            )
+        }
+    }
+}
+
+/** 全部分类单个样式分组卡：样式名 + 单选圈 + 横滑真实海报预览排。 */
+@Composable
+private fun CategoryStyleGroupCard(
     option: CategoryStyleOption,
     selected: Boolean,
-    previewVideos: List<Movie.Video>,
-    previewCategoryName: String,
+    posterPool: List<Movie.Video>,
+    styleIndex: Int,
     onClick: () -> Unit,
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surfaceBright,
         modifier = Modifier
             .fillMaxWidth()
             .then(
                 if (selected) {
-                    Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(20.dp))
+                    Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(28.dp))
                 } else {
                     Modifier
                 },
             ),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-        ) {
-            Box(modifier = Modifier.padding(end = 12.dp).widthIn(max = 180.dp)) {
-                when (option.style) {
-                    HomeSettings.CategoryStyle.Auto -> Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(vertical = 18.dp),
-                    ) {
-                        listOf(previewCategoryName, "剧集").forEach { label ->
-                            Box(
-                                modifier = Modifier
-                                    .background(
-                                        MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
-                                        RoundedCornerShape(18.dp),
-                                    )
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = option.name,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .border(
+                            2.dp,
+                            if (selected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                            },
+                            CircleShape,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (selected) {
+                        Box(
+                            modifier = Modifier
+                                .size(11.dp)
+                                .background(MaterialTheme.colorScheme.primary, CircleShape),
+                        )
+                    }
+                }
+            }
+            // 「自动」只有一行、无预览（照参考图）
+            if (option.style != HomeSettings.CategoryStyle.Auto) {
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    listOf("热门电影", "热播剧集", "热门动漫", "热门综艺")
+                        .forEachIndexed { cardIndex, categoryName ->
+                            // 每张卡从海报池不同位置取图，避免一排长得一模一样
+                            val videos = posterPool
+                                .rotated(styleIndex * 2 + cardIndex * 3)
+                                .take(4)
+                            if (option.style == HomeSettings.CategoryStyle.GlassCapsule) {
+                                HomeCategoryGlassCapsule(
+                                    name = categoryName,
+                                    videos = videos,
+                                    onClick = onClick,
+                                )
+                            } else {
+                                HomeCategoryCard(
+                                    style = option.style,
+                                    name = categoryName,
+                                    videos = videos,
+                                    onClick = onClick,
                                 )
                             }
                         }
-                    }
-                    HomeSettings.CategoryStyle.GlassCapsule -> Box(
-                        modifier = Modifier.padding(vertical = 12.dp),
-                    ) {
-                        HomeCategoryGlassCapsule(
-                            name = previewCategoryName,
-                            videos = previewVideos,
-                            onClick = onClick,
-                        )
-                    }
-                    else -> HomeCategoryCard(
-                        style = option.style,
-                        name = previewCategoryName,
-                        videos = previewVideos,
-                        onClick = onClick,
-                    )
-                }
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = option.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = option.description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .size(20.dp)
-                    .border(
-                        2.dp,
-                        if (selected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                        },
-                        CircleShape,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (selected) {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .background(MaterialTheme.colorScheme.primary, CircleShape),
-                    )
                 }
             }
         }
@@ -596,9 +676,16 @@ private fun RatingIconGrid(
 }
 
 /**
- * 「卡片预览」一节（仿参考图）：自定义首页卡片开关、卡片预览（展开实时预览+调整）、
- * 恢复默认卡片。调整即时保存；自定义开启时首页卡片同步生效，预览始终按自定义值渲染。
+ * 「卡片预览」一节（照参考图「选择视图」布置）：
+ * 自定义首页卡片开关、卡片预览（展开为选择视图）、恢复默认卡片。
+ * 选择视图：顶部「取消 / 选择视图」，样式胶囊横滑点按滚动到对应分组；
+ * 下面 28 种样式每种一个大圆角分组卡（样式名大标题 + 一行说明 +
+ * 横滑一排真实海报卡），点分组卡或海报即应用该样式并自动开自定义开关。
+ * 海报优先用当前源首页已加载的影片（CardPreviewSamples），
+ * 拿不到时用 TMDB 热门片海报兜底，再不行渐变占位。
+ * 圆角/标题行数/评分角标/卡片大小设置保留在分组下方，调整即时保存。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CardPreviewSection() {
     val customCard by HomeSettings.customCardFlow.collectAsStateWithLifecycle()
@@ -617,6 +704,19 @@ private fun CardPreviewSection() {
             area = "大陆"
         }
     }
+    // 真实海报池：首页已加载影片优先；为空时展开后异步查 TMDB 热门片兜底，不阻塞页面
+    val homeSamples by CardPreviewSamples.flow.collectAsStateWithLifecycle()
+    var tmdbSamples by remember { mutableStateOf<List<Movie.Video>>(emptyList()) }
+    LaunchedEffect(expanded, homeSamples.isEmpty()) {
+        if (expanded && homeSamples.isEmpty() && tmdbSamples.isEmpty()) {
+            tmdbSamples = loadTmdbPreviewSamples()
+        }
+    }
+    val posterPool = homeSamples.ifEmpty { tmdbSamples }.ifEmpty { listOf(sampleVideo) }
+    val scope = rememberCoroutineScope()
+    val groupRequesters = remember {
+        CardViewStyleOptions.map { BringIntoViewRequester() }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         SettingsCard(SettingsCardPosition.FIRST) {
@@ -633,210 +733,164 @@ private fun CardPreviewSection() {
                 subtitle = stringResource(R.string.settings_card_preview_subtitle),
                 onClick = { expanded = !expanded },
             )
-            if (expanded) {
-                Column(
+        }
+        if (expanded) {
+            Spacer(Modifier.height(10.dp))
+            // 顶部：取消 / 选择视图（照参考图）
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "取消",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.settings_card_choose_view),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { expanded = false }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+                Text(
+                    text = stringResource(R.string.settings_card_choose_view),
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+                // 右侧留与「取消」等宽的空位，让标题真正居中
+                Spacer(Modifier.width(56.dp))
+            }
+            Spacer(Modifier.height(10.dp))
+            // 样式胶囊横滑：点按滚动到对应分组（不直接切换样式）
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CardViewStyleOptions.forEachIndexed { index, option ->
+                    val selected = cardViewStyle == option.style
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        CardViewStyleOptions.forEach { option ->
-                            val selected = cardViewStyle == option.style
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(
-                                        if (selected) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceContainer
-                                        },
-                                    )
-                                    .clickable {
-                                        HomeSettings.cardViewStyle = option.style
-                                        HomeSettings.customCard = true
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = stringResource(option.nameRes),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (selected) {
-                                        MaterialTheme.colorScheme.onPrimary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                    }
-                    CardViewStyleOptions.forEach { option ->
-                        val selected = cardViewStyle == option.style
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainer)
-                                .then(
-                                    if (selected) {
-                                        Modifier.border(
-                                            1.5.dp,
-                                            MaterialTheme.colorScheme.primary,
-                                            RoundedCornerShape(20.dp),
-                                        )
-                                    } else {
-                                        Modifier
-                                    },
-                                )
-                                .clickable {
-                                    HomeSettings.cardViewStyle = option.style
-                                    HomeSettings.customCard = true
-                                }
-                                .padding(12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = stringResource(option.nameRes),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                    Text(
-                                        text = stringResource(option.descRes),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .size(20.dp)
-                                        .border(
-                                            2.dp,
-                                            if (selected) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                                    .copy(alpha = 0.4f)
-                                            },
-                                            CircleShape,
-                                        ),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (selected) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(10.dp)
-                                                .background(
-                                                    MaterialTheme.colorScheme.primary,
-                                                    CircleShape,
-                                                ),
-                                        )
-                                    }
-                                }
-                            }
-                            VodCard(
-                                video = sampleVideo,
-                                onClick = {
-                                    HomeSettings.cardViewStyle = option.style
-                                    HomeSettings.customCard = true
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(
+                                if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainer
                                 },
-                                onLongClick = {},
-                                modifier = Modifier.width(
-                                    when (option.style) {
-                                        HomeSettings.CardViewStyle.Wide,
-                                        HomeSettings.CardViewStyle.ParallaxWide -> 300.dp
-                                        HomeSettings.CardViewStyle.Horizontal,
-                                        HomeSettings.CardViewStyle.DoubleStill,
-                                        HomeSettings.CardViewStyle.BigHorizontal,
-                                        HomeSettings.CardViewStyle.TicketStub,
-                                        HomeSettings.CardViewStyle.CurtainCinema,
-                                        HomeSettings.CardViewStyle.DualScreen,
-                                        HomeSettings.CardViewStyle.SlantDuo -> 240.dp
-                                        HomeSettings.CardViewStyle.RetroTv,
-                                        HomeSettings.CardViewStyle.CloseUp -> 180.dp
-                                        else -> when (cardSize) {
-                                            HomeSettings.CardSize.Small -> 92.dp
-                                            HomeSettings.CardSize.Standard -> 110.dp
-                                            HomeSettings.CardSize.Large -> 132.dp
-                                        }
-                                    },
-                                ),
-                                style = VodCardStyle.Stacked,
-                                forceCustom = true,
-                                previewViewStyle = option.style,
                             )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .then(
+                                if (selected) {
+                                    Modifier
+                                } else {
+                                    Modifier.border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                            .copy(alpha = 0.4f),
+                                        RoundedCornerShape(18.dp),
+                                    )
+                                },
+                            )
+                            .clickable {
+                                scope.launch {
+                                    groupRequesters[index].bringIntoView()
+                                }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = stringResource(R.string.settings_card_corner),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = "${cornerDp}dp",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.primary,
+                            text = stringResource(option.nameRes),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
                         )
                     }
-                    Slider(
-                        value = cornerDp.toFloat(),
-                        onValueChange = { HomeSettings.cardCornerDp = it.roundToInt() },
-                        valueRange = 0f..28f,
-                        steps = 6,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    CardOptionChipsRow(
-                        title = stringResource(R.string.settings_card_title_lines),
-                        options = listOf("1", "2"),
-                        selectedIndex = titleLines - 1,
-                        onSelect = { HomeSettings.cardTitleLines = it + 1 },
-                    )
-                    SettingsSwitchRow(
-                        title = stringResource(R.string.settings_card_show_badge),
-                        checked = showBadge,
-                        onCheckedChange = { HomeSettings.cardShowBadge = it },
-                    )
-                    CardOptionChipsRow(
-                        title = stringResource(R.string.settings_card_size),
-                        options = listOf(
-                            stringResource(R.string.settings_card_size_small),
-                            stringResource(R.string.settings_card_size_standard),
-                            stringResource(R.string.settings_card_size_large),
-                        ),
-                        selectedIndex = cardSize.ordinal,
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            // 28 种样式：每种一个大圆角分组卡，横滑真实海报排
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                CardViewStyleOptions.forEachIndexed { index, option ->
+                    CardStyleGroupCard(
+                        option = option,
+                        selected = cardViewStyle == option.style,
+                        // 每组从海报池不同位置起排，避免 28 组长得一模一样
+                        videos = posterPool.rotated(index * 3)
+                            .take(if (option.style.isWidePreview()) 4 else 6),
+                        cardSize = cardSize,
+                        requester = groupRequesters[index],
                         onSelect = {
-                            HomeSettings.cardSize = HomeSettings.CardSize.entries[it]
+                            HomeSettings.cardViewStyle = option.style
+                            HomeSettings.customCard = true
                         },
                     )
                 }
             }
+            Spacer(Modifier.height(18.dp))
+            // 圆角 / 标题行数 / 评分角标 / 卡片大小（原有设置保留）
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(MaterialTheme.colorScheme.surfaceBright)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_card_corner),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "${cornerDp}dp",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Slider(
+                    value = cornerDp.toFloat(),
+                    onValueChange = { HomeSettings.cardCornerDp = it.roundToInt() },
+                    valueRange = 0f..28f,
+                    steps = 6,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                CardOptionChipsRow(
+                    title = stringResource(R.string.settings_card_title_lines),
+                    options = listOf("1", "2"),
+                    selectedIndex = titleLines - 1,
+                    onSelect = { HomeSettings.cardTitleLines = it + 1 },
+                )
+                SettingsSwitchRow(
+                    title = stringResource(R.string.settings_card_show_badge),
+                    checked = showBadge,
+                    onCheckedChange = { HomeSettings.cardShowBadge = it },
+                )
+                CardOptionChipsRow(
+                    title = stringResource(R.string.settings_card_size),
+                    options = listOf(
+                        stringResource(R.string.settings_card_size_small),
+                        stringResource(R.string.settings_card_size_standard),
+                        stringResource(R.string.settings_card_size_large),
+                    ),
+                    selectedIndex = cardSize.ordinal,
+                    onSelect = {
+                        HomeSettings.cardSize = HomeSettings.CardSize.entries[it]
+                    },
+                )
+            }
+            Spacer(Modifier.height(10.dp))
         }
         SettingsCard(SettingsCardPosition.LAST) {
             SettingsRow(
@@ -847,6 +901,186 @@ private fun CardPreviewSection() {
         }
     }
 }
+
+/** 选择视图的单个样式分组卡：大标题 + 说明 + 横滑真实海报排，选中态描边加「使用中」。 */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun CardStyleGroupCard(
+    option: CardViewStyleOption,
+    selected: Boolean,
+    videos: List<Movie.Video>,
+    cardSize: HomeSettings.CardSize,
+    requester: BringIntoViewRequester,
+    onSelect: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .bringIntoViewRequester(requester)
+            .clip(RoundedCornerShape(28.dp))
+            .background(MaterialTheme.colorScheme.surfaceBright)
+            .then(
+                if (selected) {
+                    Modifier.border(
+                        2.dp,
+                        MaterialTheme.colorScheme.primary,
+                        RoundedCornerShape(28.dp),
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .clickable { onSelect() }
+            .padding(vertical = 18.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(option.nameRes),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = stringResource(option.descRes),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.primary)
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = "使用中",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .border(
+                            2.dp,
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                            CircleShape,
+                        ),
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            videos.forEach { video ->
+                VodCard(
+                    video = video,
+                    onClick = onSelect,
+                    onLongClick = {},
+                    modifier = Modifier.width(previewCardWidth(option.style, cardSize)),
+                    style = VodCardStyle.Stacked,
+                    forceCustom = true,
+                    previewViewStyle = option.style,
+                )
+            }
+        }
+    }
+}
+
+/** 预览卡宽度：宽幕类大图、横卡类中等、竖卡类跟随卡片大小设置。 */
+private fun previewCardWidth(
+    style: HomeSettings.CardViewStyle,
+    cardSize: HomeSettings.CardSize,
+): androidx.compose.ui.unit.Dp = when (style) {
+    HomeSettings.CardViewStyle.Wide,
+    HomeSettings.CardViewStyle.ParallaxWide -> 300.dp
+    HomeSettings.CardViewStyle.Horizontal,
+    HomeSettings.CardViewStyle.DoubleStill,
+    HomeSettings.CardViewStyle.BigHorizontal,
+    HomeSettings.CardViewStyle.TicketStub,
+    HomeSettings.CardViewStyle.CurtainCinema,
+    HomeSettings.CardViewStyle.DualScreen,
+    HomeSettings.CardViewStyle.SlantDuo -> 240.dp
+    HomeSettings.CardViewStyle.RetroTv,
+    HomeSettings.CardViewStyle.CloseUp -> 180.dp
+    else -> when (cardSize) {
+        HomeSettings.CardSize.Small -> 104.dp
+        HomeSettings.CardSize.Standard -> 124.dp
+        HomeSettings.CardSize.Large -> 148.dp
+    }
+}
+
+private fun HomeSettings.CardViewStyle.isWidePreview(): Boolean =
+    this == HomeSettings.CardViewStyle.Wide ||
+        this == HomeSettings.CardViewStyle.ParallaxWide
+
+/** 海报池轮转：每组从不同位置开始排。 */
+private fun <T> List<T>.rotated(offset: Int): List<T> {
+    if (size <= 1) return this
+    val start = ((offset % size) + size) % size
+    return drop(start) + take(start)
+}
+
+/**
+ * TMDB 热门片海报兜底：首页还没加载出影片时，按片名走现有 TMDB 链路
+ * （含缓存与域名容错）查海报拼成预览样本；查不到的跳过，全查不到返回空，
+ * 页面回退渐变占位。只在展开选择视图时查一次，不阻塞页面。
+ */
+private suspend fun loadTmdbPreviewSamples(): List<Movie.Video> {
+    val titles = listOf(
+        Triple("流浪地球2", 2023, "8.3"),
+        Triple("哈利·波特与魔法石", 2001, "9.2"),
+        Triple("肖申克的救赎", 1994, "9.7"),
+        Triple("盗梦空间", 2010, "9.4"),
+        Triple("星际穿越", 2014, "9.4"),
+        Triple("哪吒之魔童闹海", 2025, "8.5"),
+        Triple("疯狂动物城", 2016, "9.2"),
+        Triple("千与千寻", 2001, "9.4"),
+        Triple("你的名字。", 2016, "8.5"),
+        Triple("复仇者联盟4：终局之战", 2019, "8.5"),
+    )
+    return try {
+        coroutineScope {
+            titles.map { (name, year, note) ->
+                async {
+                    val path = runCatching { TmdbPoster.resolvePoster(name, year) }
+                        .getOrNull()
+                        ?.takeIf { it.isNotBlank() }
+                        ?: return@async null
+                    Movie.Video().apply {
+                        this.name = name
+                        this.year = year
+                        this.note = note
+                        pic = if (path.startsWith("http")) {
+                            path
+                        } else {
+                            TmdbImages.imageUrl(path, false)
+                        }
+                    }
+                }
+            }.awaitAll().filterNotNull()
+        }
+    } catch (e: Exception) {
+        emptyList()
+    }
+}
+
 
 @Composable
 private fun CardOptionChipsRow(
@@ -917,6 +1151,16 @@ private data class CardViewStyleOption(
 
 private val CardViewStyleOptions = listOf(
     CardViewStyleOption(
+        HomeSettings.CardViewStyle.Horizontal,
+        R.string.settings_card_view_horizontal,
+        R.string.settings_card_view_horizontal_desc,
+    ),
+    CardViewStyleOption(
+        HomeSettings.CardViewStyle.Vertical,
+        R.string.settings_card_view_vertical,
+        R.string.settings_card_view_vertical_desc,
+    ),
+    CardViewStyleOption(
         HomeSettings.CardViewStyle.Wide,
         R.string.settings_card_view_wide,
         R.string.settings_card_view_wide_desc,
@@ -935,11 +1179,6 @@ private val CardViewStyleOptions = listOf(
         HomeSettings.CardViewStyle.DoubleStill,
         R.string.settings_card_view_double,
         R.string.settings_card_view_double_desc,
-    ),
-    CardViewStyleOption(
-        HomeSettings.CardViewStyle.Horizontal,
-        R.string.settings_card_view_horizontal,
-        R.string.settings_card_view_horizontal_desc,
     ),
     CardViewStyleOption(
         HomeSettings.CardViewStyle.BigHorizontal,
@@ -1051,9 +1290,187 @@ private val CardViewStyleOptions = listOf(
         R.string.settings_card_view_close_up,
         R.string.settings_card_view_close_up_desc,
     ),
-    CardViewStyleOption(
-        HomeSettings.CardViewStyle.Vertical,
-        R.string.settings_card_view_vertical,
-        R.string.settings_card_view_vertical_desc,
-    ),
 )
+
+/**
+ * 「媒体徽章」一节（影视徽章包）：总开关、已添加包列表（名称/规则数/
+ * 启用开关/删除）、添加订阅地址、内置 Obsidian 黑金包一键添加、
+ * 效果预览（示例文件名匹配出的徽章图横排）。
+ * 详情页按片名/备注/线路名匹配同一批规则显示徽章排。
+ */
+@Composable
+private fun MediaBadgesSection() {
+    val enabled by MediaBadges.enabledFlow.collectAsStateWithLifecycle()
+    val packs by MediaBadges.packsFlow.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    var showAddDialog by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+
+    fun addPack(url: String, presetName: String? = null) {
+        if (busy) return
+        busy = true
+        statusText = "正在拉取徽章包…"
+        scope.launch {
+            val result = MediaBadges.addPack(url, presetName)
+            busy = false
+            statusText = result.fold(
+                onSuccess = { "已添加「${it.name}」，${it.rules.size} 条规则" },
+                onFailure = { it.message ?: "添加失败" },
+            )
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        SettingsCard(SettingsCardPosition.FIRST) {
+            SettingsSwitchRow(
+                title = "媒体徽章",
+                subtitle = "按资源名匹配 4K、HDR、杜比等徽章图，显示在详情页",
+                checked = enabled,
+                onCheckedChange = { MediaBadges.enabled = it },
+            )
+        }
+        packs.forEach { pack ->
+            SettingsCard(SettingsCardPosition.MIDDLE) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = pack.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = "${pack.rules.size} 条规则" +
+                                if (pack.groupCount > 0) " · ${pack.groupCount} 组" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                        Text(
+                            text = "删除",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { MediaBadges.removePack(pack.url) }
+                                .padding(top = 6.dp, end = 8.dp, bottom = 2.dp),
+                        )
+                    }
+                    Switch(
+                        checked = pack.enabled,
+                        onCheckedChange = { MediaBadges.setPackEnabled(pack.url, it) },
+                    )
+                }
+            }
+        }
+        if (!MediaBadges.hasPack(MediaBadges.OBSIDIAN_URL)) {
+            SettingsCard(SettingsCardPosition.MIDDLE) {
+                SettingsRow(
+                    title = "添加 Obsidian 黑金徽章包",
+                    subtitle = "内置预置，黑金胶囊风，260 条规则",
+                    onClick = { addPack(MediaBadges.OBSIDIAN_URL, MediaBadges.OBSIDIAN_NAME) },
+                )
+            }
+        }
+        SettingsCard(SettingsCardPosition.MIDDLE) {
+            SettingsRow(
+                title = "添加订阅地址",
+                subtitle = "粘贴徽章包 JSON 地址（groups/filters 结构）",
+                onClick = { showAddDialog = true },
+            )
+        }
+        SettingsCard(SettingsCardPosition.LAST) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            ) {
+                Text(
+                    text = "效果预览",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = MediaBadges.PREVIEW_SAMPLE,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                // packs/enabled 变化时重算预览匹配
+                val previewRules = remember(packs, enabled) {
+                    MediaBadges.match(MediaBadges.PREVIEW_SAMPLE)
+                }
+                if (previewRules.isEmpty()) {
+                    Text(
+                        text = if (packs.isEmpty()) {
+                            "还没添加徽章包，添加后这里能看到效果"
+                        } else {
+                            "当前启用的包没有匹配到示例文件名的徽章"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 10.dp),
+                    )
+                } else {
+                    MediaBadgeRow(
+                        rules = previewRules,
+                        badgeHeight = 26.dp,
+                        modifier = Modifier.padding(top = 10.dp),
+                    )
+                }
+                statusText?.let { status ->
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(top = 10.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    if (showAddDialog) {
+        var input by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAddDialog = false },
+            title = { Text("添加徽章包订阅") },
+            text = {
+                Column {
+                    Text(
+                        text = "粘贴徽章包 JSON 的订阅地址，拉取后会缓存在本地。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        placeholder = { Text("https://…/badges.json") },
+                        singleLine = false,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showAddDialog = false
+                        addPack(input)
+                    },
+                    enabled = input.isNotBlank() && !busy,
+                ) { Text("添加") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddDialog = false }) { Text("取消") }
+            },
+        )
+    }
+}

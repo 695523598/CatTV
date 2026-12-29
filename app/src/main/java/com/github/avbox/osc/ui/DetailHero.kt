@@ -21,6 +21,9 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,18 +37,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -89,6 +88,7 @@ import com.github.avbox.osc.ui.components.ImagePalette
 import com.github.avbox.osc.ui.components.LocalTopBarGlassBackdrop
 import com.github.avbox.osc.ui.components.PressMorphButtonShapes
 import com.github.avbox.osc.ui.components.AgeRatingBadge
+import com.github.avbox.osc.ui.components.MediaBadgeRow
 import com.github.avbox.osc.ui.components.RatingBadgesRow
 import com.github.avbox.osc.ui.components.TopBarActionBox
 import com.github.avbox.osc.ui.components.isRatingNote
@@ -98,6 +98,7 @@ import com.github.avbox.osc.ui.components.tmdbUrlOf
 import com.github.avbox.osc.ui.page.TmdbPosterStyle
 import com.github.avbox.osc.ui.theme.AppThemeState
 import com.github.avbox.osc.util.HomeSettings
+import com.github.avbox.osc.util.MediaBadges
 import com.github.avbox.osc.util.TmdbImages
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -114,9 +115,13 @@ private const val HeroCircleAlpha = 0.6f
 
 private const val HERO_IMAGE_HEIGHT_RATIO = 0.50f
 
-private const val HERO_ROLL_INTERVAL_MS = 5000L
+private const val HERO_ROLL_INTERVAL_MS = 4000L
 
-private const val HERO_ROLL_ANIM_MS = 300
+// 手指滑过后暂停自动轮播一会，避免刚停稳就被自动翻走
+private const val HERO_ROLL_RESUME_DELAY_MS = 8000L
+
+// 详情页轮播最多取 8 张剧照
+private const val HERO_MAX_CAROUSEL_IMAGES = 8
 
 private val DetailHeroFadeStops = arrayOf(
     0.75f to 0.05f,
@@ -253,14 +258,59 @@ internal fun DetailHero(
         ?.replace(QualityPattern, "")
         ?.trim(' ', '·', '|', '/', '，', ',')
         ?.takeIf { it.isNotEmpty() }
+    // 日期尽量完整年月日（TMDB release_date/first_air_date），没有就退回年份
+    val dateText = detail?.releaseDate
+        ?.takeIf { it.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) }
+        ?.replace('-', '/')
+        ?: year.takeIf { it > 0 }?.toString()
     val metaTail = listOfNotNull(
-        year.takeIf { it > 0 }?.toString(),
+        dateText,
         area?.takeIf { it.isNotBlank() },
         types.takeIf { it.isNotEmpty() },
         noteMeta,
     ).joinToString(MetaSeparator)
+    // 时长行（仿参考图：元信息下一行居中），有数据才显示
+    val runtimeText = detail?.runtimeMinutes?.takeIf { it > 0 }?.let { minutes ->
+        val hours = minutes / 60
+        val mins = minutes % 60
+        when {
+            hours > 0 && mins > 0 -> "${hours}小时${mins}分钟"
+            hours > 0 -> "${hours}小时"
+            else -> "${mins}分钟"
+        }
+    }
     val descriptionText = detail?.overview?.takeIf { it.isNotBlank() }
         ?: description?.takeIf { it.isNotBlank() }
+    // 媒体徽章匹配文本：详情页拿不到真实文件名，用片名/英文名/备注/语言/
+    // 线路名/前几集集名拼起来匹配（备注与线路名常带 4K/HDR/杜比等规格词）
+    val vodInfo = vm.vodUi.collectAsState().value?.info
+    val mediaBadgeText = remember(title, altTitle, note, type, vodInfo) {
+        buildString {
+            append(title).append(' ')
+            altTitle?.let { append(it).append(' ') }
+            note?.let { append(it).append(' ') }
+            type?.let { append(it).append(' ') }
+            vodInfo?.let { info ->
+                info.en?.let { append(it).append(' ') }
+                info.lang?.let { append(it).append(' ') }
+                info.state?.let { append(it).append(' ') }
+                info.playFlag?.let { append(it).append(' ') }
+                info.seriesFlags?.forEach { flag ->
+                    flag.name?.let { append(it).append(' ') }
+                }
+                info.seriesMap?.values?.firstOrNull()
+                    ?.take(3)
+                    ?.forEach { episode ->
+                        episode.name?.let { append(it).append(' ') }
+                    }
+            }
+        }
+    }
+    val mediaBadgesEnabled by MediaBadges.enabledFlow.collectAsState()
+    val mediaBadgePacks by MediaBadges.packsFlow.collectAsState()
+    val mediaBadgeRules = remember(mediaBadgeText, mediaBadgesEnabled, mediaBadgePacks) {
+        MediaBadges.match(mediaBadgeText)
+    }
     var descriptionExpanded by rememberSaveable(title) { mutableStateOf(false) }
     val configuration = LocalConfiguration.current
     val imageHeight = (configuration.screenHeightDp * HERO_IMAGE_HEIGHT_RATIO)
@@ -308,9 +358,11 @@ internal fun DetailHero(
                 DetailHeroInfoBlock(
                     ratingText = ratingText,
                     ratingBadges = ratingBadges,
+                    mediaBadgeRules = mediaBadgeRules,
                     ageRating = ageRating,
                     metaTail = metaTail,
                     qualityText = qualityText,
+                    runtimeText = runtimeText,
                     collected = collected,
                     onCollect = onCollect,
                     descriptionText = descriptionText,
@@ -403,9 +455,11 @@ internal fun DetailHero(
         DetailHeroInfoBlock(
             ratingText = ratingText,
             ratingBadges = ratingBadges,
+            mediaBadgeRules = mediaBadgeRules,
             ageRating = ageRating,
             metaTail = metaTail,
             qualityText = qualityText,
+            runtimeText = runtimeText,
             collected = collected,
             onCollect = onCollect,
             descriptionText = descriptionText,
@@ -469,9 +523,11 @@ private fun DetailHeroTopActions(
 private fun DetailHeroInfoBlock(
     ratingText: String?,
     ratingBadges: List<MdbListApi.Rating>,
+    mediaBadgeRules: List<com.github.avbox.osc.util.MediaBadgeRule> = emptyList(),
     ageRating: String?,
     metaTail: String,
     qualityText: String?,
+    runtimeText: String?,
     collected: Boolean,
     onCollect: () -> Unit,
     descriptionText: String?,
@@ -500,6 +556,17 @@ private fun DetailHeroInfoBlock(
                 tail = metaTail,
                 ageRating = ageRating,
                 color = captionColor,
+            )
+        }
+        // 时长单独一行居中（仿参考图），没有就不占位
+        if (!runtimeText.isNullOrEmpty()) {
+            Text(
+                text = runtimeText,
+                style = MaterialTheme.typography.bodySmall,
+                color = captionColor.copy(alpha = 0.85f),
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                modifier = Modifier.padding(top = 4.dp),
             )
         }
         // 画质标单独一行居中（如 4K），没有就不占位
@@ -570,6 +637,14 @@ private fun DetailHeroInfoBlock(
             RatingBadgesRow(
                 badges = ratingBadges,
                 ageRating = null,
+                modifier = Modifier.padding(top = 10.dp),
+            )
+        }
+        // 媒体徽章排（徽章包按资源名匹配，简介/评分标下方居中）
+        if (mediaBadgeRules.isNotEmpty()) {
+            MediaBadgeRow(
+                rules = mediaBadgeRules,
+                centered = true,
                 modifier = Modifier.padding(top = 10.dp),
             )
         }
@@ -852,53 +927,104 @@ internal fun DetailHeroPoster(
         )
         return
     }
-    val seedIndex = remember(title, urls) {
-        if (style == TmdbPosterStyle.Random) Random.nextInt(urls.size) else 0
+    // 轮播图集：TMDB backdrops 最多 8 张；只有一张时把源图补进来凑轮播，
+    // 仍只有一张就退化为单图、无指示点（与原来一致）
+    val carouselUrls = remember(urls, picture) {
+        val base = urls.distinct().take(HERO_MAX_CAROUSEL_IMAGES)
+        if (base.size > 1) {
+            base
+        } else {
+            (base + listOfNotNull(picture?.takeIf { it.isNotEmpty() })).distinct()
+        }
     }
-    var index by remember(title, urls) { mutableIntStateOf(seedIndex) }
-    if (style == TmdbPosterStyle.Roll && urls.size > 1 && !paused) {
+    val seedIndex = remember(title, carouselUrls) {
+        if (style == TmdbPosterStyle.Random && carouselUrls.isNotEmpty()) {
+            Random.nextInt(carouselUrls.size)
+        } else {
+            0
+        }
+    }
+    if (carouselUrls.size <= 1) {
+        val onlyUrl = carouselUrls.firstOrNull()
+        LaunchedEffect(onlyUrl) { onlyUrl?.let(onBackdropPic) }
+        DetailHeroFallbackImage(
+            urls = listOfNotNull(onlyUrl),
+            title = title,
+            onImage = onImage,
+            modifier = modifier,
+        )
+        return
+    }
+    val pagerState = rememberPagerState(initialPage = seedIndex) { carouselUrls.size }
+    // 手指滑动后暂停自动轮播，停稳一段时间再继续
+    var pauseUntilMs by remember(title) { mutableLongStateOf(0L) }
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.isScrollInProgress }.collect { scrolling ->
+            if (scrolling) {
+                pauseUntilMs = System.currentTimeMillis() + HERO_ROLL_RESUME_DELAY_MS
+            }
+        }
+    }
+    if (!paused) {
         val lifecycleOwner = LocalLifecycleOwner.current
-        LaunchedEffect(lifecycleOwner, urls) {
+        LaunchedEffect(lifecycleOwner, pagerState, carouselUrls) {
             lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 while (true) {
                     delay(HERO_ROLL_INTERVAL_MS)
-                    index = (index + 1) % urls.size
+                    if (pagerState.isScrollInProgress) continue
+                    if (System.currentTimeMillis() < pauseUntilMs) continue
+                    val next = (pagerState.settledPage + 1) % carouselUrls.size
+                    pagerState.animateScrollToPage(next)
                 }
             }
         }
     }
+    // 当前图变化：氛围底图与主色种子跟随当前图（信息区在海报外固定槽位，不跳动）
     val context = LocalPlatformContext.current
-    LaunchedEffect(index, urls) {
-        if (urls.size > 1) {
-            val request = ImageRequest.Builder(context).data(urls[(index + 1) % urls.size]).build()
-            SingletonImageLoader.get(context).enqueue(request)
+    LaunchedEffect(pagerState.settledPage, carouselUrls) {
+        val current = carouselUrls.getOrNull(pagerState.settledPage) ?: return@LaunchedEffect
+        onBackdropPic(current)
+        val nextUrl = carouselUrls[(pagerState.settledPage + 1) % carouselUrls.size]
+        val request = ImageRequest.Builder(context).data(nextUrl).build()
+        SingletonImageLoader.get(context).enqueue(request)
+    }
+    Box(modifier = modifier) {
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxSize(),
+        ) { page ->
+            DetailHeroFallbackImage(
+                urls = listOf(carouselUrls[page]),
+                title = title,
+                onImage = { image ->
+                    if (page == pagerState.settledPage) onImage(image)
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        // 指示点：右下角小点，当前图拉长高亮；不占信息区位置
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 16.dp, bottom = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            carouselUrls.forEachIndexed { index, _ ->
+                val selected = index == pagerState.currentPage
+                Box(
+                    modifier = Modifier
+                        .height(5.dp)
+                        .width(if (selected) 16.dp else 5.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            Color.White.copy(alpha = if (selected) 0.95f else 0.45f),
+                        ),
+                )
+            }
         }
     }
-    LaunchedEffect(urls) { onBackdropPic(urls[seedIndex]) }
-    var seedSent by remember(title, urls) { mutableStateOf(false) }
-    AnimatedContent(
-        targetState = urls[index],
-        transitionSpec = {
-            (slideInHorizontally(tween(HERO_ROLL_ANIM_MS)) { it } + fadeIn(tween(HERO_ROLL_ANIM_MS)))
-                .togetherWith(
-                    slideOutHorizontally(tween(HERO_ROLL_ANIM_MS)) { -it } + fadeOut(tween(HERO_ROLL_ANIM_MS)),
-                )
-        },
-        label = "heroPosterRoll",
-        modifier = modifier,
-    ) { targetUrl ->
-        DetailHeroFallbackImage(
-            urls = listOf(targetUrl),
-            title = title,
-            onImage = { image ->
-                if (!seedSent) {
-                    seedSent = true
-                    onImage(image)
-                }
-            },
-            modifier = Modifier.fillMaxSize(),
-        )
-    }
+
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)

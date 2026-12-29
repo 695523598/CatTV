@@ -25,6 +25,9 @@ data class TmdbDetail(
     val genres: List<String>,
     val cast: List<TmdbCastMember>,
     val seasons: List<TmdbSeason>,
+    // 详情页元信息用：时长（分钟，剧集取单集时长）与完整上映/首播日期（yyyy-MM-dd），没有为 0/空
+    val runtimeMinutes: Int = 0,
+    val releaseDate: String = "",
 )
 
 data class TmdbSeason(
@@ -35,6 +38,8 @@ data class TmdbSeason(
 data class TmdbEpisode(
     val name: String,
     val stillPath: String,
+    // TMDB 集简介（选集面板两行说明）；可空兼容旧缓存 JSON 缺字段
+    val overview: String? = null,
 )
 
 data class TmdbEpisodeRef(

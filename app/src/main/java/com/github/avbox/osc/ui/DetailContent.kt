@@ -12,11 +12,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,11 +30,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.github.avbox.osc.R
 import com.github.avbox.osc.api.ApiConfig
 import com.github.avbox.osc.data.FollowDays
+import com.github.avbox.osc.ui.components.AVBoxBottomSheet
 import com.github.avbox.osc.ui.components.FollowReminderSheet
 
 internal val HeroScrollFadeDistance = 300.dp
@@ -63,6 +69,7 @@ internal fun DetailContent(
     val followRecord by vm.follow.collectAsState()
     val description = remember(info.des) { removeHtmlTag(info.des) }
     var followScheduleOpen by rememberSaveable { mutableStateOf(false) }
+    var sourceSheetOpen by rememberSaveable { mutableStateOf(false) }
 
     val currentSource = ApiConfig.get().getSource(vm.firstsourceKey)
     val displaySourceName = currentSource?.name ?: vm.firstsourceKey
@@ -98,8 +105,8 @@ internal fun DetailContent(
             )
         }
 
-        // 线路 tabs 放到选集上面（仿参考图：横滚文字 tab，选中下划线高亮）
-        if (flags.isNotEmpty()) {
+        // 源胶囊 + 线路 tabs 同一行横滚（仿参考图）：胶囊显示当前源名，点按打开换源
+        run {
             item(key = "flags") {
                 Column(
                     modifier = Modifier
@@ -112,21 +119,32 @@ internal fun DetailContent(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         item(key = "source_name") {
-                            Box(
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .background(
                                         MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.55f),
                                         androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
                                     )
+                                    .clickable { sourceSheetOpen = true }
                                     .padding(horizontal = 14.dp, vertical = 7.dp),
                             ) {
                                 Text(
                                     text = displaySourceName,
                                     style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.widthIn(max = 150.dp),
+                                )
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_detail_switch_source),
+                                    contentDescription = stringResource(R.string.detail_switch_source),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .padding(start = 6.dp)
+                                        .size(16.dp),
                                 )
                             }
                         }
@@ -153,13 +171,17 @@ internal fun DetailContent(
             TmdbCastSection(vm, info.name, info.en, info.year)
         }
 
-        item(key = "sources") {
-            SourceSection(vm, currentSourceName = displaySourceName)
-        }
-
         item(key = "tmdb_genres") {
             TmdbGenreSection(vm, info.name, info.en, info.year)
         }
+    }
+
+    if (sourceSheetOpen) {
+        SourceSwitchSheet(
+            vm = vm,
+            currentSourceName = displaySourceName,
+            onDismiss = { sourceSheetOpen = false },
+        )
     }
 
     if (followScheduleOpen) {
@@ -209,5 +231,96 @@ private fun LineTab(
                     androidx.compose.foundation.shape.RoundedCornerShape(2.dp),
                 ),
         )
+    }
+}
+
+/** 换源弹窗：当前源置顶选中，其余候选源点按切换（沿用原底部换源区逻辑）。 */
+@Composable
+private fun SourceSwitchSheet(
+    vm: DetailViewModel,
+    currentSourceName: String,
+    onDismiss: () -> Unit,
+) {
+    val sourceChips by vm.sourceChips.collectAsState()
+    val sourcesSearching by vm.sourcesSearching.collectAsState()
+    AVBoxBottomSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.detail_switch_source),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            SourceSwitchRow(name = currentSourceName, selected = true, onClick = onDismiss)
+            sourceChips.forEach { chip ->
+                SourceSwitchRow(
+                    name = chip.name,
+                    selected = false,
+                    onClick = {
+                        vm.candidateForKey(chip.key)?.let { vm.switchSource(it) }
+                        onDismiss()
+                    },
+                )
+            }
+            if (sourcesSearching) {
+                Text(
+                    text = stringResource(R.string.detail_finding_source),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 6.dp),
+                )
+            } else if (sourceChips.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.common_empty_content),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 6.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourceSwitchRow(name: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.55f),
+                androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+            )
+            .then(
+                if (selected) {
+                    Modifier.background(
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Text(
+            text = name,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (selected) {
+            Text(
+                text = "使用中",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
     }
 }

@@ -1,6 +1,7 @@
 package com.github.avbox.osc.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -18,8 +19,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
@@ -33,7 +37,7 @@ import com.github.avbox.osc.api.MdbListApi
 import com.github.avbox.osc.util.HomeSettings
 
 /**
- * 评分徽章行（首页沉浸海报与详情页共用）：实色小徽章，居中自动换行。
+ * 评分徽章行（首页沉浸海报与详情页共用）：渐变小徽章，居中自动换行。
  *
  * 仿参考截图的紧凑排布：分级徽章（年龄段色块 + 白底分级名拼在一起）在最前，
  * 接着 IMDb 黄底黑字、TMDB 青绿底黑字、豆绿底白字、Trakt 紫色圆对勾、
@@ -93,7 +97,7 @@ fun RatingBadgesRow(
  * 徽章全部尺寸按同一倍数缩放：标准档（1f）即原尺寸
  * （高 18dp、标签 10sp、emoji 13sp、数字 12sp、行高 18sp）。
  */
-private class BadgeMetrics(scale: Float) {
+private class BadgeMetrics(val scale: Float) {
     // 整排徽章统一高度：标签块/圆标/emoji/分级/数字全部同高垂直居中，避免高低不齐「弯了」
     val height: Dp = (18f * scale).dp
     val corner: Dp = (4f * scale).dp
@@ -101,6 +105,8 @@ private class BadgeMetrics(scale: Float) {
     val valueStartPadding: Dp = (3f * scale).dp
     val itemSpacing: Dp = (8f * scale).dp
     val rowSpacing: Dp = (4f * scale).dp
+    val shadowElevation: Dp = (1.5f * scale).dp
+    val highlightWidth: Dp = (0.7f * scale).dp
 
     // 徽章字号偏小紧凑（仿截图不大不小的比例），不跟随主题大字号；行高与徽章同高
     private val lineHeight: TextUnit = (18f * scale).sp
@@ -161,8 +167,7 @@ internal fun RatingBadgeIcon(kind: HomeSettings.RatingBadgeKind) {
         style.circle -> Box(
             modifier = Modifier
                 .size(metrics.height)
-                .clip(CircleShape)
-                .background(style.badgeColor),
+                .gradientBadge(style.badgeColor, metrics, circle = true),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -176,8 +181,7 @@ internal fun RatingBadgeIcon(kind: HomeSettings.RatingBadgeKind) {
         else -> Box(
             modifier = Modifier
                 .height(metrics.height)
-                .clip(RoundedCornerShape(metrics.corner))
-                .background(style.badgeColor)
+                .gradientBadge(style.badgeColor, metrics)
                 .padding(horizontal = metrics.labelPadding),
             contentAlignment = Alignment.Center,
         ) {
@@ -190,6 +194,38 @@ internal fun RatingBadgeIcon(kind: HomeSettings.RatingBadgeKind) {
             )
         }
     }
+}
+
+/**
+ * 渐变质感：同色系上亮下深 + 顶部细高光边，仿参考截图标签块的细腻渐变。
+ * 只换底色画法，尺寸/对齐/缩放逻辑不变。
+ */
+private fun gradientBrush(base: Color): Brush = Brush.verticalGradient(
+    colorStops = arrayOf(
+        0f to lerp(base, Color.White, 0.28f),
+        0.45f to base,
+        1f to lerp(base, Color.Black, 0.18f),
+    ),
+)
+
+/** 标签块修饰：轻阴影 + 圆角裁切 + 渐变底 + 顶部高光细边。 */
+private fun Modifier.gradientBadge(base: Color, metrics: BadgeMetrics, circle: Boolean = false): Modifier {
+    val shape = if (circle) CircleShape else RoundedCornerShape(metrics.corner)
+    return this
+        .shadow(elevation = metrics.shadowElevation, shape = shape, clip = false)
+        .clip(shape)
+        .background(gradientBrush(base))
+        .border(
+            width = metrics.highlightWidth,
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.55f),
+                    Color.White.copy(alpha = 0.08f),
+                    Color.Black.copy(alpha = 0.12f),
+                ),
+            ),
+            shape = shape,
+        )
 }
 
 @Composable
@@ -217,12 +253,28 @@ private fun AgeRatingBadge(ageRating: String, metrics: BadgeMetrics) {
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .height(metrics.height)
-            .clip(RoundedCornerShape(metrics.corner)),
+            .shadow(
+                elevation = metrics.shadowElevation,
+                shape = RoundedCornerShape(metrics.corner),
+                clip = false,
+            )
+            .clip(RoundedCornerShape(metrics.corner))
+            .border(
+                width = metrics.highlightWidth,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.55f),
+                        Color.White.copy(alpha = 0.08f),
+                        Color.Black.copy(alpha = 0.12f),
+                    ),
+                ),
+                shape = RoundedCornerShape(metrics.corner),
+            ),
     ) {
         Box(
             modifier = Modifier
                 .height(metrics.height)
-                .background(ageColor)
+                .background(gradientBrush(ageColor))
                 .padding(horizontal = metrics.labelPadding),
             contentAlignment = Alignment.Center,
         ) {
@@ -238,7 +290,7 @@ private fun AgeRatingBadge(ageRating: String, metrics: BadgeMetrics) {
             Box(
                 modifier = Modifier
                     .height(metrics.height)
-                    .background(Color.White)
+                    .background(gradientBrush(Color(0xFFF2F2F2)))
                     .padding(horizontal = metrics.labelPadding),
                 contentAlignment = Alignment.Center,
             ) {
@@ -262,7 +314,7 @@ private class RatingBadgeStyle(
     val emoji: Boolean = false,
 )
 
-/** 品牌色块：实色底 + 对比色字，和参考截图一致。 */
+/** 品牌色块：同色系上下渐变底 + 对比色字，和参考截图一致。 */
 private fun ratingBadgeStyle(label: String): RatingBadgeStyle = when (label) {
     "IMDb" -> RatingBadgeStyle("IMDb", Color(0xFFF5C518), Color.Black)
     "TMDB" -> RatingBadgeStyle("TMDB", Color(0xFF01B4E4), Color.Black)
@@ -298,8 +350,7 @@ private fun SolidRatingBadge(badge: MdbListApi.Rating, metrics: BadgeMetrics) {
             style.circle -> Box(
                 modifier = Modifier
                     .size(metrics.height)
-                    .clip(CircleShape)
-                    .background(style.badgeColor),
+                    .gradientBadge(style.badgeColor, metrics, circle = true),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -314,8 +365,7 @@ private fun SolidRatingBadge(badge: MdbListApi.Rating, metrics: BadgeMetrics) {
             else -> Box(
                 modifier = Modifier
                     .height(metrics.height)
-                    .clip(RoundedCornerShape(metrics.corner))
-                    .background(style.badgeColor)
+                    .gradientBadge(style.badgeColor, metrics)
                     .padding(horizontal = metrics.labelPadding),
                 contentAlignment = Alignment.Center,
             ) {

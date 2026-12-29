@@ -52,7 +52,9 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.fastCoerceIn
 import androidx.compose.ui.util.fastRoundToInt
 import androidx.compose.ui.util.lerp
@@ -105,6 +107,7 @@ private fun GraphicsLayerScope.setMainAxisTranslation(axis: NavAxis, value: Floa
 private fun NavContainer(
     axis: NavAxis,
     modifier: Modifier,
+    spacingDp: Int = 0,
     horizontalContent: @Composable RowScope.() -> Unit,
     verticalContent: @Composable ColumnScope.() -> Unit,
 ) {
@@ -112,12 +115,14 @@ private fun NavContainer(
         Row(
             modifier = modifier,
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(spacingDp.dp),
             content = horizontalContent,
         )
     } else {
         Column(
             modifier = modifier,
             horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(spacingDp.dp),
             content = verticalContent,
         )
     }
@@ -136,9 +141,18 @@ fun FloatingNavBar(
     interactive: () -> Boolean = { true },
     actionItem: GlassTabItem? = null,
     onActionClick: () -> Unit = {},
+    actionSlotIndex: Int? = null,
+    labelFontSp: Int = 11,
+    labelBold: Boolean = false,
+    labelColorArgb: Int = 0,
+    barCrossDp: Int = NavMetrics.BAR_CROSS_DP,
+    iconSizeDp: Float = 24f,
+    iconSpacingDp: Int = 0,
 ) {
     val tabsCount = tabs.size
-    val actionSlot = actionItem?.let { NavMetrics.actionSlotFor(tabsCount) }
+    val actionSlot = actionItem?.let {
+        (actionSlotIndex ?: NavMetrics.actionSlotFor(tabsCount)).coerceIn(0, tabsCount)
+    }
     val slotCount = tabsCount + if (actionItem != null) 1 else 0
     val isLightTheme = !isSystemInDarkTheme()
     val isBlurEnabled = config.navbarEnabled
@@ -286,6 +300,7 @@ fun FloatingNavBar(
 
         NavContainer(
             axis = axis,
+            spacingDp = iconSpacingDp,
             modifier = Modifier
                 .graphicsLayer { setMainAxisTranslation(axis, panelOffset) }
                 .clickable(
@@ -331,7 +346,7 @@ fun FloatingNavBar(
                     onDrawSurface = { drawRect(containerColor) }
                 )
                 .then(interactiveHighlight?.modifier ?: Modifier)
-                .crossAxisSize(axis, 64.dp)
+                .crossAxisSize(axis, barCrossDp.dp)
                 .mainAxisStretch(axis)
                 .padding(4.dp),
             horizontalContent = {
@@ -343,6 +358,11 @@ fun FloatingNavBar(
                     onTabSelected = onTabSelected,
                     onActionClick = onActionClick,
                     interactive = interactive,
+                    labelFontSp = labelFontSp,
+                    labelBold = labelBold,
+                    labelColorArgb = labelColorArgb,
+                    iconSizeDp = iconSizeDp,
+                    iconSpacingDp = iconSpacingDp,
                 )
             },
             verticalContent = {
@@ -354,6 +374,11 @@ fun FloatingNavBar(
                     onTabSelected = onTabSelected,
                     onActionClick = onActionClick,
                     interactive = interactive,
+                    labelFontSp = labelFontSp,
+                    labelBold = labelBold,
+                    labelColorArgb = labelColorArgb,
+                    iconSizeDp = iconSizeDp,
+                    iconSpacingDp = iconSpacingDp,
                 )
             },
         )
@@ -369,6 +394,7 @@ fun FloatingNavBar(
         ) {
             NavContainer(
                 axis = axis,
+                spacingDp = iconSpacingDp,
                 modifier = Modifier
                     .clearAndSetSemantics {}
                     .alpha(0f)
@@ -399,7 +425,7 @@ fun FloatingNavBar(
                         onDrawSurface = { drawRect(containerColor) }
                     )
                     .then(interactiveHighlight?.modifier ?: Modifier)
-                    .crossAxisSize(axis, 56.dp)
+                    .crossAxisSize(axis, (barCrossDp - 8).coerceAtLeast(40).dp)
                     .mainAxisStretch(axis)
                     .mainAxisPadding(axis, 4.dp)
                     .graphicsLayer(colorFilter = ColorFilter.tint(accentColor)),
@@ -493,7 +519,7 @@ fun FloatingNavBar(
                         drawRect(Color.Black.copy(alpha = 0.03f * progress))
                     }
                 )
-                .crossAxisSize(axis, 56.dp)
+                .crossAxisSize(axis, (barCrossDp - 8).coerceAtLeast(40).dp)
                 .mainAxisLength(
                     axis,
                     with(density) { ((totalStridePx - 8f.dp.toPx()) / slotCount).toDp() }
@@ -512,6 +538,11 @@ private fun RowScope.NavSlotsRow(
     onTabSelected: (Int) -> Unit,
     onActionClick: () -> Unit,
     interactive: () -> Boolean,
+    labelFontSp: Int = 11,
+    labelBold: Boolean = false,
+    labelColorArgb: Int = 0,
+    iconSizeDp: Float = 24f,
+    iconSpacingDp: Int = 0,
 ) {
     val currentIndex = selectedTabIndex()
     val enabled = interactive()
@@ -523,6 +554,10 @@ private fun RowScope.NavSlotsRow(
                 enabled = enabled,
                 onClick = onActionClick,
                 role = Role.Button,
+                labelFontSp = labelFontSp,
+                labelBold = labelBold,
+                labelColorArgb = labelColorArgb,
+                iconSizeDp = iconSizeDp,
                 modifier = Modifier.fillMaxHeight().weight(1f),
             )
         } else {
@@ -532,6 +567,10 @@ private fun RowScope.NavSlotsRow(
                 selected = index == currentIndex,
                 enabled = enabled,
                 onClick = { onTabSelected(index) },
+                labelFontSp = labelFontSp,
+                labelBold = labelBold,
+                labelColorArgb = labelColorArgb,
+                iconSizeDp = iconSizeDp,
                 modifier = Modifier.fillMaxHeight().weight(1f),
             )
         }
@@ -547,6 +586,11 @@ private fun ColumnScope.NavSlotsColumn(
     onTabSelected: (Int) -> Unit,
     onActionClick: () -> Unit,
     interactive: () -> Boolean,
+    labelFontSp: Int = 11,
+    labelBold: Boolean = false,
+    labelColorArgb: Int = 0,
+    iconSizeDp: Float = 24f,
+    iconSpacingDp: Int = 0,
 ) {
     val currentIndex = selectedTabIndex()
     val enabled = interactive()
@@ -558,6 +602,10 @@ private fun ColumnScope.NavSlotsColumn(
                 enabled = enabled,
                 onClick = onActionClick,
                 role = Role.Button,
+                labelFontSp = labelFontSp,
+                labelBold = labelBold,
+                labelColorArgb = labelColorArgb,
+                iconSizeDp = iconSizeDp,
                 modifier = Modifier.fillMaxWidth().height(NavMetrics.SLOT_MAIN_DP.dp),
             )
         } else {
@@ -567,6 +615,10 @@ private fun ColumnScope.NavSlotsColumn(
                 selected = index == currentIndex,
                 enabled = enabled,
                 onClick = { onTabSelected(index) },
+                labelFontSp = labelFontSp,
+                labelBold = labelBold,
+                labelColorArgb = labelColorArgb,
+                iconSizeDp = iconSizeDp,
                 modifier = Modifier.fillMaxWidth().height(NavMetrics.SLOT_MAIN_DP.dp),
             )
         }
@@ -581,11 +633,16 @@ private fun NavTabItem(
     onClick: () -> Unit,
     modifier: Modifier,
     role: Role = Role.Tab,
+    labelFontSp: Int = 11,
+    labelBold: Boolean = false,
+    labelColorArgb: Int = 0,
+    iconSizeDp: Float = 24f,
 ) {
     val scale = LocalNavTabScale.current
-    val iconColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+    val customColor = if (labelColorArgb != 0) Color(labelColorArgb) else null
+    val iconColor = customColor ?: if (selected) MaterialTheme.colorScheme.onSecondaryContainer
     else MaterialTheme.colorScheme.onSurfaceVariant
-    val textColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+    val textColor = customColor ?: if (selected) MaterialTheme.colorScheme.onSecondaryContainer
     else MaterialTheme.colorScheme.onSurfaceVariant
     Column(
         modifier = modifier
@@ -609,12 +666,15 @@ private fun NavTabItem(
             painter = painterResource(tab.iconRes),
             contentDescription = null,
             tint = iconColor,
-            modifier = Modifier.size(24.dp)
+            modifier = Modifier.size(iconSizeDp.dp)
         )
         if (selected) {
             Text(
                 text = tab.label,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = labelFontSp.sp,
+                    fontWeight = if (labelBold) FontWeight.Bold else FontWeight.Normal,
+                ),
                 color = textColor,
                 maxLines = 1
             )

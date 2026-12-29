@@ -173,7 +173,7 @@ private fun TmdbCastItem(member: TmdbCastMember, onClick: () -> Unit) {
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .size(CastAvatarSize)
-                .clip(MaterialShapes.Cookie12Sided.toShape())
+                .clip(androidx.compose.foundation.shape.CircleShape)
                 .clickable(onClick = onClick)
                 .background(detailCardColor()),
         )
@@ -188,6 +188,19 @@ private fun TmdbCastItem(member: TmdbCastMember, onClick: () -> Unit) {
                 .fillMaxWidth()
                 .padding(top = 6.dp),
         )
+        if (member.character.isNotBlank()) {
+            Text(
+                text = "饰演 ${member.character}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
+            )
+        }
     }
 }
 
@@ -237,7 +250,7 @@ private fun TmdbCastSheet(vm: DetailViewModel, member: TmdbCastMember, onDismiss
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .size(CastSheetAvatarSize)
-                        .clip(MaterialShapes.Cookie12Sided.toShape())
+                        .clip(androidx.compose.foundation.shape.CircleShape)
                         .background(detailCardColor()),
                 )
                 Spacer(Modifier.width(16.dp))

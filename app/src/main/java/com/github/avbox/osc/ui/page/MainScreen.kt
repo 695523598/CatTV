@@ -68,6 +68,9 @@ import com.github.avbox.osc.R
 import com.github.avbox.osc.server.ControlManager
 import com.github.avbox.osc.ui.LivePlayActivity
 import com.github.avbox.osc.ui.components.AVBoxAlertDialog
+import com.github.avbox.osc.ui.components.AppWallpaper
+import com.github.avbox.osc.ui.components.LocalWallpaperActive
+import com.github.avbox.osc.util.WallpaperState
 import com.github.avbox.osc.ui.components.LocalTopBarGlassPauseRecording
 import com.github.avbox.osc.ui.components.LocalSheetDismissThen
 import com.github.avbox.osc.ui.components.LocalSheetHost
@@ -80,6 +83,10 @@ import com.github.avbox.osc.ui.navbar.NavAxis
 import com.github.avbox.osc.ui.navbar.NavMetrics
 import com.github.avbox.osc.ui.settings.UiSettingsState
 import com.github.avbox.osc.ui.theme.LiquidGlassState
+import com.github.avbox.osc.ui.theme.NavCustomState
+import com.github.avbox.osc.ui.theme.NavEntry
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import com.github.avbox.osc.util.ActivityStack
 import com.github.avbox.osc.boot.BootGuard
 import com.github.avbox.osc.util.HomeSettings
@@ -92,6 +99,14 @@ private enum class AppTab(@StringRes val labelRes: Int, @DrawableRes val icon: I
     RECORDS(R.string.tab_records, R.drawable.ic_tab_records),
     FOLLOWING(R.string.tab_following, R.drawable.ic_tab_following),
     SETTINGS(R.string.tab_mine, R.drawable.ic_tab_mine),
+}
+
+private fun NavEntry.toTab(): AppTab? = when (this) {
+    NavEntry.HOME -> AppTab.HOME
+    NavEntry.RECORDS -> AppTab.RECORDS
+    NavEntry.FOLLOWING -> AppTab.FOLLOWING
+    NavEntry.SETTINGS -> AppTab.SETTINGS
+    NavEntry.LIVE -> null
 }
 
 @Composable
@@ -132,13 +147,19 @@ private fun BootErrorDialog(msg: String) {
 private fun MainContent() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val navCustom = NavCustomState.config
+    val pageTabs = navCustom.entries.mapNotNull { it.toTab() }
+        .ifEmpty { listOf(AppTab.HOME, AppTab.SETTINGS) }
     val pagerState = rememberPagerState(
-        initialPage = when (HomeSettings.defaultStartPage) {
-            HomeSettings.DefaultStartPage.Collect -> AppTab.RECORDS.ordinal
-            HomeSettings.DefaultStartPage.Mine -> AppTab.SETTINGS.ordinal
-            else -> AppTab.HOME.ordinal
+        initialPage = run {
+            val wanted = when (HomeSettings.defaultStartPage) {
+                HomeSettings.DefaultStartPage.Collect -> AppTab.RECORDS
+                HomeSettings.DefaultStartPage.Mine -> AppTab.SETTINGS
+                else -> AppTab.HOME
+            }
+            pageTabs.indexOf(wanted).coerceAtLeast(0)
         },
-        pageCount = { AppTab.entries.size },
+        pageCount = { pageTabs.size },
     )
     val homeViewModel: HomeViewModel = viewModel()
 
@@ -189,10 +210,18 @@ private fun MainContent() {
             }
         }
     }
+    // 应用壁纸：启动读一次，之后主题设置页改动经 StateFlow 即时生效
+    LaunchedEffect(Unit) { WallpaperState.refresh(context) }
+    val wallpaper by WallpaperState.config.collectAsStateWithLifecycle()
     val liquidGlassConfig = LiquidGlassState.config
     val liquidGlassEnabled = liquidGlassConfig.navbarEnabled &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val liquidBackdropBgColor = MaterialTheme.colorScheme.surfaceContainer
+    // 有壁纸时玻璃录制底色透明，折射的是壁纸而不是一块实色
+    val liquidBackdropBgColor = if (wallpaper.active) {
+        Color.Transparent
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer
+    }
     val liquidBackdropOnDraw: ContentDrawScope.() -> Unit =
         remember(liquidBackdropBgColor) {
             { drawRect(liquidBackdropBgColor); drawContent() }
@@ -211,7 +240,9 @@ private fun MainContent() {
     val railMode = navAxis == NavAxis.Vertical
     val surfaceNavVisible = !liquidGlassEnabled
     val navBarsPadding = WindowInsets.navigationBars.asPaddingValues()
-    val navBandExtent = NavMetrics.BAND_EXTENT_DP.dp
+    val navBarCrossDp = (NavMetrics.BAR_CROSS_DP * navCustom.navHeightPct / 100)
+        .coerceAtLeast(44)
+    val navBandExtent = (navBarCrossDp + NavMetrics.MARGIN_DP + 64).dp
     val liquidBackdropBounds: (Size) -> Rect? = remember(density, navBandExtent, navAxis) {
         { size ->
             val extentPx = with(density) { navBandExtent.toPx() }
@@ -222,7 +253,11 @@ private fun MainContent() {
             }
         }
     }
-    val navReserve = NavMetrics.reserveDp(liquidGlassEnabled, navAxis).dp
+    val navReserve = if (liquidGlassEnabled) {
+        (navBarCrossDp + NavMetrics.MARGIN_DP).dp
+    } else {
+        NavMetrics.reserveDp(false, navAxis).dp
+    }
     val pageContentPadding: PaddingValues = when {
         railMode -> PaddingValues(
             start = navReserve + navBarsPadding.calculateStartPadding(layoutDirection),
@@ -235,10 +270,14 @@ private fun MainContent() {
 
         else -> PaddingValues(0.dp)
     }
-    val tabLabels = AppTab.entries.map { stringResource(it.labelRes) }
-    val glassTabs = remember(tabLabels) {
-        AppTab.entries.mapIndexed { index, tab -> GlassTabItem(tab.icon, tabLabels[index]) }
+    val tabLabels = pageTabs.map { stringResource(it.labelRes) }
+    val glassTabs = remember(tabLabels, pageTabs) {
+        pageTabs.mapIndexed { index, tab -> GlassTabItem(tab.icon, tabLabels[index]) }
     }
+    val liveVisible = NavEntry.LIVE in navCustom.entries && !navLiveHidden
+    val liveSlotIndex = navCustom.entries
+        .takeWhile { it != NavEntry.LIVE }
+        .count { it.isPage }
     val liveActionLabel = stringResource(R.string.common_live)
     val liveActionItem = remember(liveActionLabel) { GlassTabItem(R.drawable.ic_live_fab, liveActionLabel) }
     val openLive: () -> Unit = remember(context) {
@@ -247,46 +286,83 @@ private fun MainContent() {
     CompositionLocalProvider(
         LocalSheetHost provides sheetHost,
         LocalTopBarGlassPauseRecording provides pauseTopBarRecording,
+        LocalWallpaperActive provides wallpaper.active,
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
+            // 壁纸垫最底层，各页容器色半透明罩在上面（见 AppTopBarScaffold）
+            AppWallpaper()
             Scaffold(
-                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                containerColor = if (wallpaper.active) {
+                    Color.Transparent
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainer
+                },
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 bottomBar = {
                     if (surfaceNavVisible && !railMode) {
                         ShortNavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            containerColor = if (wallpaper.active) {
+                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
                         ) {
-                            AppTab.entries.forEachIndexed { index, tab ->
-                                if (!navLiveHidden && index == NavMetrics.actionSlotFor(AppTab.entries.size)) {
+                            navCustom.entries.forEach { entry ->
+                                if (entry == NavEntry.LIVE) {
+                                    if (liveVisible) {
+                                        ShortNavigationBarItem(
+                                            selected = false,
+                                            onClick = openLive,
+                                            icon = {
+                                                Icon(
+                                                    painterResource(liveActionItem.iconRes),
+                                                    contentDescription = liveActionLabel,
+                                                    modifier = Modifier.size(
+                                                        (24f * navCustom.navIconPct / 100f).dp
+                                                    ),
+                                                )
+                                            },
+                                            label = null,
+                                        )
+                                    }
+                                } else {
+                                    val tab = entry.toTab() ?: return@forEach
+                                    val index = pageTabs.indexOf(tab)
+                                    val selected = pagerState.targetPage == index
                                     ShortNavigationBarItem(
-                                        selected = false,
-                                        onClick = openLive,
+                                        selected = selected,
+                                        onClick = { selectTab(index) },
                                         icon = {
                                             Icon(
-                                                painterResource(liveActionItem.iconRes),
-                                                contentDescription = null,
+                                                painterResource(tab.icon),
+                                                contentDescription = stringResource(tab.labelRes),
+                                                modifier = Modifier.size(
+                                                    (24f * navCustom.navIconPct / 100f).dp
+                                                ),
                                             )
                                         },
-                                        label = null,
+                                        label = if (selected) {
+                                            {
+                                                Text(
+                                                    stringResource(tab.labelRes),
+                                                    fontSize = navCustom.labelFontSp.sp,
+                                                    fontWeight = if (navCustom.labelBold) {
+                                                        FontWeight.Bold
+                                                    } else {
+                                                        FontWeight.Normal
+                                                    },
+                                                    color = if (navCustom.labelColorArgb != 0) {
+                                                        Color(navCustom.labelColorArgb)
+                                                    } else {
+                                                        Color.Unspecified
+                                                    },
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        },
                                     )
                                 }
-                                val selected = pagerState.targetPage == index
-                                ShortNavigationBarItem(
-                                    selected = selected,
-                                    onClick = { selectTab(index) },
-                                    icon = {
-                                        Icon(
-                                            painterResource(tab.icon),
-                                            contentDescription = stringResource(tab.labelRes),
-                                        )
-                                    },
-                                    label = if (selected) {
-                                        { Text(stringResource(tab.labelRes)) }
-                                    } else {
-                                        null
-                                    },
-                                )
                             }
                         }
                     }
@@ -319,7 +395,7 @@ private fun MainContent() {
                             }
                         )
                         CompositionLocalProvider(LocalLifecycleOwner provides pageLifecycleOwner) {
-                            when (AppTab.entries[page]) {
+                            when (pageTabs.getOrElse(page) { AppTab.HOME }) {
                                 AppTab.HOME -> HomePage(homeViewModel, pageContentPadding)
                                 AppTab.RECORDS -> RecordsPage(contentPadding = pageContentPadding)
                                 AppTab.FOLLOWING -> FollowingPage(contentPadding = pageContentPadding)
@@ -366,8 +442,15 @@ private fun MainContent() {
                         tabs = glassTabs,
                         config = liquidGlassConfig,
                         interactive = { true },
-                        actionItem = if (navLiveHidden) null else liveActionItem,
+                        actionItem = if (liveVisible) liveActionItem else null,
                         onActionClick = openLive,
+                        actionSlotIndex = liveSlotIndex,
+                        labelFontSp = navCustom.labelFontSp,
+                        labelBold = navCustom.labelBold,
+                        labelColorArgb = navCustom.labelColorArgb,
+                        barCrossDp = navBarCrossDp,
+                        iconSizeDp = 24f * navCustom.navIconPct / 100f,
+                        iconSpacingDp = navCustom.iconSpacingDp,
                     )
                 }
             }
@@ -379,31 +462,46 @@ private fun MainContent() {
                         .windowInsetsPadding(WindowInsets.systemBars),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 ) {
-                    AppTab.entries.forEachIndexed { index, tab ->
-                        if (!navLiveHidden && index == NavMetrics.actionSlotFor(AppTab.entries.size)) {
+                    navCustom.entries.forEach { entry ->
+                        if (entry == NavEntry.LIVE) {
+                            if (liveVisible) {
+                                NavigationRailItem(
+                                    selected = false,
+                                    onClick = openLive,
+                                    icon = {
+                                        Icon(
+                                            painterResource(liveActionItem.iconRes),
+                                            contentDescription = null,
+                                        )
+                                    },
+                                    label = { Text(liveActionItem.label) },
+                                )
+                            }
+                        } else {
+                            val tab = entry.toTab() ?: return@forEach
+                            val index = pageTabs.indexOf(tab)
                             NavigationRailItem(
-                                selected = false,
-                                onClick = openLive,
+                                selected = pagerState.currentPage == index,
+                                onClick = { selectTab(index) },
                                 icon = {
                                     Icon(
-                                        painterResource(liveActionItem.iconRes),
-                                        contentDescription = null,
+                                        painterResource(tab.icon),
+                                        contentDescription = stringResource(tab.labelRes),
                                     )
                                 },
-                                label = { Text(liveActionItem.label) },
+                                label = {
+                                    Text(
+                                        stringResource(tab.labelRes),
+                                        fontSize = navCustom.labelFontSp.sp,
+                                        fontWeight = if (navCustom.labelBold) {
+                                            FontWeight.Bold
+                                        } else {
+                                            FontWeight.Normal
+                                        },
+                                    )
+                                },
                             )
                         }
-                        NavigationRailItem(
-                            selected = pagerState.currentPage == index,
-                            onClick = { selectTab(index) },
-                            icon = {
-                                Icon(
-                                    painterResource(tab.icon),
-                                    contentDescription = stringResource(tab.labelRes),
-                                )
-                            },
-                            label = { Text(stringResource(tab.labelRes)) },
-                        )
                     }
                 }
             }
