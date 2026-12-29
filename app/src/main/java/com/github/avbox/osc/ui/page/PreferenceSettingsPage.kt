@@ -744,6 +744,7 @@ private fun OpenEffectPreview(
         }
     }
 }
+@Composable
 private fun CollectColumnsRow(columns: Int, onSelect: (Int) -> Unit) {
     val options = listOf(
         stringResource(R.string.settings_collect_columns_three),
