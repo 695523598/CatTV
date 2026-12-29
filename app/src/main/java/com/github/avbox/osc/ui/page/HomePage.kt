@@ -92,6 +92,8 @@ import com.github.avbox.osc.ui.components.AVBoxOptionMenuAction
 import com.github.avbox.osc.ui.components.AppTopBarScaffold
 import com.github.avbox.osc.ui.components.HeroSpotlight
 import com.github.avbox.osc.ui.components.HomeBackdrop
+import com.github.avbox.osc.ui.components.HomeCategoryCard
+import com.github.avbox.osc.ui.components.HomeCategoryGlassCapsule
 import com.github.avbox.osc.ui.components.HomeHeroBackdrop
 import com.github.avbox.osc.ui.components.LoadState
 import com.github.avbox.osc.ui.components.ProvideTmdbPosterLookup
@@ -154,6 +156,7 @@ fun HomePage(
     val pageLoading by vm.pageLoading.collectAsStateWithLifecycle()
     val sortLoadFailed by vm.sortLoadFailed.collectAsStateWithLifecycle()
     val homeLayout by HomeSettings.layoutFlow.collectAsStateWithLifecycle()
+    val categoryStyle by HomeSettings.categoryStyleFlow.collectAsStateWithLifecycle()
     LaunchedEffect(homeLayout) { vm.onLayoutChanged() }
     LaunchedEffect(vm) {
         vm.pageErrorEvents.collect { msg ->
@@ -391,11 +394,17 @@ fun HomePage(
                     }
                 }
                 item(key = "cats") {
-                    HomeCategoryChips(
-                        sorts = sorts,
-                        onOpenSort = { sort -> PartitionListActivity.startForPartition(context, sort) },
-                        modifier = Modifier.padding(start = navStart),
-                    )
+                    ProvideTmdbPosterLookup(vm) {
+                        HomeCategoryChips(
+                            sorts = sorts,
+                            style = categoryStyle,
+                            postersOf = { sort ->
+                                partitions.firstOrNull { it.sort.id == sort.id }?.videos.orEmpty()
+                            },
+                            onOpenSort = { sort -> PartitionListActivity.startForPartition(context, sort) },
+                            modifier = Modifier.padding(start = navStart),
+                        )
+                    }
                 }
                 if (rec.state != HomeViewModel.PartitionState.Empty &&
                     (rec.state == HomeViewModel.PartitionState.Loading ||
@@ -595,6 +604,13 @@ fun HomePage(
             selected = searchSources.pickedKeys,
             onApplySelection = { SearchSourcesState.applySelection(it) },
             onDismiss = { showSearchSettings = false },
+            previewVideos = remember(partitions, rec) {
+                (partitions.flatMap { it.videos } + rec.videos)
+                    .filter { !it.pic.isNullOrBlank() }
+                    .distinctBy { it.pic }
+                    .take(6)
+            },
+            previewCategoryName = sorts.firstOrNull()?.name?.takeIf { it.isNotBlank() } ?: "电影",
         )
     }
 
@@ -753,6 +769,8 @@ private fun PartitionSection(
 @Composable
 private fun HomeCategoryChips(
     sorts: List<MovieSort.SortData>,
+    style: HomeSettings.CategoryStyle,
+    postersOf: (MovieSort.SortData) -> List<Movie.Video>,
     onOpenSort: (MovieSort.SortData) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -764,16 +782,45 @@ private fun HomeCategoryChips(
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
         )
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(sorts) { sort ->
-                HomeCapsule(
-                    text = sort.name ?: "",
-                    onClick = { onOpenSort(sort) },
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                )
+        when (style) {
+            // 自动：保持原来的文字胶囊按钮
+            HomeSettings.CategoryStyle.Auto -> LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(sorts) { sort ->
+                    HomeCapsule(
+                        text = sort.name ?: "",
+                        onClick = { onOpenSort(sort) },
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    )
+                }
+            }
+            HomeSettings.CategoryStyle.GlassCapsule -> LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(sorts) { sort ->
+                    HomeCategoryGlassCapsule(
+                        name = sort.name ?: "",
+                        videos = postersOf(sort),
+                        onClick = { onOpenSort(sort) },
+                    )
+                }
+            }
+            // 其余样式：一排海报拼贴卡，点卡进对应分类
+            else -> LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(sorts) { sort ->
+                    HomeCategoryCard(
+                        style = style,
+                        name = sort.name ?: "",
+                        videos = postersOf(sort),
+                        onClick = { onOpenSort(sort) },
+                    )
+                }
             }
         }
     }

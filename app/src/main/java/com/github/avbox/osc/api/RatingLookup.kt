@@ -1,0 +1,118 @@
+package com.github.avbox.osc.api
+
+import com.github.avbox.osc.util.AppLog
+import com.github.avbox.osc.util.KV
+import com.github.avbox.osc.util.KVKeys
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * 评分徽章共用查询（首页沉浸海报用，逻辑与详情页一致）：
+ * MDBList（IMDb/TMDB/Trakt/烂番茄/爆米花/MC + 年龄分级，需用户自己填的 key）
+ * 与豆瓣（无 key）并行查，合并顺序 IMDb、TMDB、豆瓣、其余。
+ * 没填 MDBList key 时只查豆瓣；查不到/失败静默返回空，不抛异常。
+ *
+ * 结果按片名+别名+年份+key 是否变化做内存缓存（含查不到的空结果），
+ * 轮播来回切换不重复请求，避免触发豆瓣风控；超时不缓存，下次停稳可重试。
+ * 同一片同时只发一份请求（inFlight 去重），调用方取消不影响缓存填充。
+ */
+object RatingLookup {
+
+    /** badges 为评分徽章数据，ageRating 为年龄分级（如 "18+"、"PG-13"），拿不到为 null。 */
+    data class Result(val badges: List<MdbListApi.Rating>, val ageRating: String?) {
+        val isEmpty: Boolean get() = badges.isEmpty() && ageRating.isNullOrEmpty()
+    }
+
+    private val empty = Result(emptyList(), null)
+
+    // 独立作用域跑请求：轮播滑走取消了调用方，请求仍能完成并写缓存
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val cache = ConcurrentHashMap<String, Result>()
+    private val inFlight = ConcurrentHashMap<String, Deferred<Result>>()
+
+    private fun cacheKey(name: String, altName: String?, year: Int, apiKey: String): String =
+        "$name|${altName.orEmpty()}|$year|${apiKey.hashCode()}"
+
+    /** 同步读缓存，命中直接返回（含空结果），没查过返回 null。 */
+    fun cached(name: String?, altName: String?, year: Int): Result? {
+        if (name.isNullOrBlank()) return empty
+        val apiKey = KV.get(KVKeys.MDBLIST_API_KEY, "").trim()
+        return cache[cacheKey(name, altName, year, apiKey)]
+    }
+
+    /** 查评分：先看缓存，没缓存才发请求。失败/超时返回空结果，不抛异常。 */
+    suspend fun lookup(name: String?, altName: String?, year: Int): Result {
+        if (name.isNullOrBlank()) return empty
+        val apiKey = KV.get(KVKeys.MDBLIST_API_KEY, "").trim()
+        val key = cacheKey(name, altName, year, apiKey)
+        cache[key]?.let { return it }
+        val deferred = inFlight.computeIfAbsent(key) {
+            scope.async { fetch(name, altName, year, apiKey, key) }
+        }
+        return try {
+            deferred.await()
+        } finally {
+            inFlight.remove(key, deferred)
+        }
+    }
+
+    private suspend fun fetch(
+        name: String,
+        altName: String?,
+        year: Int,
+        apiKey: String,
+        key: String,
+    ): Result {
+        val result = withTimeoutOrNull(10_000) {
+            coroutineScope {
+                // MDBList 与豆瓣各自独立，任一失败不影响另一个
+                val mdbDeferred = async {
+                    if (apiKey.isEmpty()) {
+                        MdbListApi.Result(emptyList(), null)
+                    } else {
+                        try {
+                            val hit = TmdbPoster.resolveHit(name, year, altName)
+                            if (hit == null) {
+                                MdbListApi.Result(emptyList(), null)
+                            } else {
+                                MdbListApi.ratings(apiKey, hit.mediaType, hit.id)
+                            }
+                        } catch (e: Exception) {
+                            AppLog.e("RatingLookup", e)
+                            MdbListApi.Result(emptyList(), null)
+                        }
+                    }
+                }
+                val doubanDeferred = async {
+                    try {
+                        DoubanApi.rating(name, altName, year)
+                    } catch (e: Exception) {
+                        AppLog.e("RatingLookup", e)
+                        null
+                    }
+                }
+                val mdb = mdbDeferred.await()
+                val douban = doubanDeferred.await()
+                // 徽章顺序与详情页一致：IMDb、TMDB、豆瓣、Trakt、烂番茄、爆米花、MC
+                val badges = buildList {
+                    addAll(mdb.ratings.filter { it.label == "IMDb" || it.label == "TMDB" })
+                    douban?.let { add(MdbListApi.Rating("豆瓣", it)) }
+                    addAll(mdb.ratings.filter { it.label != "IMDb" && it.label != "TMDB" })
+                }
+                Result(badges, mdb.ageRating)
+            }
+        }
+        // 超时不缓存，下次停稳还能重试；正常完成（含查不到）才写缓存
+        if (result == null) return empty
+        if (cache.size > 256) cache.clear()
+        cache[key] = result
+        return result
+    }
+}

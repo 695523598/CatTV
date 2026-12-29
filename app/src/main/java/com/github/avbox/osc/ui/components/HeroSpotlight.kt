@@ -1,5 +1,7 @@
 package com.github.avbox.osc.ui.components
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -41,16 +43,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.github.avbox.osc.R
+import com.github.avbox.osc.api.RatingLookup
 import com.github.avbox.osc.bean.Movie
 import com.github.avbox.osc.bean.TMDB_SOURCE_KEY
 import com.github.avbox.osc.util.AppLog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val HERO_SPOTLIGHT_PAGES_PER_SET = 100_000
 
 private const val HERO_SPOTLIGHT_HEIGHT_RATIO = 0.58f
+
+// 轮播停稳多久后才查评分，快速滑过的不发请求
+private const val HERO_RATINGS_SETTLE_DELAY_MS = 350L
 
 internal val HeroSpotlightFadeStops = arrayOf(
     0.45f to 0f,
@@ -97,6 +104,36 @@ fun HeroSpotlight(
     }
 
     val settledVideo = videos[settledPage % count]
+
+    // 沉浸海报评分徽章：只查轮播停稳的那一条，滑动中不发请求；
+    // 结果带片名键，标题已切到下一条时不显示上一条的徽章，避免串片。
+    var heroRatings by remember { mutableStateOf<Pair<String, RatingLookup.Result>?>(null) }
+    val settledRatingsKey = listOf(
+        settledVideo.name.orEmpty(),
+        settledVideo.en.orEmpty(),
+        settledVideo.year.toString(),
+    ).joinToString("|")
+    LaunchedEffect(settledRatingsKey) {
+        val name = settledVideo.name
+        if (name.isNullOrBlank()) {
+            heroRatings = null
+            return@LaunchedEffect
+        }
+        // 缓存命中直接显示；没缓存先等停稳再查，快速滑过的不发请求
+        RatingLookup.cached(name, settledVideo.en, settledVideo.year)?.let { cached ->
+            heroRatings = settledRatingsKey to cached
+            return@LaunchedEffect
+        }
+        delay(HERO_RATINGS_SETTLE_DELAY_MS)
+        val result = RatingLookup.lookup(name, settledVideo.en, settledVideo.year)
+        heroRatings = settledRatingsKey to result
+    }
+    val currentRatingsKey = listOf(
+        current.name.orEmpty(),
+        current.en.orEmpty(),
+        current.year.toString(),
+    ).joinToString("|")
+    val currentRatings = heroRatings?.takeIf { it.first == currentRatingsKey }?.second
     val settledPic = settledVideo.pic
     val heroSize = rememberHeroImageSizes().poster
     val settledTmdbPath = if (settledVideo.sourceKey == TMDB_SOURCE_KEY) {
@@ -199,10 +236,11 @@ fun HeroSpotlight(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
+                .animateContentSize(tween(200))
                 .padding(bottom = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            HeroSpotlightCaption(video = current)
+            HeroSpotlightCaption(video = current, ratings = currentRatings)
             if (count > 1) {
                 HeroSpotlightDots(
                     count = count,
@@ -214,7 +252,7 @@ fun HeroSpotlight(
 }
 
 @Composable
-private fun HeroSpotlightCaption(video: Movie.Video) {
+private fun HeroSpotlightCaption(video: Movie.Video, ratings: RatingLookup.Result?) {
     Text(
         text = video.name ?: "",
         style = MaterialTheme.typography.headlineSmall,
@@ -227,6 +265,14 @@ private fun HeroSpotlightCaption(video: Movie.Video) {
             .fillMaxWidth()
             .padding(start = 24.dp, end = 24.dp),
     )
+    if (ratings != null && !ratings.isEmpty) {
+        RatingBadgesRow(
+            badges = ratings.badges,
+            ageRating = ratings.ageRating,
+            modifier = Modifier.padding(top = 6.dp, start = 16.dp, end = 16.dp),
+        )
+        return
+    }
     val rating = ratingBadgeText(video.note)
     if (!rating.isNullOrBlank()) {
         Text(

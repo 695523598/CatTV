@@ -20,6 +20,18 @@ object HomeSettings {
 
     enum class HomeLayout { Horizontal, Vertical }
 
+    /** 首页「全部分类」样式，默认 Auto（现有文字胶囊），升级不改变首页样子。 */
+    enum class CategoryStyle {
+        Auto,
+        SlantGallery,
+        MidnightLibrary,
+        SlantDuo,
+        StepAlbum,
+        GlassCapsule,
+        BigPoster,
+        RoundGrid,
+    }
+
     private const val KEY_LAYOUT = "home_layout"
 
     private val defaultLayout: HomeLayout =
@@ -42,6 +54,40 @@ object HomeSettings {
     private val mutableLayout = MutableStateFlow(layout)
 
     val layoutFlow: StateFlow<HomeLayout> = mutableLayout
+
+    private const val KEY_CATEGORY_STYLE = "home_category_style"
+
+    var categoryStyle: CategoryStyle
+        get() = when (KV.get(KEY_CATEGORY_STYLE, "")) {
+            "slant_gallery" -> CategoryStyle.SlantGallery
+            "midnight_library" -> CategoryStyle.MidnightLibrary
+            "slant_duo" -> CategoryStyle.SlantDuo
+            "step_album" -> CategoryStyle.StepAlbum
+            "glass_capsule" -> CategoryStyle.GlassCapsule
+            "big_poster" -> CategoryStyle.BigPoster
+            "round_grid" -> CategoryStyle.RoundGrid
+            else -> CategoryStyle.Auto
+        }
+        set(value) {
+            KV.put(
+                KEY_CATEGORY_STYLE,
+                when (value) {
+                    CategoryStyle.Auto -> "auto"
+                    CategoryStyle.SlantGallery -> "slant_gallery"
+                    CategoryStyle.MidnightLibrary -> "midnight_library"
+                    CategoryStyle.SlantDuo -> "slant_duo"
+                    CategoryStyle.StepAlbum -> "step_album"
+                    CategoryStyle.GlassCapsule -> "glass_capsule"
+                    CategoryStyle.BigPoster -> "big_poster"
+                    CategoryStyle.RoundGrid -> "round_grid"
+                },
+            )
+            mutableCategoryStyle.value = value
+        }
+
+    private val mutableCategoryStyle = MutableStateFlow(categoryStyle)
+
+    val categoryStyleFlow: StateFlow<CategoryStyle> = mutableCategoryStyle
 
     private fun smallestWidthDp(): Int =
         AppContextHolder.context()?.resources?.configuration?.smallestScreenWidthDp ?: 0

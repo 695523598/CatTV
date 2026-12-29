@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.github.avbox.osc.R
+import com.github.avbox.osc.bean.Movie
 import com.github.avbox.osc.bean.SourceBean
 import com.github.avbox.osc.util.SearchSettingsState
 import com.github.avbox.osc.util.HomeSettings
@@ -61,9 +63,12 @@ fun SearchSettingsSheet(
     selected: Set<String>,
     onApplySelection: (Set<String>) -> Unit,
     onDismiss: () -> Unit,
+    previewVideos: List<Movie.Video> = emptyList(),
+    previewCategoryName: String = "电影",
 ) {
     val allKeys = remember(sources) { sources.map { it.key.orEmpty() }.toSet() }
     val homeLayout by HomeSettings.layoutFlow.collectAsStateWithLifecycle()
+    val categoryStyle by HomeSettings.categoryStyleFlow.collectAsStateWithLifecycle()
     var exactMatch by remember { mutableStateOf(SearchSettingsState.exactMatch) }
 
     val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.7f).dp
@@ -118,6 +123,32 @@ fun SearchSettingsSheet(
                             exactMatch = it
                             SearchSettingsState.exactMatch = it
                         },
+                    )
+                }
+            }
+            Text(
+                text = "全部分类样式",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(top = 20.dp),
+            )
+            Text(
+                text = "点选样式即可应用到所有接口；自动为现在的文字胶囊按钮。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CategoryStyleOptions.forEach { option ->
+                    CategoryStyleOptionRow(
+                        option = option,
+                        selected = categoryStyle == option.style,
+                        previewVideos = previewVideos,
+                        previewCategoryName = previewCategoryName,
+                        onClick = { HomeSettings.categoryStyle = option.style },
                     )
                 }
             }
@@ -244,6 +275,114 @@ private fun SourceCard(
                     Box(
                         modifier = Modifier
                             .size(6.dp)
+                            .background(MaterialTheme.colorScheme.primary, CircleShape),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 全部分类样式选项行：左侧真实海报预览，中间名称说明，右侧单选圈，点选即保存应用。 */
+@Composable
+private fun CategoryStyleOptionRow(
+    option: CategoryStyleOption,
+    selected: Boolean,
+    previewVideos: List<Movie.Video>,
+    previewCategoryName: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceBright,
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (selected) {
+                    Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(20.dp))
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+            Box(modifier = Modifier.padding(end = 12.dp).widthIn(max = 180.dp)) {
+                when (option.style) {
+                    HomeSettings.CategoryStyle.Auto -> Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(vertical = 18.dp),
+                    ) {
+                        listOf(previewCategoryName, "剧集").forEach { label ->
+                            Box(
+                                modifier = Modifier
+                                    .background(
+                                        MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                                        RoundedCornerShape(18.dp),
+                                    )
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                    HomeSettings.CategoryStyle.GlassCapsule -> Box(
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    ) {
+                        HomeCategoryGlassCapsule(
+                            name = previewCategoryName,
+                            videos = previewVideos,
+                            onClick = onClick,
+                        )
+                    }
+                    else -> HomeCategoryCard(
+                        style = option.style,
+                        name = previewCategoryName,
+                        videos = previewVideos,
+                        onClick = onClick,
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = option.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = option.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .border(
+                        2.dp,
+                        if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                        },
+                        CircleShape,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
                             .background(MaterialTheme.colorScheme.primary, CircleShape),
                     )
                 }

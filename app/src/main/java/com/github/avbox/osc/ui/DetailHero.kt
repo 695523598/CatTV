@@ -8,8 +8,6 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -91,6 +89,7 @@ import com.github.avbox.osc.ui.components.ImagePalette
 import com.github.avbox.osc.ui.components.LocalTopBarGlassBackdrop
 import com.github.avbox.osc.ui.components.PosterSize
 import com.github.avbox.osc.ui.components.PressMorphButtonShapes
+import com.github.avbox.osc.ui.components.RatingBadgesRow
 import com.github.avbox.osc.ui.components.TopBarActionBox
 import com.github.avbox.osc.ui.components.VodPoster
 import com.github.avbox.osc.ui.components.isRatingNote
@@ -304,7 +303,7 @@ internal fun DetailHero(
                 DetailHeroInfoBlock(
                     ratingText = ratingText,
                     ratingBadges = ratingBadges,
-            ageRating = ageRating,
+                    ageRating = ageRating,
                     metaTail = metaTail,
                     descriptionText = descriptionText,
                     descriptionExpanded = descriptionExpanded,
@@ -483,30 +482,11 @@ private fun DetailHeroInfoBlock(
         if (ratingText != null || metaTail.isNotEmpty()) {
             DetailHeroRatingLine(rating = ratingText, tail = metaTail, color = captionColor)
         }
-        if (!ageRating.isNullOrEmpty()) {
-            Row(
-                horizontalArrangement = Arrangement.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp),
-            ) {
-                RatingBadgeChip(
-                    badgeText = ageRating,
-                    badgeColor = Color(0xFFD64541),
-                    badgeTextColor = Color.White,
-                )
-                Spacer(Modifier.size(6.dp))
-                RatingBadgeChip(
-                    badgeText = "限制级",
-                    badgeColor = Color.White,
-                    badgeTextColor = Color.Black,
-                )
-            }
-        }
-        if (ratingBadges.isNotEmpty()) {
-            DetailHeroRatingBadges(
+        if (ratingBadges.isNotEmpty() || !ageRating.isNullOrEmpty()) {
+            // 液态玻璃评分徽章（与首页沉浸海报共用 RatingBadgesRow）
+            RatingBadgesRow(
                 badges = ratingBadges,
-                valueColor = captionColor,
+                ageRating = ageRating,
                 modifier = Modifier.padding(top = 8.dp),
             )
         }
@@ -662,67 +642,6 @@ private fun DetailHeroTitleText(title: String, color: Color) {
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier.fillMaxWidth(),
     )
-}
-
-/**
- * 评分徽章行（仿参考截图）：彩色圆角小色块 + 数字，居中自动换行。
- * IMDb 黄底黑字、TMDB 青绿底黑字、豆绿底白字、Trakt 紫底对勾、
- * 烂番茄/爆米花用 emoji、MC 绿底白字。
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun DetailHeroRatingBadges(
-    badges: List<MdbListApi.Rating>,
-    valueColor: Color,
-    modifier: Modifier = Modifier,
-) {
-    FlowRow(
-        horizontalArrangement = Arrangement.Center,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        badges.forEach { badge ->
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 5.dp),
-            ) {
-                when (badge.label) {
-                    "IMDb" -> RatingBadgeChip("IMDb", Color(0xFFF5C518), Color.Black)
-                    "TMDB" -> RatingBadgeChip("TMDB", Color(0xFF01B4E4), Color.Black)
-                    "豆瓣" -> RatingBadgeChip("豆", Color(0xFF00B51D), Color.White)
-                    "Trakt" -> RatingBadgeChip("✓", Color(0xFF9B4DCA), Color.White)
-                    "烂番茄" -> Text(text = "🍅", style = MaterialTheme.typography.titleMedium)
-                    "爆米花" -> Text(text = "🍿", style = MaterialTheme.typography.titleMedium)
-                    "MC" -> RatingBadgeChip("MC", Color(0xFF66CC33), Color.White)
-                    else -> RatingBadgeChip(badge.label, Color(0xFF555555), Color.White)
-                }
-                Text(
-                    text = badge.valueText,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = valueColor,
-                    modifier = Modifier.padding(start = 5.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun RatingBadgeChip(badgeText: String, badgeColor: Color, badgeTextColor: Color) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(badgeColor)
-            .padding(horizontal = 7.dp, vertical = 2.dp),
-    ) {
-        Text(
-            text = badgeText,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            color = badgeTextColor,
-        )
-    }
 }
 
 @Composable
