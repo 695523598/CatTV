@@ -63,6 +63,7 @@ data class ConfigTmdbState(
     val imageBase: String,
     val apiBaseError: Boolean = false,
     val imageBaseError: Boolean = false,
+    val mdblistApiKey: String = "",
 )
 
 @Immutable
@@ -76,6 +77,7 @@ data class ConfigTmdbActions(
     val commitImageBase: () -> Unit,
     val testApi: () -> Unit,
     val testImage: () -> Unit,
+    val setMdbListApiKey: (String) -> Unit = {},
 )
 
 enum class TmdbTest { None, Api, Image }
@@ -134,6 +136,7 @@ class ConfigManageViewModel(
             apiKey = KV.get(KVKeys.TMDB_API_KEY, ""),
             apiBase = KV.get(KVKeys.TMDB_API_BASE, ""),
             imageBase = KV.get(KVKeys.TMDB_IMAGE_BASE, ""),
+            mdblistApiKey = KV.get(KVKeys.MDBLIST_API_KEY, ""),
         ),
     )
     private val tmdbTesting = MutableStateFlow(TmdbTest.None)
@@ -164,6 +167,7 @@ class ConfigManageViewModel(
         commitImageBase = { commitTmdbImageBase() },
         testApi = { testTmdbApi() },
         testImage = { testTmdbImage() },
+        setMdbListApiKey = { value -> updateMdbListApiKey(value) },
     )
 
     private fun updateTmdbEnabled(enabled: Boolean) {
@@ -182,6 +186,11 @@ class ConfigManageViewModel(
         KV.put(KVKeys.TMDB_API_KEY, value)
         tmdbState.value = tmdbState.value.copy(apiKey = value)
         TmdbPoster.notifyConfigChanged()
+    }
+
+    private fun updateMdbListApiKey(value: String) {
+        KV.put(KVKeys.MDBLIST_API_KEY, value)
+        tmdbState.value = tmdbState.value.copy(mdblistApiKey = value)
     }
 
     private fun updateTmdbApiBase(value: String) {

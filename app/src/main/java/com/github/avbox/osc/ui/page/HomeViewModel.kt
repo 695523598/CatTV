@@ -6,6 +6,7 @@ import com.github.avbox.osc.R
 import com.github.avbox.osc.api.AppBootstrap
 import com.github.avbox.osc.api.ApiConfig
 import com.github.avbox.osc.api.SortAdjuster
+import com.github.avbox.osc.api.MdbListApi
 import com.github.avbox.osc.api.TmdbPoster
 import com.github.avbox.osc.bean.AbsSortXml
 import com.github.avbox.osc.bean.AbsXml
@@ -46,6 +47,8 @@ import kotlinx.coroutines.sync.withPermit
 import com.github.avbox.osc.data.AppGraph
 import com.github.avbox.osc.ui.components.toVodInfo
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 
 class HomeViewModel : ViewModel(), TmdbPosterCache {
 
@@ -83,6 +86,8 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
 
     companion object {
         const val HERO_VIDEO_COUNT = 5
+        const val MDBLIST_SORT_ID = "mdblist_official"
+        private const val MDBLIST_TIMEOUT_MS = 10_000L
     }
 
     private val _currentSource = MutableStateFlow<SourceBean?>(null)
@@ -124,6 +129,7 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
     private var loadingSourceKey: String? = null
     private var configReloading = false
     private var watchdogJob: Job? = null
+    private var mdblistJob: Job? = null
 
     private val _activeSortId = MutableStateFlow<String?>(null)
     val activeSortId: StateFlow<String?> = _activeSortId.asStateFlow()
@@ -261,14 +267,20 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
 
     private fun onHomeLoadTimeout() {
         val recLoading = _rec.value.state == PartitionState.Loading
-        val partitionLoading = _partitions.value.any { it.state == PartitionState.Loading }
+        val partitionLoading = _partitions.value.any {
+            it.state == PartitionState.Loading && it.sort.id != MDBLIST_SORT_ID
+        }
         if (!recLoading && !partitionLoading) return
         if (recLoading) {
             _rec.value = Rec(PartitionState.Error, emptyList())
         }
         if (partitionLoading) {
             _partitions.value = _partitions.value.map { p ->
-                if (p.state == PartitionState.Loading) p.copy(state = PartitionState.Error) else p
+                if (p.state == PartitionState.Loading && p.sort.id != MDBLIST_SORT_ID) {
+                    p.copy(state = PartitionState.Error)
+                } else {
+                    p
+                }
             }
         }
         _pageErrorEvents.tryEmit(
@@ -401,11 +413,15 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
             sortsLoaded.value = true
             return
         }
-        _sorts.value = visible
+        val mdblistSort = mdblistSortOrNull()
+        val visibleWithMdbList = if (mdblistSort != null) listOf(mdblistSort) + visible else visible
+        _sorts.value = visibleWithMdbList
         val vertical = HomeSettings.layout == HomeSettings.HomeLayout.Vertical
-        val active = _activeSortId.value?.takeIf { id -> visible.any { it.id == id } } ?: visible.firstOrNull()?.id
+        val active = _activeSortId.value?.takeIf { id -> visibleWithMdbList.any { it.id == id } }
+            ?: visible.firstOrNull()?.id
+            ?: visibleWithMdbList.firstOrNull()?.id
         _activeSortId.value = active
-        val newPartitions = visible.map { sort ->
+        val newPartitions = visibleWithMdbList.map { sort ->
             if (vertical && sort.id != active) {
                 Partition(sort, PartitionState.Idle, emptyList(), Partition.FIRST_PAGE, 0)
             } else {
@@ -441,7 +457,65 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
         }
     }
 
+    private fun mdblistSortOrNull(): MovieSort.SortData? {
+        val apiKey = KV.get(KVKeys.MDBLIST_API_KEY, "").trim()
+        if (apiKey.isEmpty()) return null
+        return MovieSort.SortData(
+            MDBLIST_SORT_ID,
+            str(R.string.mdblist_home_title).ifEmpty { "MDBList" },
+        )
+    }
+
+    private fun loadMdbListPartition() {
+        val generation = loadGeneration
+        val apiKey = KV.get(KVKeys.MDBLIST_API_KEY, "").trim()
+        if (apiKey.isEmpty()) {
+            applyMdbListResult(generation, PartitionState.Empty, emptyList())
+            return
+        }
+        mdblistJob?.cancel()
+        mdblistJob = scope.launch {
+            val videos = try {
+                withTimeoutOrNull(MDBLIST_TIMEOUT_MS) {
+                    MdbListApi.popularChart(apiKey)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e("MdbListApi", e)
+                null
+            }
+            when {
+                videos == null ->
+                    applyMdbListResult(generation, PartitionState.Error, emptyList())
+                videos.isEmpty() ->
+                    applyMdbListResult(generation, PartitionState.Empty, emptyList())
+                else ->
+                    applyMdbListResult(generation, PartitionState.Ready, videos)
+            }
+        }
+    }
+
+    private fun applyMdbListResult(
+        generation: Int,
+        state: PartitionState,
+        videos: List<Movie.Video>,
+    ) {
+        if (generation != loadGeneration) return
+        _partitions.value = _partitions.value.map { p ->
+            if (p.sort.id == MDBLIST_SORT_ID) {
+                Partition(p.sort, state, videos, Partition.FIRST_PAGE + 1, 1)
+            } else {
+                p
+            }
+        }
+    }
+
     private fun requestPartition(current: Partition, page: Int) {
+        if (current.sort.id == MDBLIST_SORT_ID) {
+            loadMdbListPartition()
+            return
+        }
         val generation = loadGeneration
         val sourceKey = loadingSourceKey
         val loader = loaders.getOrPut(current.sort.id.orEmpty()) { PartitionLoader(sourceKey, current.sort) }
@@ -492,12 +566,14 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
     private fun fillRecFromPartition() {
         if (_rec.value.videos.isNotEmpty()) return
         val first = _partitions.value.firstOrNull {
-            it.state == PartitionState.Ready && it.videos.isNotEmpty()
+            it.sort.id != MDBLIST_SORT_ID &&
+                it.state == PartitionState.Ready && it.videos.isNotEmpty()
         } ?: return
         _rec.value = Rec(PartitionState.Ready, first.videos.take(HERO_VIDEO_COUNT))
     }
 
     fun loadMorePartition(partition: Partition) {
+        if (partition.sort.id == MDBLIST_SORT_ID) return
         if (partition.state != PartitionState.Ready || !partition.hasMore) return
         val loader = loaders[partition.sort.id] ?: return
         if (loader.busy) return

@@ -137,6 +137,18 @@ fun ConfigTmdbScreen(
                 }
             }
         }
+        SettingsGroup(title = null) {
+            SettingsCard(SettingsCardPosition.SINGLE) {
+                TmdbTextField(
+                    label = stringResource(R.string.mdblist_api_key),
+                    value = state.mdblistApiKey,
+                    onValueChange = actions.setMdbListApiKey,
+                    placeholder = stringResource(R.string.mdblist_api_key_hint),
+                    masked = true,
+                    clearable = true,
+                )
+            }
+        }
     }
 }
 
