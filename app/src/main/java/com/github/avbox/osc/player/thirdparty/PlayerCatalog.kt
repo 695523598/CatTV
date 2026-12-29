@@ -118,7 +118,7 @@ object ExternalPlayerLauncher {
     }
 
     /**
-     * 系统播放器：ACTION_VIEW + video/* 跳外部播放器（MX Player/VLC/系统自带等）。
+     * 系统播放器：ACTION_VIEW + video MIME 类型跳外部播放器（MX Player/VLC/系统自带等）。
      * 标题、进度、headers 尽量带上（headers 用 MX Player 兼容的 extras 格式，
      * 不支持的播放器会忽略）。
      */

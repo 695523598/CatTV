@@ -640,4 +640,6 @@
     <string name="osd_tunnel">隧道</string>
     <string name="osd_preload">预载</string>
     <string name="osd_cache">缓存</string>
+    <string name="mdblist_api_key">MDBList API Key</string>
+    <string name="mdblist_api_key_hint">选填，填了详情页显示烂番茄/IMDb 等评分</string>
 </resources>

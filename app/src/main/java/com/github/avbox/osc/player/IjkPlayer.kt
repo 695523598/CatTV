@@ -12,6 +12,7 @@ import com.github.avbox.osc.player.core.TrackInfoBean
 import com.github.avbox.osc.util.AppLog
 import kotlinx.coroutines.flow.StateFlow
 import tv.danmaku.ijk.media.player.IjkMediaPlayer
+import tv.danmaku.ijk.media.player.misc.ITrackInfo
 
 /**
  * IJK 内核：Bilibili ijkplayer 0.8.8（tv.danmaku.ijk.media，阿里云仓库镜像拉取）。
@@ -244,7 +245,7 @@ class IjkPlayer(context: Context) : KernelPlayer() {
     }
 
     override val speed: Float
-        get() = runCatching { player?.speed }.getOrNull() ?: pendingSpeed
+        get() = runCatching { player?.getSpeed() }.getOrNull() ?: pendingSpeed
 
     override val tcpSpeed: Long
         get() = runCatching { player?.tcpSpeed }.getOrNull() ?: 0L
@@ -262,16 +263,16 @@ class IjkPlayer(context: Context) : KernelPlayer() {
             bean.name = listOfNotNull(track.language).joinToString(" ")
                 .ifEmpty { "track $index" }
             when (track.trackType) {
-                IjkMediaPlayer.MEDIA_TRACK_TYPE_AUDIO -> {
+                ITrackInfo.MEDIA_TRACK_TYPE_AUDIO -> {
                     bean.type = 1 // C.TRACK_TYPE_AUDIO
                     info.addAudio(bean)
                 }
-                IjkMediaPlayer.MEDIA_TRACK_TYPE_VIDEO -> {
+                ITrackInfo.MEDIA_TRACK_TYPE_VIDEO -> {
                     bean.type = 2 // C.TRACK_TYPE_VIDEO
                     info.addVideo(bean)
                 }
-                IjkMediaPlayer.MEDIA_TRACK_TYPE_TIMEDTEXT,
-                IjkMediaPlayer.MEDIA_TRACK_TYPE_SUBTITLE,
+                ITrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT,
+                ITrackInfo.MEDIA_TRACK_TYPE_SUBTITLE,
                 -> {
                     bean.type = 3 // C.TRACK_TYPE_TEXT
                     info.addSubtitle(bean)
