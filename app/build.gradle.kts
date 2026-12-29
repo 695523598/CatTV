@@ -18,8 +18,11 @@ android {
         applicationId = "com.github.avbox.osc"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 34
-        versionName = "1.3.0"
+        // 版本号随打包次数自动加一级：打包时传入 BUILD_NUMBER（GitHub run 编号），
+        // versionName 显示为 1.3.<打包号>，versionCode 同步递增保证能覆盖安装。
+        val buildNumber = System.getenv("BUILD_NUMBER")?.toIntOrNull() ?: 0
+        versionCode = 100 + buildNumber
+        versionName = "1.3.$buildNumber"
         multiDexEnabled = true
         ndk {
             abiFilters += setOf("arm64-v8a")
