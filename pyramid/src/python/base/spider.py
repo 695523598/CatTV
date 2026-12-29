@@ -204,3 +204,87 @@ class Spider(metaclass=ABCMeta):
     def delCache(self, key):
         r = self.fetch(f'http://127.0.0.1:{Proxy.getPort(self)}/cache?do=del&key={key}', timeout=5)
         return 'succeed' if r.status_code == 200 else 'failed'
+
+
+
+# ---- FongMi net.req 兼容层（追加在文件末尾即可）----
+class _Net:
+    """FongMi net.req 兼容层。
+
+    很多 FongMi Python 源用 self.net.req(url, options) 发请求，
+    CatTV 原来没有这个 API，源一调用就 AttributeError，列表全空。
+    这里用 requests.Session 实现同样的返回格式：
+    {"code": 状态码, "content": 内容, "headers": 响应头, "error": 错误}
+    options 支持 headers / timeout(毫秒) / method / data /
+    postType(form|json) / buffer(3 时 content 返回 bytes)。
+    Session 自带 cookie 管理，人机验证类站点靠它保持会话。
+    """
+
+    def __init__(self):
+        self._session = requests.Session()
+
+    def req(self, url, options=None):
+        options = options or {}
+        headers = options.get("headers") or {}
+        timeout = options.get("timeout") or 15000
+        try:
+            timeout = max(1, int(timeout) / 1000)
+        except Exception:
+            timeout = 15
+        method = str(options.get("method") or "GET").upper()
+        data = options.get("data")
+        kwargs = {"headers": headers, "timeout": timeout, "verify": False}
+        if method == "POST":
+            if options.get("postType") == "json":
+                kwargs["json"] = data
+            else:
+                kwargs["data"] = data
+        try:
+            rsp = self._session.request(method, url, **kwargs)
+            rsp.encoding = "utf-8"
+            content = rsp.content if options.get("buffer") == 3 else rsp.text
+            return {"code": rsp.status_code, "content": content,
+                    "headers": dict(rsp.headers)}
+        except Exception as e:
+            return {"code": 0, "content": "", "headers": {},
+                    "error": "%s: %s" % (type(e).__name__, e)}
+
+    def getCookie(self, url):
+        try:
+            jar = self._session.cookies
+            pairs = ["%s=%s" % (c.name, c.value) for c in jar]
+            return "; ".join(pairs)
+        except Exception:
+            return ""
+
+    def setCookie(self, url, cookie):
+        try:
+            from urllib.parse import urlsplit
+            host = urlsplit(url).hostname or ""
+            for part in str(cookie or "").split(";"):
+                if "=" in part:
+                    name, value = part.strip().split("=", 1)
+                    if name.lower() in ("path", "expires", "max-age",
+                                        "domain", "secure", "httponly"):
+                        continue
+                    self._session.cookies.set(name, value, domain=host)
+        except Exception:
+            pass
+
+
+def _spider_net(self):
+    net = self.__dict__.get("_net")
+    if net is None:
+        net = _Net()
+        self.__dict__["_net"] = net
+    return net
+
+
+def _spider_proxy_url(self, param):
+    if isinstance(param, dict) and param.get("url"):
+        return param["url"]
+    return ""
+
+
+Spider.net = property(_spider_net)
+Spider.proxyUrl = _spider_proxy_url
