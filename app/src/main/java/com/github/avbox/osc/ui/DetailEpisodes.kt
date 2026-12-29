@@ -63,7 +63,7 @@ import com.github.avbox.osc.ui.theme.filterChipColors
 import com.github.avbox.osc.util.TmdbImages
 import kotlinx.coroutines.launch
 
-private val EpisodeThumbWidth = 168.dp
+private val EpisodeThumbWidth = 204.dp
 
 private const val EpisodeSheetHeightFraction = 0.6f
 
@@ -74,6 +74,7 @@ internal fun EpisodeRow(
     episodes: List<VodInfo.VodSeries>,
     playIndex: Int,
     currentFlag: String?,
+    fallbackPic: String? = null,
 ) {
     Column(
         modifier = Modifier
@@ -129,7 +130,6 @@ internal fun EpisodeRow(
             episodeNumbers,
             info.reverseSort,
         )
-        val thumbnails = !episodeMeta.isNullOrEmpty()
         LaunchedEffect(playIndex, currentFlag, episodes.size, info.reverseSort) {
             if (episodes.isEmpty()) return@LaunchedEffect
             val reverseChanged = info.reverseSort != prevReverseSort
@@ -146,22 +146,16 @@ internal fun EpisodeRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             itemsIndexed(episodes) { index, ep ->
-                if (thumbnails) {
-                    EpisodeCard(
-                        name = ep.name ?: (index + 1).toString(),
-                        episodeNumber = episodeNumbers.getOrNull(index)?.takeIf { it > 0 } ?: (index + 1),
-                        episode = episodeMeta?.getOrNull(index),
-                        selected = index == playIndex,
-                        onClick = { vm.onEpisodeClick(index) },
-                    )
-                } else {
-                    EpisodeNameCard(
-                        name = ep.name ?: (index + 1).toString(),
-                        selected = index == playIndex,
-                        onClick = { vm.onEpisodeClick(index) },
-                        modifier = Modifier.fillParentMaxWidth(),
-                    )
-                }
+                // 选集一律大卡带图：有 TMDB 集图用集图，没有用海报兜底
+                EpisodeCard(
+                    name = ep.name ?: (index + 1).toString(),
+                    episodeNumber = episodeNumbers.getOrNull(index)?.takeIf { it > 0 } ?: (index + 1),
+                    seasonNumber = seasonHint,
+                    episode = episodeMeta?.getOrNull(index),
+                    fallbackPic = fallbackPic,
+                    selected = index == playIndex,
+                    onClick = { vm.onEpisodeClick(index) },
+                )
             }
         }
     }
@@ -195,12 +189,26 @@ private fun rememberEpisodeMeta(
 private fun EpisodeCard(
     name: String,
     episodeNumber: Int,
+    seasonNumber: Int?,
     episode: TmdbEpisode?,
+    fallbackPic: String?,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
     val stillPath = episode?.stillPath.orEmpty()
-    val title = episode?.name?.takeIf { it.isNotBlank() } ?: name
+    // 缩略图来源：TMDB 集图优先，没有集图用详情海报兜底，再没有留深色底
+    val thumbModel: Any? = when {
+        stillPath.isNotEmpty() -> TmdbImages.stillUrl(stillPath)
+        !fallbackPic.isNullOrEmpty() -> fallbackPic
+        else -> null
+    }
+    val epLabel = "第${episodeNumber}集"
+    val title = episode?.name?.takeIf { it.isNotBlank() }?.let { "$epLabel · $it" } ?: name
+    val subLine = if (seasonNumber != null && seasonNumber > 0) {
+        "第${seasonNumber}季 · $epLabel"
+    } else {
+        null
+    }
     Column(
         modifier = Modifier
             .width(EpisodeThumbWidth)
@@ -212,7 +220,7 @@ private fun EpisodeCard(
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
                 .clip(RoundedCornerShape(12.dp))
-                .background(detailCardColor())
+                .background(Color(0xFF1C1C20))
                 .then(
                     if (selected) {
                         Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
@@ -221,77 +229,68 @@ private fun EpisodeCard(
                     },
                 ),
         ) {
-            if (stillPath.isNotEmpty()) {
+            if (thumbModel != null) {
                 AsyncImage(
-                    model = TmdbImages.stillUrl(stillPath),
+                    model = thumbModel,
                     contentDescription = title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
+            // 卡上左下集名（仿参考图）
             Text(
-                text = episodeNumber.toString(),
-                style = MaterialTheme.typography.labelMedium,
+                text = epLabel,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
                 color = Color.White,
                 maxLines = 1,
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(6.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .padding(horizontal = 7.dp, vertical = 1.dp),
+                    .align(Alignment.BottomStart)
+                    .padding(start = 10.dp, bottom = 8.dp),
             )
+            // 选中卡右上白色圆形播放钮
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .size(34.dp)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(Color.White),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.player_ic_play),
+                        contentDescription = null,
+                        tint = Color.Black,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
         }
+        // 卡下集名 + 季集信息，左对齐
         Text(
             text = title,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium,
             color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            textAlign = TextAlign.Center,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 6.dp),
+                .padding(top = 7.dp),
         )
-    }
-}
-
-@Composable
-private fun EpisodeNameCard(
-    name: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val shape = RoundedCornerShape(16.dp)
-    Box(
-        modifier = modifier
-            .detailGlass(shape)
-            .then(
-                if (selected) {
-                    Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, shape)
-                } else {
-                    Modifier
-                },
+        if (subLine != null) {
+            Text(
+                text = subLine,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
             )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = name,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = if (selected) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.onSurface
-            },
-            maxLines = Int.MAX_VALUE,
-            softWrap = true,
-            textAlign = TextAlign.Center,
-        )
+        }
     }
 }
 

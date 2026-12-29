@@ -1,10 +1,13 @@
 package com.github.avbox.osc.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -14,7 +17,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,12 +28,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.github.avbox.osc.R
 import com.github.avbox.osc.api.ApiConfig
 import com.github.avbox.osc.data.FollowDays
 import com.github.avbox.osc.ui.components.FollowReminderSheet
@@ -99,52 +98,41 @@ internal fun DetailContent(
             )
         }
 
-        if (episodes.isNotEmpty()) {
-            item(key = "episodes") {
-                EpisodeRow(vm, info, episodes, playIndex, currentFlag)
-            }
-        }
-
+        // 线路 tabs 放到选集上面（仿参考图：横滚文字 tab，选中下划线高亮）
         if (flags.isNotEmpty()) {
             item(key = "flags") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 16.dp),
+                        .padding(top = 14.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
-                    ) {
-                        SectionTitleIcon(painterResource(R.drawable.ic_detail_line))
-                        Text(
-                            text = stringResource(R.string.detail_line),
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(start = 8.dp),
-                        )
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            text = stringResource(R.string.detail_source, displaySourceName),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .padding(start = 12.dp)
-                                .widthIn(max = 180.dp),
-                        )
-                    }
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(22.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        item(key = "source_name") {
+                            Box(
+                                modifier = Modifier
+                                    .background(
+                                        MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.55f),
+                                        androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+                                    )
+                                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                            ) {
+                                Text(
+                                    text = displaySourceName,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 150.dp),
+                                )
+                            }
+                        }
                         itemsIndexed(flags, key = { i, f -> "${i}_${f.name}" }) { _, flag ->
-                            LineCard(
+                            LineTab(
                                 name = flag.name ?: "",
-                                count = info.seriesMap?.get(flag.name)?.size ?: 0,
                                 selected = flag.name == currentFlag,
                                 onClick = { vm.onFlagClick(flag.name ?: "") },
                             )
@@ -154,12 +142,19 @@ internal fun DetailContent(
             }
         }
 
-        item(key = "sources") {
-            SourceSection(vm, currentSourceName = displaySourceName)
+        // 选集在线路下面，大卡带缩略图（无集图用海报兜底）
+        if (episodes.isNotEmpty()) {
+            item(key = "episodes") {
+                EpisodeRow(vm, info, episodes, playIndex, currentFlag, fallbackPic = info.pic)
+            }
         }
 
         item(key = "tmdb_info") {
             TmdbCastSection(vm, info.name, info.en, info.year)
+        }
+
+        item(key = "sources") {
+            SourceSection(vm, currentSourceName = displaySourceName)
         }
 
         item(key = "tmdb_genres") {
@@ -178,32 +173,41 @@ internal fun DetailContent(
     }
 }
 
+/** 线路 tab：纯文字，选中加粗 + 下方短下划线（仿参考图）。 */
 @Composable
-private fun LineCard(
+private fun LineTab(
     name: String,
-    count: Int,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    DetailItemCard(
-        selected = selected,
-        onClick = onClick,
-        modifier = Modifier.width(DetailItemWidth),
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
     ) {
         Text(
             text = name,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            color = if (selected) {
+                MaterialTheme.colorScheme.onSurface
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 180.dp),
         )
-        Text(
-            text = stringResource(R.string.detail_line_video_count, count),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            modifier = Modifier.padding(top = 6.dp),
+        Box(
+            modifier = Modifier
+                .padding(top = 5.dp)
+                .width(26.dp)
+                .height(3.dp)
+                .background(
+                    if (selected) MaterialTheme.colorScheme.onSurface else androidx.compose.ui.graphics.Color.Transparent,
+                    androidx.compose.foundation.shape.RoundedCornerShape(2.dp),
+                ),
         )
     }
 }

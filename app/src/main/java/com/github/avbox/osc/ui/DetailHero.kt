@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -87,16 +86,13 @@ import com.github.avbox.osc.ui.player.playerPressEffect
 import com.github.avbox.osc.ui.components.HeroImageSizes
 import com.github.avbox.osc.ui.components.ImagePalette
 import com.github.avbox.osc.ui.components.LocalTopBarGlassBackdrop
-import com.github.avbox.osc.ui.components.PosterSize
 import com.github.avbox.osc.ui.components.PressMorphButtonShapes
 import com.github.avbox.osc.ui.components.AgeRatingBadge
 import com.github.avbox.osc.ui.components.RatingBadgesRow
 import com.github.avbox.osc.ui.components.TopBarActionBox
-import com.github.avbox.osc.ui.components.VodPoster
 import com.github.avbox.osc.ui.components.isRatingNote
 import com.github.avbox.osc.ui.components.pressScale
 import com.github.avbox.osc.ui.components.rememberHeroImageSizes
-import com.github.avbox.osc.ui.components.heroPosterSize
 import com.github.avbox.osc.ui.components.tmdbUrlOf
 import com.github.avbox.osc.ui.page.TmdbPosterStyle
 import com.github.avbox.osc.ui.theme.AppThemeState
@@ -158,7 +154,6 @@ private val HeroPlayCapsuleHeight = 48.dp
 
 private val HeroPlayCapsuleHorizontalPadding = 32.dp
 
-private val HeroCircleButtonSize = 44.dp
 
 private val HeroCircleButtonSpacing = 20.dp
 
@@ -632,18 +627,18 @@ private fun HeroCircleButton(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
+    // 纯图标无圆圈框（仿参考图），触摸区仍保留 48dp
     Box(
         modifier = Modifier
-            .size(HeroCircleButtonSize)
-            .playerPressEffect(onTap = onClick)
-            .detailGlass(CircleShape),
+            .size(48.dp)
+            .playerPressEffect(onTap = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             painter = painterResource(iconRes),
             contentDescription = contentDescription,
-            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(22.dp),
+            tint = if (selected) MaterialTheme.colorScheme.primary else captionIconColor(),
+            modifier = Modifier.size(26.dp),
         )
     }
 }
@@ -700,42 +695,45 @@ private fun DetailHeroTitleText(title: String, color: Color) {
     )
 }
 
-/** 元信息小字行：⭐评分 | 年份 | 地区 | 类型 | 分级徽章，居中，有哪个显示哪个。 */
+/** 元信息小字：⭐评分 | 年份 | 地区 | 类型 | 分级徽章，居中可两行，字不大。 */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun DetailHeroRatingLine(rating: String?, tail: String, ageRating: String?, color: Color) {
-    Row(
+    val segments = tail.split(MetaSeparator).map { it.trim() }.filter { it.isNotEmpty() }
+    androidx.compose.foundation.layout.FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(0.dp, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         if (rating != null) {
-            Icon(
-                painter = painterResource(R.drawable.ic_tab_collect_filled),
-                contentDescription = null,
-                tint = HeroRatingStarColor,
-                modifier = Modifier.size(HeroRatingIconSize),
-            )
-            Text(
-                text = rating,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = color,
-                maxLines = 1,
-                modifier = Modifier.padding(start = 3.dp),
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_tab_collect_filled),
+                    contentDescription = null,
+                    tint = HeroRatingStarColor,
+                    modifier = Modifier.size(HeroRatingIconSize),
+                )
+                Text(
+                    text = rating,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = color,
+                    maxLines = 1,
+                    modifier = Modifier.padding(start = 3.dp),
+                )
+            }
         }
-        if (tail.isNotEmpty()) {
+        segments.forEachIndexed { index, segment ->
             Text(
-                text = if (rating != null) MetaSeparator + tail else tail,
+                text = if (rating != null || index > 0) MetaSeparator + segment else segment,
                 style = MaterialTheme.typography.bodyMedium,
                 color = color.copy(alpha = 0.9f),
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
             )
         }
         if (!ageRating.isNullOrEmpty()) {
-            if (rating != null || tail.isNotEmpty()) {
+            if (rating != null || segments.isNotEmpty()) {
                 Text(
                     text = MetaSeparator,
                     style = MaterialTheme.typography.bodyMedium,
@@ -778,6 +776,10 @@ private fun heroCaptionColor(): Color =
     } else {
         Color.Black
     }
+
+/** 功能图标颜色跟随详情页文字色（海报氛围底上保持可读）。 */
+@Composable
+private fun captionIconColor(): Color = heroCaptionColor()
 
 @Composable
 internal fun DetailHeroPoster(
@@ -837,15 +839,12 @@ internal fun DetailHeroPoster(
             DetailHeroPosterLoading(modifier)
             return
         }
-        VodPoster(
-            name = title,
-            pic = picture,
-            size = sizes.poster,
-            year = year,
-            altName = altTitle,
-            tmdbPath = fixedPath,
-            modifier = modifier,
+        // 兜底图：TMDB 海报优先、源图其次；都加载失败只留深色渐变，不出现蓝底大字占位
+        DetailHeroFallbackImage(
+            urls = listOfNotNull(fixedUrl, picture?.takeIf { it.isNotEmpty() }),
+            title = title,
             onImage = onImage,
+            modifier = modifier,
         )
         return
     }
@@ -884,18 +883,16 @@ internal fun DetailHeroPoster(
         label = "heroPosterRoll",
         modifier = modifier,
     ) { targetUrl ->
-        VodPoster(
-            name = title,
-            pic = targetUrl,
-            size = PosterSize.LARGE,
-            resolveTmdb = false,
-            modifier = Modifier.fillMaxSize(),
+        DetailHeroFallbackImage(
+            urls = listOf(targetUrl),
+            title = title,
             onImage = { image ->
                 if (!seedSent) {
                     seedSent = true
                     onImage(image)
                 }
             },
+            modifier = Modifier.fillMaxSize(),
         )
     }
 }
@@ -913,14 +910,55 @@ private fun DetailHeroPosterLoading(modifier: Modifier = Modifier) {
 
 private enum class HeroImageSource { NONE, POSTER, BACKDROP }
 
+// 详情页海报优先用 TMDB backdrop 横图铺满上半屏（仿参考图），没有再退回海报/源图
 private fun heroImageSource(style: TmdbPosterStyle, wide: Boolean, active: Boolean): HeroImageSource = when {
     !active -> HeroImageSource.NONE
-    wide -> HeroImageSource.BACKDROP
-    style == TmdbPosterStyle.Random || style == TmdbPosterStyle.Roll -> HeroImageSource.POSTER
-    else -> HeroImageSource.NONE
+    else -> HeroImageSource.BACKDROP
 }
 
 private fun heroUrls(images: List<String>?, source: HeroImageSource, sizes: HeroImageSizes): List<String> =
     images.orEmpty().map {
         tmdbUrlOf(it, if (source == HeroImageSource.BACKDROP) sizes.backdrop else sizes.poster)
     }
+
+/**
+ * 详情页海报兜底图：依次试 urls 里的图，全部失败只显示深色渐变，
+ * 绝不出现蓝底大字占位；成功时回调图片供氛围色提取。
+ */
+@Composable
+private fun DetailHeroFallbackImage(
+    urls: List<String>,
+    title: String,
+    onImage: (Image) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var index by remember(urls) { mutableIntStateOf(0) }
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xFF2A2A30), Color(0xFF101014), Color.Black),
+                ),
+            ),
+    ) {
+        val url = urls.getOrNull(index)
+        if (url != null) {
+            AsyncImage(
+                model = url,
+                contentDescription = title,
+                contentScale = ContentScale.Crop,
+                onState = { state ->
+                    when (state) {
+                        is coil3.compose.AsyncImagePainter.State.Success -> onImage(state.result.image)
+                        is coil3.compose.AsyncImagePainter.State.Error -> {
+                            if (index < urls.lastIndex) index += 1
+                        }
+                        else -> Unit
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}

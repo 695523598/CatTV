@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -19,6 +20,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -55,6 +57,9 @@ fun RatingBadgesRow(
     }
 }
 
+// 整排徽章统一高度：标签块/圆标/emoji/分级/数字全部同高垂直居中，避免高低不齐「弯了」
+private val BadgeHeight = 18.dp
+
 /** 分级徽章：年龄段实色块 + 白底分级名左右拼合；分级名拿不到就只显示年龄段。 */
 @Composable
 internal fun AgeRatingBadge(ageRating: String) {
@@ -79,12 +84,16 @@ internal fun AgeRatingBadge(ageRating: String) {
     }
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.clip(RoundedCornerShape(4.dp)),
+        modifier = Modifier
+            .height(BadgeHeight)
+            .clip(RoundedCornerShape(4.dp)),
     ) {
         Box(
             modifier = Modifier
+                .height(BadgeHeight)
                 .background(ageColor)
-                .padding(horizontal = 4.dp, vertical = 1.dp),
+                .padding(horizontal = 4.dp),
+            contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = ageRating,
@@ -97,8 +106,10 @@ internal fun AgeRatingBadge(ageRating: String) {
         if (ageName != null) {
             Box(
                 modifier = Modifier
+                    .height(BadgeHeight)
                     .background(Color.White)
-                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                    .padding(horizontal = 4.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = ageName,
@@ -136,17 +147,26 @@ private fun ratingBadgeStyle(label: String): RatingBadgeStyle = when (label) {
 @Composable
 private fun SolidRatingBadge(badge: MdbListApi.Rating) {
     val style = ratingBadgeStyle(badge.label)
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.height(BadgeHeight),
+    ) {
         when {
-            style.emoji -> Text(
-                text = style.label,
-                fontSize = 13.sp,
-                maxLines = 1,
-            )
+            // emoji 装进同高盒子居中，基线与标签块/数字对齐，不再高低不齐
+            style.emoji -> Box(
+                modifier = Modifier.height(BadgeHeight),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = style.label,
+                    style = BadgeEmojiStyle,
+                    maxLines = 1,
+                )
+            }
 
             style.circle -> Box(
                 modifier = Modifier
-                    .size(16.dp)
+                    .size(BadgeHeight)
                     .clip(CircleShape)
                     .background(style.badgeColor),
                 contentAlignment = Alignment.Center,
@@ -162,9 +182,11 @@ private fun SolidRatingBadge(badge: MdbListApi.Rating) {
 
             else -> Box(
                 modifier = Modifier
+                    .height(BadgeHeight)
                     .clip(RoundedCornerShape(4.dp))
                     .background(style.badgeColor)
-                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                    .padding(horizontal = 4.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = style.label,
@@ -187,11 +209,22 @@ private fun SolidRatingBadge(badge: MdbListApi.Rating) {
 }
 
 // 徽章字号偏小紧凑（仿截图不大不小的比例），不跟随主题大字号
-private val BadgeLabelStyle = TextStyle(fontSize = 10.sp, lineHeight = 12.sp)
+private val BadgeLabelStyle = TextStyle(
+    fontSize = 10.sp,
+    lineHeight = 18.sp,
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
+)
+
+private val BadgeEmojiStyle = TextStyle(
+    fontSize = 13.sp,
+    lineHeight = 18.sp,
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
+)
 
 private val BadgeValueStyle = TextStyle(
     fontSize = 12.sp,
-    lineHeight = 14.sp,
+    lineHeight = 18.sp,
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
     shadow = Shadow(
         color = Color.Black.copy(alpha = 0.55f),
         offset = Offset(0f, 1f),
