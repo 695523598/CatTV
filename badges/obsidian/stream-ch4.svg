@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="199" height="64" viewBox="0 0 199 64">
+<rect x="1.5" y="1.5" width="196" height="61" rx="14" fill="#111111" stroke="#C9A227" stroke-width="1.5"/>
+<rect x="12" y="12" width="44" height="40" rx="9" fill="#8C2F39" stroke="#E8C766" stroke-width="1"/>
+<text x="34.0" y="40" font-family="sans-serif" font-size="17" font-weight="700" fill="#FFFFFF" text-anchor="middle">TV</text>
+<text x="70" y="41" font-family="sans-serif" font-size="21" font-weight="700" letter-spacing="0.5" fill="#FFFFFF">CHANNEL 4</text>
+</svg>
