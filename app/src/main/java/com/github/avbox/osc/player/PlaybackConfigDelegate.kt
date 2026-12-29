@@ -36,11 +36,11 @@ class PlaybackConfigDelegate(private val host: Host) {
             if (!cfg.has("pl")) {
                 val source = host.sourceBean()
                 val sourcePlayerType = if (source == null) -1 else source.playerType
-                cfg.put("pl", if (sourcePlayerType == -1) (KV.get(KVKeys.PLAY_TYPE, 2) as Int) else sourcePlayerType)
+                cfg.put("pl", if (sourcePlayerType == -1) (KV.get(KVKeys.PLAY_TYPE, 6) as Int) else sourcePlayerType)
             }
-            val configuredType = cfg.optInt("pl", 2)
+            val configuredType = cfg.optInt("pl", 6)
             if (configuredType == 0 || configuredType == 1 || !PlayerCatalog.exists(configuredType)) {
-                cfg.put("pl", 2)
+                cfg.put("pl", 6) // 无效值回落自动
             }
             cfg.put("pr", KV.get(KVKeys.PLAY_RENDER, 1))
             if (cfg.optInt("exoSet", 0) == 0) {

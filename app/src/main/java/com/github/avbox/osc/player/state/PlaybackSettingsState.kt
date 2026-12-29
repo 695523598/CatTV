@@ -35,7 +35,7 @@ object PlaybackSettingsState {
     val config: PlaybackSettingsConfig get() = current
 
     private fun load(): PlaybackSettingsConfig = PlaybackSettingsConfig(
-        playType = KV.get(KVKeys.PLAY_TYPE, 2),
+        playType = KV.get(KVKeys.PLAY_TYPE, 6), // 默认自动
         playRender = KV.get(KVKeys.PLAY_RENDER, 1),
         playScale = KV.get(KVKeys.PLAY_SCALE, 0),
         exoDecode = KV.get(KVKeys.EXO_DECODE, "硬解码"), // i18n: keep

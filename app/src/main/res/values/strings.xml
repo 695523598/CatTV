@@ -313,6 +313,12 @@
     <string name="toast_source_in_use">正在使用的源不能删除</string>
 
     <string name="player_exo">Media3</string>
+    <string name="player_auto">自动（推荐）</string>
+    <string name="player_mpv">MPV</string>
+    <string name="player_ijk">IJK</string>
+    <string name="player_system">系统播放器</string>
+    <string name="player_kernel_fallback">%1$s 播放失败，已自动切换 %2$s 重试</string>
+    <string name="player_kernel_all_failed">所有内核都播放失败，可尝试系统播放器</string>
     <string name="player_nearby_tvbox">附近TVBox</string>
     <string name="player_decode_hard">硬解码</string>
     <string name="player_decode_soft">软解码</string>
@@ -457,8 +463,6 @@
     <string name="tmdb_test_image_ok">图片测试通过</string>
     <string name="tmdb_test_image_fail">图片测试失败，请检查图片代理地址</string>
     <string name="tmdb_key_required">请先填写 API Key</string>
-    <string name="mdblist_api_key">MDBList API Key</string>
-    <string name="mdblist_api_key_hint">选填，填了详情页显示烂番茄/IMDb 等评分</string>
     <string name="config_pick_local">从本地选择</string>
     <string name="config_field_name">名字</string>
     <string name="config_field_url">链接</string>

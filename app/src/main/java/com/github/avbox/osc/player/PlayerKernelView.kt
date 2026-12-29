@@ -12,7 +12,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.Toast
 import coil3.request.Disposable
+import com.github.avbox.osc.R
+import com.github.avbox.osc.player.core.KernelPlayer
+import com.github.avbox.osc.player.thirdparty.PlayerCatalog
 import com.github.avbox.osc.player.host.EngineSurfaceRenderViewFactory
 import com.github.avbox.osc.player.host.EngineTextureRenderViewFactory
 import com.github.avbox.osc.player.host.TextureRenderHost
@@ -88,6 +92,105 @@ class PlayerKernelView : BasePlayerView, DrawHandler.Callback {
     private var kernelRebuildRequired: Boolean = false
 
     private var trackMemoryKey: String = ""
+
+    // ---- 播放内核选择与自动切换 ----
+    // configuredKernelType: 设置/源配置选的（6=自动）；activeKernelType: 当前实际在用的
+    private var configuredKernelType: Int = PlayerCatalog.TYPE_AUTO
+    private var activeKernelType: Int = PlayerCatalog.TYPE_MEDIA3
+    private var createdKernelType: Int = PlayerCatalog.TYPE_MEDIA3
+    private val triedKernelTypes = LinkedHashSet<Int>()
+    private var kernelWatchdog: Runnable? = null
+    private val kernelHandler = Handler(Looper.getMainLooper())
+
+    fun setConfiguredKernelType(type: Int) {
+        val normalized = when (type) {
+            PlayerCatalog.TYPE_MEDIA3, PlayerCatalog.TYPE_MPV,
+            PlayerCatalog.TYPE_IJK, PlayerCatalog.TYPE_AUTO -> type
+            else -> PlayerCatalog.TYPE_MEDIA3 // 外部播放器不走内置视图
+        }
+        if (normalized == configuredKernelType && kernelPlayer != null) return
+        configuredKernelType = normalized
+        triedKernelTypes.clear()
+        activeKernelType = if (normalized == PlayerCatalog.TYPE_AUTO) {
+            PlayerCatalog.TYPE_MEDIA3
+        } else {
+            normalized
+        }
+        if (kernelPlayer != null && createdKernelType != activeKernelType) {
+            requireKernelRebuild()
+        }
+    }
+
+    override fun createPlayer(): KernelPlayer {
+        createdKernelType = activeKernelType
+        triedKernelTypes.add(activeKernelType)
+        AppLog.i("echo-kernel create type=$activeKernelType configured=$configuredKernelType")
+        return when (activeKernelType) {
+            PlayerCatalog.TYPE_MPV -> MpvPlayer(context)
+            PlayerCatalog.TYPE_IJK -> IjkPlayer(context)
+            else -> super.createPlayer()
+        }
+    }
+
+    override fun setUrl(url: String, headers: Map<String, String>?) {
+        // 换地址重新计自动切换链；同地址重试不重置
+        if (url != currentUrl) {
+            triedKernelTypes.clear()
+            activeKernelType = if (configuredKernelType == PlayerCatalog.TYPE_AUTO) {
+                PlayerCatalog.TYPE_MEDIA3
+            } else {
+                configuredKernelType
+            }
+        }
+        super.setUrl(url, headers)
+    }
+
+    /**
+     * 内核失败自动切换：
+     * - 自动模式：Media3 → MPV → IJK 依次重试同一地址（保留进度）
+     * - 手动模式：选的内核失败后按同样顺序回退其余内核，每个只试一次，不死循环
+     * - 全部失败：提示可尝试系统播放器，错误交回上层（换线等原有逻辑）
+     */
+    override fun handleKernelError(): Boolean {
+        val next = PlayerCatalog.AUTO_ORDER.firstOrNull { it !in triedKernelTypes }
+        if (next == null) {
+            Toast.makeText(context, R.string.player_kernel_all_failed, Toast.LENGTH_LONG).show()
+            return false
+        }
+        val failedName = PlayerCatalog.name(activeKernelType)
+        activeKernelType = next
+        Toast.makeText(
+            context,
+            context.getString(R.string.player_kernel_fallback, failedName, PlayerCatalog.name(next)),
+            Toast.LENGTH_SHORT,
+        ).show()
+        AppLog.i("echo-kernel fallback $failedName -> ${PlayerCatalog.name(next)}")
+        kernelHandler.post { restartWithNewKernel() }
+        return true
+    }
+
+    /** 超时无画面看门狗：起播后 20 秒还没 prepared/playing，按失败换内核。 */
+    private fun armKernelWatchdog() {
+        disarmKernelWatchdog()
+        val urlAtArm = currentUrl
+        val runnable = Runnable {
+            if (currentUrl != urlAtArm) return@Runnable
+            val state = playState
+            if (state == PlayState.PREPARING || state == PlayState.BUFFERING) {
+                AppLog.i("echo-kernel watchdog timeout state=$state type=$activeKernelType")
+                if (!handleKernelError()) {
+                    // 已无内核可换时保持原状，交上层超时逻辑处理
+                }
+            }
+        }
+        kernelWatchdog = runnable
+        kernelHandler.postDelayed(runnable, 20_000L)
+    }
+
+    private fun disarmKernelWatchdog() {
+        kernelWatchdog?.let { kernelHandler.removeCallbacks(it) }
+        kernelWatchdog = null
+    }
 
     @JvmOverloads
     constructor(context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0) :
@@ -365,6 +468,7 @@ class PlayerKernelView : BasePlayerView, DrawHandler.Callback {
 
     override fun start() {
         super.start()
+        armKernelWatchdog()
         if (haveDanmu()) danmuView?.resume()
     }
 
@@ -529,6 +633,7 @@ class PlayerKernelView : BasePlayerView, DrawHandler.Callback {
     }
 
     override fun prepared() {
+        disarmKernelWatchdog()
         danmuClockHandler.post {
             val view = danmuView ?: return@post
             if (isPlaying && view.isPrepared) {

@@ -73,8 +73,8 @@ fun PlaySettingsScreen(onNavigateBack: () -> Unit) {
         ) {
             Spacer(Modifier.height(topPad + 8.dp))
 
-            val playerTypes = PlayerCatalog.all().sortedDescending()
-            val currentPlayType = if (playerTypes.contains(config.playType)) config.playType else 2
+            val playerTypes = PlayerCatalog.all() // 自动/Media3/MPV/IJK/系统播放器 固定顺序
+            val currentPlayType = if (playerTypes.contains(config.playType)) config.playType else 6
             SettingsGroup(title = stringResource(R.string.settings_group_play_picture)) {
                 SettingsCard(SettingsCardPosition.FIRST) {
                     SettingsOptionMenuRow(

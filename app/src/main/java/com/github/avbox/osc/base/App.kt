@@ -93,11 +93,13 @@ class App : Application() {
     private fun initParams() {
         KV.put(KVKeys.PLAYER_IS_LIVE, false)
         if (!KV.contains(KVKeys.PLAY_TYPE)) {
-            KV.put(KVKeys.PLAY_TYPE, 2)
+            // 默认自动：Media3 优先，失败依次换 MPV、IJK
+            KV.put(KVKeys.PLAY_TYPE, 6)
         } else {
-            val playType = KV.get(KVKeys.PLAY_TYPE, 2)
-            if (playType == 0 || playType == 1 || (playType > 2 && playType != 13)) {
-                KV.put(KVKeys.PLAY_TYPE, 2)
+            val playType = KV.get(KVKeys.PLAY_TYPE, 6)
+            // 2=Media3 3=MPV 4=IJK 6=自动 10=系统播放器 13=附近TVBox
+            if (playType !in intArrayOf(2, 3, 4, 6, 10, 13)) {
+                KV.put(KVKeys.PLAY_TYPE, 6)
             }
         }
     }

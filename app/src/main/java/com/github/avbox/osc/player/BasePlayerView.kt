@@ -387,6 +387,8 @@ open class BasePlayerView @JvmOverloads constructor(
         }
 
         override fun onError() {
+            // 内核自动切换（自动模式 Media3→MPV→IJK）接管时，不向上报错误
+            if (handleKernelError()) return
             playerFrame.keepScreenOn = false
             reportPlayState()
         }
@@ -411,6 +413,16 @@ open class BasePlayerView @JvmOverloads constructor(
     }
 
     protected open fun onVideoSizeReported(width: Int, height: Int) = Unit
+
+    /** 返回 true 表示已安排换内核重试，错误不再向上层传播。 */
+    protected open fun handleKernelError(): Boolean = false
+
+    /** 换内核后用同一地址重新起播，保留当前进度。 */
+    protected fun restartWithNewKernel() {
+        val live = kernelPlayer?.currentPosition ?: 0L
+        if (live > 0) playbackPosition = live
+        startPlay()
+    }
 
     @get:JvmName("getMediaPlayer")
     val mediaPlayer: KernelPlayer?
