@@ -3,7 +3,8 @@ package com.github.avbox.osc.util
 import java.util.ArrayList
 
 object HistoryHelper {
-    private val hisNumArray = arrayOf(30, 50, 100)
+    // 10 条追加在末尾（index=3），已有 index 含义不变，老用户上限不被改动
+    private val hisNumArray = arrayOf(30, 50, 100, 10)
     private const val API_LINE_SPLIT = "\t"
 
     @JvmStatic

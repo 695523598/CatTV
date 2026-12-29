@@ -28,6 +28,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -48,9 +51,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -75,7 +82,6 @@ import com.github.avbox.osc.ui.components.SettingsCard
 import com.github.avbox.osc.ui.components.SettingsCardPosition
 import com.github.avbox.osc.ui.components.SettingsGroup
 import com.github.avbox.osc.ui.components.clearFocusOnDrag
-import com.github.avbox.osc.ui.components.RowLeadingIcon
 import com.github.avbox.osc.ui.components.SettingsOptionRow
 import com.github.avbox.osc.ui.components.SettingsSwitch
 import com.github.avbox.osc.ui.components.SettingsSwitchRow
@@ -83,6 +89,11 @@ import com.github.avbox.osc.ui.components.TopBarActionBox
 import com.github.avbox.osc.ui.components.glassSurface
 import com.github.avbox.osc.ui.theme.cardContainer
 import com.github.avbox.osc.util.HistoryHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
 
 private fun badgeText(name: String, url: String, emptyText: String): String = when {
     name.isNotEmpty() -> name
@@ -90,14 +101,52 @@ private fun badgeText(name: String, url: String, emptyText: String): String = wh
     else -> url.substringAfter("://").substringBefore('/').ifEmpty { url }
 }
 
+enum class SourceCategory { All, TvBox, Py, Js, Cat }
+
+internal fun sourceCategory(item: SubscribeSource): SourceCategory {
+    val name = item.name.lowercase()
+    val url = item.url.lowercase().substringBefore('?').substringBefore(';')
+    return when {
+        url.endsWith(".py") || name.endsWith(".py") || "/py/" in url -> SourceCategory.Py
+        url.endsWith(".js") || name.endsWith("js") || "/js/" in url -> SourceCategory.Js
+        "猫源" in item.name || "catvod" in url || "/cat/" in url -> SourceCategory.Cat
+        else -> SourceCategory.TvBox
+    }
+}
+
+private suspend fun measureLatency(url: String): Long? = withContext(Dispatchers.IO) {
+    if (!url.startsWith("http")) return@withContext null
+    val start = System.currentTimeMillis()
+    var conn: HttpURLConnection? = null
+    try {
+        conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 5000
+            readTimeout = 5000
+            requestMethod = "GET"
+            setRequestProperty("User-Agent", "Mozilla/5.0")
+        }
+        conn.responseCode
+        System.currentTimeMillis() - start
+    } catch (e: Exception) {
+        null
+    } finally {
+        conn?.disconnect()
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ConfigManageScreen(onNavigateBack: () -> Unit) {
+fun ConfigManageScreen(onNavigateBack: () -> Unit, initialMode: String? = null) {
     val context = LocalContext.current
     val vm: ConfigManageViewModel = viewModel(factory = ConfigManageViewModel.defaultFactory())
-    var mode by rememberSaveable { mutableStateOf(ConfigMode.Vod) }
+    var mode by rememberSaveable { mutableStateOf(runCatching { ConfigMode.valueOf(initialMode ?: "") }.getOrDefault(ConfigMode.Vod)) }
     var addDialogOpen by remember { mutableStateOf(false) }
     var repoSheetOpen by remember { mutableStateOf(false) }
+    var category by rememberSaveable { mutableStateOf(SourceCategory.All) }
+    var sortMode by rememberSaveable { mutableStateOf(0) } // 0默认 1名称 2延迟
+    val latencies = remember { mutableStateMapOf<String, Long?>() }
+    val measuring = remember { mutableStateMapOf<String, Boolean>() }
+    val scope = rememberCoroutineScope()
     val vodItems by vm.vodItems.collectAsState()
     val liveItems by vm.liveItems.collectAsState()
     val activeUrl by vm.activeUrl.collectAsState()
@@ -153,7 +202,7 @@ fun ConfigManageScreen(onNavigateBack: () -> Unit) {
     AppTopBarScaffold(
         titleContent = {
             Text(
-                text = stringResource(R.string.settings_config_manage),
+                text = stringResource(if (isVod) R.string.common_vod else R.string.settings_config_manage),
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.onSurface,
             )
@@ -257,6 +306,96 @@ fun ConfigManageScreen(onNavigateBack: () -> Unit) {
                     .fillMaxWidth()
                     .padding(start = 16.dp, end = 16.dp, top = topPad + 8.dp),
             )
+            if (isVod) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Surface(
+                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(28.dp))
+                            .clickable { addDialogOpen = true },
+                        shape = RoundedCornerShape(28.dp),
+                        color = Color(0xFF6B4A3A),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.config_custom_source_py_js),
+                            color = Color(0xFFF3E2D8),
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.padding(vertical = 16.dp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                    }
+                    Surface(
+                        modifier = Modifier.clip(RoundedCornerShape(28.dp)).clickable {
+                            (context as? ConfigManageActivity)?.launchLocalConfig { pickedName, pickedApi ->
+                                vm.addLocalSource(pickedName, pickedApi)
+                            }
+                        },
+                        shape = RoundedCornerShape(28.dp),
+                        color = Color(0xFF6B4A3A),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.config_import_py),
+                            color = Color(0xFFF3E2D8),
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.padding(horizontal = 28.dp, vertical = 16.dp),
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.config_interface_count, vodItems.size),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = stringResource(
+                            when (sortMode) {
+                                1 -> R.string.config_sort_name
+                                2 -> R.string.config_sort_latency
+                                else -> R.string.config_sort_default
+                            },
+                        ),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Color(0xFFE8A0A0),
+                        modifier = Modifier.clip(RoundedCornerShape(12.dp))
+                            .clickable { sortMode = (sortMode + 1) % 3 }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                        .padding(start = 16.dp, end = 16.dp, top = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    listOf(
+                        SourceCategory.All to R.string.config_cat_all,
+                        SourceCategory.TvBox to R.string.config_cat_tvbox,
+                        SourceCategory.Py to R.string.config_cat_py,
+                        SourceCategory.Js to R.string.config_cat_js,
+                        SourceCategory.Cat to R.string.config_cat_cat,
+                    ).forEach { (cat, labelRes) ->
+                        val selectedCat = category == cat
+                        Surface(
+                            modifier = Modifier.clip(RoundedCornerShape(28.dp))
+                                .clickable { category = cat },
+                            shape = RoundedCornerShape(28.dp),
+                            color = if (selectedCat) Color(0xFFF2B8B5) else MaterialTheme.colorScheme.surfaceBright,
+                        ) {
+                            Text(
+                                text = stringResource(labelRes),
+                                color = if (selectedCat) Color(0xFF5A2320) else MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.padding(horizontal = 30.dp, vertical = 14.dp),
+                            )
+                        }
+                    }
+                }
+            }
             AnimatedContent(
                 targetState = mode,
                 transitionSpec = {
@@ -308,10 +447,21 @@ fun ConfigManageScreen(onNavigateBack: () -> Unit) {
                         )
                     }
                 } else {
-                    val ordered = remember(configItems, activeUrl, liveActiveUrl, liveFollow, vodMode) {
-                        configItems.sortedByDescending {
-                            val url = parseSubscribe(it).url
-                            if (vodMode) url == activeUrl else !liveFollow && url == liveActiveUrl
+                    val ordered = remember(configItems, activeUrl, liveActiveUrl, liveFollow, vodMode, category, sortMode, latencies.toMap()) {
+                        val filtered = if (vodMode && category != SourceCategory.All) {
+                            configItems.filter { sourceCategory(parseSubscribe(it)) == category }
+                        } else {
+                            configItems
+                        }
+                        when {
+                            vodMode && sortMode == 1 -> filtered.sortedBy { parseSubscribe(it).name.lowercase() }
+                            vodMode && sortMode == 2 -> filtered.sortedBy {
+                                latencies[parseSubscribe(it).url] ?: Long.MAX_VALUE
+                            }
+                            else -> filtered.sortedByDescending {
+                                val url = parseSubscribe(it).url
+                                if (vodMode) url == activeUrl else !liveFollow && url == liveActiveUrl
+                            }
                         }
                     }
                     LazyColumn(
@@ -341,6 +491,15 @@ fun ConfigManageScreen(onNavigateBack: () -> Unit) {
                                 )
                             }
                         }
+                        if (ordered.isEmpty()) {
+                            item(key = "emptyFilter") {
+                                Text(
+                                    text = stringResource(R.string.config_empty_subscribe),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(vertical = 32.dp),
+                                )
+                            }
+                        }
                         items(ordered, key = { "${m.name}#$it" }) { value ->
                             val item = parseSubscribe(value)
                             val inUse = if (vodMode) {
@@ -354,6 +513,22 @@ fun ConfigManageScreen(onNavigateBack: () -> Unit) {
                             SubscribeCard(
                                 modifier = Modifier.animateItem(),
                                 item = item,
+                                latencyMs = latencies[item.url],
+                                measuring = measuring[item.url] == true,
+                                siteCount = if (vodMode && inUse) {
+                                    runCatching { ApiConfig.get().getSourceBeanList().size }.getOrNull()
+                                } else {
+                                    null
+                                },
+                                onMeasure = {
+                                    if (measuring[item.url] != true) {
+                                        measuring[item.url] = true
+                                        scope.launch {
+                                            latencies[item.url] = measureLatency(item.url)
+                                            measuring[item.url] = false
+                                        }
+                                    }
+                                },
                                 active = inUse,
                                 disabled = item.url in disabledUrls,
                                 manageMode = manageMode,
@@ -533,6 +708,10 @@ private fun FollowVodCard(
 @Composable
 private fun SubscribeCard(
     item: SubscribeSource,
+    latencyMs: Long? = null,
+    measuring: Boolean = false,
+    siteCount: Int? = null,
+    onMeasure: () -> Unit = {},
     active: Boolean,
     disabled: Boolean,
     manageMode: Boolean,
@@ -556,7 +735,19 @@ private fun SubscribeCard(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            RowLeadingIcon(R.drawable.ic_subscribe_source, enabled = true)
+            Box(
+                modifier = Modifier.size(52.dp).clip(CircleShape)
+                    .background(Color(0xFF8A5A44)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = item.name.trim().firstOrNull()?.toString() ?: "?",
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -570,6 +761,32 @@ private fun SubscribeCard(
                     if (disabled) {
                         Spacer(Modifier.width(8.dp))
                         DisabledSourceTag()
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = when {
+                            measuring -> stringResource(R.string.config_measuring)
+                            latencyMs != null -> stringResource(R.string.config_latency_ms, latencyMs)
+                            else -> stringResource(R.string.config_speed_test)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when {
+                            latencyMs == null -> Color(0xFFE8A0A0)
+                            latencyMs < 500 -> Color(0xFF7BC47F)
+                            else -> Color(0xFFD8B45A)
+                        },
+                        maxLines = 1,
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                            .clickable { onMeasure() }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
+                    if (siteCount != null && siteCount > 0) {
+                        Text(
+                            text = stringResource(R.string.config_site_count, siteCount),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFD8B45A),
+                            maxLines = 1,
+                        )
                     }
                 }
                 Spacer(Modifier.height(4.dp))

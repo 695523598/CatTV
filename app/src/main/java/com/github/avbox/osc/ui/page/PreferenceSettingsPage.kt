@@ -182,7 +182,7 @@ fun PreferenceSettingsScreen(onNavigateBack: () -> Unit) {
                     SettingsRow(
                         title = stringResource(R.string.settings_danmu_api),
                         leadingIconRes = R.drawable.ic_pref_danmu_api,
-                        valueText = stringResource(if (danmuConfig.api.isEmpty()) R.string.common_not_set else R.string.common_set),
+                        valueText = stringResource(if (danmuConfig.api.isEmpty()) R.string.settings_danmu_api_builtin else R.string.common_set),
                         onClick = { danmuApiDialog = true },
                     )
                 }
@@ -258,15 +258,20 @@ private fun CollectColumnsRow(columns: Int, onSelect: (Int) -> Unit) {
     val options = listOf(
         stringResource(R.string.settings_collect_columns_three),
         stringResource(R.string.settings_collect_columns_two),
+        stringResource(R.string.settings_collect_columns_list),
     )
-    val selectedIndex = if (columns == 3) 0 else 1
+    val selectedIndex = when (columns) {
+        3 -> 0
+        1 -> 2
+        else -> 1
+    }
     SettingsOptionMenuRow(
         title = stringResource(R.string.settings_collect_columns),
         leadingIconRes = R.drawable.ic_pref_collect_columns,
         valueText = options[selectedIndex],
         options = options,
         selectedIndex = selectedIndex,
-        onSelect = { idx -> onSelect(if (idx == 0) 3 else 2) },
+        onSelect = { idx -> onSelect(when (idx) { 0 -> 3; 2 -> 1; else -> 2 }) },
     )
 }
 

@@ -215,10 +215,8 @@ dependencies {
     implementation(libs.media3.ui)
     implementation(libs.media3.ffmpeg.decoder)
     implementation(libs.media3.effect)
-    // MPV / IJK 内核（arm64 only 已由 abiFilters 限定）
+    // MPV 内核（arm64 only 已由 abiFilters 限定）；IJK 已移除
     implementation(libs.libmpv)
-    implementation(libs.ijkplayer.java)
-    implementation(libs.ijkplayer.arm64)
     implementation(project(":quickjs"))
     implementation(project(":pyramid"))
 

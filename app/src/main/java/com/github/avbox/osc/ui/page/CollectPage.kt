@@ -109,10 +109,15 @@ internal fun CollectTab(
                 )
             } else {
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                    val gridColumns = WindowSize.gridColumns(
-                        availableWidthDp = (maxWidth - 32.dp - navStart).value.toInt(),
-                        minColumns = columns,
-                    )
+                    // 收藏页布局：列表=1 列整行；三列/双列走现有自适应（以所选列数为下限）
+                    val gridColumns = if (columns == 1) {
+                        1
+                    } else {
+                        WindowSize.gridColumns(
+                            availableWidthDp = (maxWidth - 32.dp - navStart).value.toInt(),
+                            minColumns = columns,
+                        )
+                    }
                     LazyVerticalGrid(
                         state = listState,
                         columns = GridCells.Fixed(gridColumns),

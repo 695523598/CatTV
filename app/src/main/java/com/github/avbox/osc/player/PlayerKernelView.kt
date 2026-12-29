@@ -105,8 +105,9 @@ class PlayerKernelView : BasePlayerView, DrawHandler.Callback {
     fun setConfiguredKernelType(type: Int) {
         val normalized = when (type) {
             PlayerCatalog.TYPE_MEDIA3, PlayerCatalog.TYPE_MPV,
-            PlayerCatalog.TYPE_IJK, PlayerCatalog.TYPE_AUTO -> type
-            else -> PlayerCatalog.TYPE_MEDIA3 // 外部播放器不走内置视图
+            PlayerCatalog.TYPE_AUTO -> type
+            // 旧值 4=IJK 已移除，迁移到自动；外部播放器不走内置视图
+            else -> PlayerCatalog.TYPE_AUTO
         }
         if (normalized == configuredKernelType && kernelPlayer != null) return
         configuredKernelType = normalized
@@ -125,11 +126,19 @@ class PlayerKernelView : BasePlayerView, DrawHandler.Callback {
         createdKernelType = activeKernelType
         triedKernelTypes.add(activeKernelType)
         AppLog.i("echo-kernel create type=$activeKernelType configured=$configuredKernelType")
-        return when (activeKernelType) {
-            PlayerCatalog.TYPE_MPV -> MpvPlayer(context)
-            PlayerCatalog.TYPE_IJK -> IjkPlayer(context)
-            else -> super.createPlayer()
+        if (activeKernelType == PlayerCatalog.TYPE_MPV) {
+            return try {
+                MpvPlayer(context)
+            } catch (t: Throwable) {
+                // MPV 类加载/native 异常绝不闪退：直接回退 Media3
+                AppLog.e("echo-kernel mpv create failed, fallback media3: " + t.message)
+                activeKernelType = PlayerCatalog.TYPE_MEDIA3
+                createdKernelType = PlayerCatalog.TYPE_MEDIA3
+                triedKernelTypes.add(PlayerCatalog.TYPE_MEDIA3)
+                super.createPlayer()
+            }
         }
+        return super.createPlayer()
     }
 
     override fun setUrl(url: String, headers: Map<String, String>?) {
@@ -147,7 +156,7 @@ class PlayerKernelView : BasePlayerView, DrawHandler.Callback {
 
     /**
      * 内核失败自动切换：
-     * - 自动模式：Media3 → MPV → IJK 依次重试同一地址（保留进度）
+     * - 自动模式：Media3 → MPV 依次重试同一地址（保留进度）；手动 MPV 失败回 Media3
      * - 手动模式：选的内核失败后按同样顺序回退其余内核，每个只试一次，不死循环
      * - 全部失败：提示可尝试系统播放器，错误交回上层（换线等原有逻辑）
      */
@@ -478,6 +487,7 @@ class PlayerKernelView : BasePlayerView, DrawHandler.Callback {
     }
 
     override fun release() {
+        disarmKernelWatchdog()
         super.release()
         trackMemoryKey = ""
         stopDanmuClock()

@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.github.avbox.osc.R
+import com.github.avbox.osc.util.HomeSettings
 import com.github.avbox.osc.bean.Movie
 import com.github.avbox.osc.bean.MovieSort
 import com.github.avbox.osc.ui.WindowSize
@@ -152,10 +153,42 @@ fun HomeGridLayout(
             val tabSort = tabPartition?.sort ?: sorts.firstOrNull { it.id == tabId }
             val tabGridState = gridStates.getOrPut(tabId) { LazyGridState() }
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val gridColumns = WindowSize.gridColumns(
+            val baseGridColumns = WindowSize.gridColumns(
                 availableWidthDp = (maxWidth - 32.dp - navStart).value.toInt(),
                 minColumns = 3,
             )
+            // 自定义卡片视图：横向/双排少一列、宽幕大图少两列，卡片大小档位再微调一列
+            val customCard by HomeSettings.customCardFlow.collectAsStateWithLifecycle()
+            val cardSize by HomeSettings.cardSizeFlow.collectAsStateWithLifecycle()
+            val cardViewStyle by HomeSettings.cardViewStyleFlow.collectAsStateWithLifecycle()
+            val homePosterColumns by HomeSettings.homePosterColumnsFlow.collectAsStateWithLifecycle()
+            // 首页海报排列数手动选了以手动为准；自动（0）走现有卡片样式/大小逻辑
+            val gridColumns = if (homePosterColumns in 3..5) {
+                homePosterColumns
+            } else if (!customCard) {
+                baseGridColumns
+            } else {
+                val byView = when (cardViewStyle) {
+                    HomeSettings.CardViewStyle.Horizontal,
+                    HomeSettings.CardViewStyle.DoubleStill,
+                    HomeSettings.CardViewStyle.BigHorizontal,
+                    HomeSettings.CardViewStyle.TicketStub,
+                    HomeSettings.CardViewStyle.CurtainCinema,
+                    HomeSettings.CardViewStyle.DualScreen,
+                    HomeSettings.CardViewStyle.RetroTv,
+                    HomeSettings.CardViewStyle.CloseUp,
+                    HomeSettings.CardViewStyle.SlantDuo -> baseGridColumns - 1
+                    HomeSettings.CardViewStyle.Wide,
+                    HomeSettings.CardViewStyle.ParallaxWide -> baseGridColumns - 2
+                    else -> baseGridColumns
+                }
+                val bySize = when (cardSize) {
+                    HomeSettings.CardSize.Small -> byView + 1
+                    HomeSettings.CardSize.Large -> byView - 1
+                    HomeSettings.CardSize.Standard -> byView
+                }
+                bySize.coerceAtLeast(1)
+            }
             LazyVerticalGrid(
                 columns = GridCells.Fixed(gridColumns),
                 state = tabGridState,

@@ -21,7 +21,6 @@ import com.github.avbox.osc.R
 import com.github.avbox.osc.ui.components.SettingsCard
 import com.github.avbox.osc.ui.components.SettingsCardPosition
 import com.github.avbox.osc.ui.components.SettingsGroup
-import com.github.avbox.osc.ui.components.SettingsOptionMenuRow
 import com.github.avbox.osc.ui.components.SettingsSwitchRow
 import com.github.avbox.osc.ui.components.SettingsTestButton
 import com.github.avbox.osc.ui.components.SettingsTextFieldRow
@@ -50,7 +49,7 @@ fun ConfigTmdbScreen(
         verticalArrangement = Arrangement.spacedBy(SectionSpacing),
     ) {
         SettingsGroup(title = null) {
-            SettingsCard(SettingsCardPosition.FIRST) {
+            SettingsCard(SettingsCardPosition.SINGLE) {
                 SettingsSwitchRow(
                     title = stringResource(R.string.tmdb_enable),
                     leadingIconRes = if (state.enabled) {
@@ -60,16 +59,6 @@ fun ConfigTmdbScreen(
                     },
                     checked = state.enabled,
                     onCheckedChange = actions.setEnabled,
-                )
-            }
-            SettingsCard(SettingsCardPosition.LAST) {
-                SettingsOptionMenuRow(
-                    title = stringResource(R.string.tmdb_poster_style),
-                    leadingIconRes = R.drawable.ic_config_poster_style,
-                    valueText = stringResource(state.posterStyle.labelRes()),
-                    options = TmdbPosterStyle.entries.map { stringResource(it.labelRes()) },
-                    selectedIndex = state.posterStyle.ordinal,
-                    onSelect = { index -> actions.setPosterStyle(TmdbPosterStyle.of(index)) },
                 )
             }
         }

@@ -30,8 +30,17 @@ import com.github.avbox.osc.util.SpiderStorageNotice
 class ConfigManageActivity : BaseActivity() {
 
     companion object {
+        private const val EXTRA_MODE = "config_mode"
+
         fun start(context: Context) {
             context.startActivity(Intent(context, ConfigManageActivity::class.java))
+        }
+
+        /** mode: Vod / Live / Tmdb，设置主页点播/直播/TMDB 入口直达对应段。 */
+        fun start(context: Context, mode: String) {
+            context.startActivity(
+                Intent(context, ConfigManageActivity::class.java).putExtra(EXTRA_MODE, mode)
+            )
         }
     }
 
@@ -97,7 +106,7 @@ class ConfigManageActivity : BaseActivity() {
         findViewById<ComposeView>(R.id.compose_view).setContent {
             AVBoxTheme {
                 SheetHostScaffold {
-                    ConfigManageScreen(onNavigateBack = { leavePage() })
+                    ConfigManageScreen(onNavigateBack = { leavePage() }, initialMode = intent.getStringExtra(EXTRA_MODE))
                 }
             }
         }

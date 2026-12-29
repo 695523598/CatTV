@@ -155,6 +155,7 @@ fun SettingsOptionMenuRow(
     valueText: String? = null,
     iconRes: Int? = null,
     leadingIconRes: Int? = null,
+    leading: (@Composable () -> Unit)? = null,
     enabled: Boolean = true,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -166,6 +167,7 @@ fun SettingsOptionMenuRow(
             enabled = enabled,
             iconRes = iconRes,
             leadingIconRes = leadingIconRes,
+            leading = leading,
             onClick = if (enabled) ({ expanded = true }) else null,
         )
         Box(modifier = Modifier.align(Alignment.BottomEnd)) {

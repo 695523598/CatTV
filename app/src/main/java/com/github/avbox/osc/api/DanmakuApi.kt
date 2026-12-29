@@ -54,7 +54,8 @@ class DanmakuApi {
         }
 
         private val TAG = DanmakuApi::class.java.simpleName
-        private const val BUILTIN_API = "https://logvardanmu.konfan.cn/87654321"
+        // 内置默认弹幕 API（LogVar，弹弹play 兼容）：base 含 /steven，后面拼 /api/v2/...
+        private const val BUILTIN_API = "https://logvardm.278612356.xyz/steven"
         private val BUILTIN_TIMEOUT = TimeUnit.SECONDS.toMillis(20)
         private const val BUILTIN_MAX_RETRY = 2
         private const val EPISODE_QUERY_NUMBER = 0
@@ -367,6 +368,7 @@ class DanmakuApi {
         private fun normalizeBaseUrl(apiUrl: String?): String {
             var url = apiUrl?.trim { it <= ' ' } ?: ""
             if (url.endsWith("/")) url = url.substring(0, url.length - 1)
+            // 旧内置地址的尾巴，老用户手动填过旧地址时剥掉再拼 /api/v2
             if (url.endsWith("/87654321")) url = url.substring(0, url.length - "/87654321".length)
             return url
         }

@@ -25,7 +25,7 @@ object KernelConfigApplier {
             else -> EngineTextureRenderViewFactory.create()
         }
         if (videoView != null) {
-            // 播放内核：2=Media3 3=MPV 4=IJK 6=自动 10=系统播放器(外部) 13=附近TVBox(外部)
+            // 播放内核：2=Media3 3=MPV 6=自动 10=系统播放器(外部) 13=附近TVBox(外部)；旧值 4=IJK 在 setConfiguredKernelType 迁移到自动
             videoView.setConfiguredKernelType(playerCfg.optInt("pl", 6))
             if (exoDecodeChanged && videoView.mediaPlayer is ExoPlayer) {
                 videoView.requireKernelRebuild()

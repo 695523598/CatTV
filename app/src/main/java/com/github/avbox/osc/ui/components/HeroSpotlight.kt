@@ -1,6 +1,7 @@
 package com.github.avbox.osc.ui.components
 
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -29,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
@@ -52,7 +55,9 @@ import com.github.avbox.osc.api.RatingLookup
 import com.github.avbox.osc.bean.Movie
 import com.github.avbox.osc.bean.TMDB_SOURCE_KEY
 import com.github.avbox.osc.util.AppLog
+import com.github.avbox.osc.util.HomeSettings
 import com.github.avbox.osc.util.TmdbImages
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -79,6 +84,19 @@ internal val HeroSpotlightFadeStops = arrayOf(
 private val HeroSpotlightMinHeight = 380.dp
 
 private val HeroSpotlightMaxHeight = 600.dp
+
+// 信息区固定槽位高度：异步数据（logo/徽章/简介）到没到都占同样高度，
+// 加载完成只淡入、不改布局尺寸，海报区不跳（仿参考视频）。
+private val HeroTitleSlotHeight = 64.dp
+private val HeroOverviewSlotHeight = 48.dp // 顶部间距 8 + 两行简介 40
+private val HeroDotsSlotHeight = 30.dp // 顶部间距 12 + 点高 6 + 底部留白 12
+
+/** 徽章槽位高度：顶部间距 8 + 预留行数（放大档可能换到 3 行）。 */
+private fun heroBadgesSlotHeight(scalePercent: Int): Dp {
+    val scale = scalePercent / 100f
+    val rows = if (scale > 1.2f) 3 else 2
+    return (8f + rows * 18f * scale + (rows - 1) * 4f * scale).dp
+}
 
 internal fun heroSpotlightHeight(screenHeightDp: Int): Dp =
     (screenHeightDp * HERO_SPOTLIGHT_HEIGHT_RATIO).dp
@@ -114,7 +132,8 @@ fun HeroSpotlight(
 
     // 沉浸海报评分徽章：只查轮播停稳的那一条，滑动中不发请求；
     // 结果带片名键，标题已切到下一条时不显示上一条的徽章，避免串片。
-    var heroRatings by remember { mutableStateOf<Pair<String, RatingLookup.Result>?>(null) }
+    // 按片缓存已查结果：轮播切回看过的片直接显示，不再经历一遍加载跳变
+    val heroRatingsCache = remember { mutableStateMapOf<String, RatingLookup.Result>() }
     val settledRatingsKey = listOf(
         settledVideo.name.orEmpty(),
         settledVideo.en.orEmpty(),
@@ -122,25 +141,17 @@ fun HeroSpotlight(
     ).joinToString("|")
     LaunchedEffect(settledRatingsKey) {
         val name = settledVideo.name
-        if (name.isNullOrBlank()) {
-            heroRatings = null
-            return@LaunchedEffect
-        }
+        if (name.isNullOrBlank()) return@LaunchedEffect
+        if (heroRatingsCache.containsKey(settledRatingsKey)) return@LaunchedEffect
         // 缓存命中直接显示；没缓存先等停稳再查，快速滑过的不发请求
         RatingLookup.cached(name, settledVideo.en, settledVideo.year)?.let { cached ->
-            heroRatings = settledRatingsKey to cached
+            heroRatingsCache[settledRatingsKey] = cached
             return@LaunchedEffect
         }
         delay(HERO_RATINGS_SETTLE_DELAY_MS)
-        val result = RatingLookup.lookup(name, settledVideo.en, settledVideo.year)
-        heroRatings = settledRatingsKey to result
+        heroRatingsCache[settledRatingsKey] =
+            RatingLookup.lookup(name, settledVideo.en, settledVideo.year)
     }
-    val currentRatingsKey = listOf(
-        current.name.orEmpty(),
-        current.en.orEmpty(),
-        current.year.toString(),
-    ).joinToString("|")
-    val currentRatings = heroRatings?.takeIf { it.first == currentRatingsKey }?.second
     val settledPic = settledVideo.pic
     val heroSize = rememberHeroImageSizes().poster
     val settledTmdbPath = if (settledVideo.sourceKey == TMDB_SOURCE_KEY) {
@@ -242,17 +253,34 @@ fun HeroSpotlight(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .animateContentSize(tween(200))
-                .padding(bottom = 12.dp),
+                .fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            HeroSpotlightCaption(video = current, ratings = currentRatings)
-            if (count > 1) {
-                HeroSpotlightDots(
-                    count = count,
-                    selected = pagerState.currentPage % count,
-                )
+            // 换片时信息区整体淡入淡出（高度恒定），不硬切、不跳
+            Crossfade(
+                targetState = current,
+                animationSpec = tween(250),
+                label = "heroCaption",
+            ) { video ->
+                val key = listOf(
+                    video.name.orEmpty(),
+                    video.en.orEmpty(),
+                    video.year.toString(),
+                ).joinToString("|")
+                HeroSpotlightCaption(video = video, ratings = heroRatingsCache[key])
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(HeroDotsSlotHeight),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                if (count > 1) {
+                    HeroSpotlightDots(
+                        count = count,
+                        selected = pagerState.currentPage % count,
+                    )
+                }
             }
         }
     }
@@ -261,92 +289,164 @@ fun HeroSpotlight(
 /**
  * 海报下部信息区（仿参考截图分布）：艺术字标题 → 分级+评分徽章 → 两行简介，
  * 指示点在调用处紧随其后。有 TMDB 官方 logo 就显示艺术字图，没有回退粗体文字标题；
- * 简介优先 TMDB overview，其次源自带 des，都没有就不显示这一行。
+ * 简介优先 TMDB overview，其次源自带 des。三个槽位高度恒定，异步数据只淡入不改布局。
  */
 @Composable
 private fun HeroSpotlightCaption(video: Movie.Video, ratings: RatingLookup.Result?) {
-    val logoPath = ratings?.logoPath
-    // logo 图加载失败时回退文字标题，别留空白
-    var logoFailed by remember(logoPath) { mutableStateOf(false) }
-    if (!logoPath.isNullOrEmpty() && !logoFailed) {
-        HeroSpotlightLogoTitle(
-            title = video.name ?: "",
-            logoPath = logoPath,
-            onError = { logoFailed = true },
-        )
-    } else {
-        Text(
-            text = video.name ?: "",
-            style = MaterialTheme.typography.headlineSmall.copy(
-                shadow = Shadow(
-                    color = Color.Black.copy(alpha = 0.55f),
-                    offset = Offset(0f, 2f),
-                    blurRadius = 6f,
-                ),
-            ),
-            fontWeight = FontWeight(800),
-            color = MaterialTheme.colorScheme.onSurface,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+    val scalePercent by HomeSettings.ratingBadgeScalePercentFlow.collectAsStateWithLifecycle()
+    val artTitle by HomeSettings.artTitleFlow.collectAsStateWithLifecycle()
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        // 标题槽：固定 64dp。先显示文字标题，logo 加载成功后在同一槽位淡入替换，
+        // 两者永不同时显示（不重叠），高度不变。
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 24.dp, end = 24.dp),
-        )
-    }
-    if (ratings != null && (ratings.badges.isNotEmpty() || !ratings.ageRating.isNullOrEmpty())) {
-        RatingBadgesRow(
-            badges = ratings.badges,
-            ageRating = ratings.ageRating,
-            modifier = Modifier.padding(top = 8.dp, start = 16.dp, end = 16.dp),
-        )
-    } else {
-        val rating = ratingBadgeText(video.note)
-        if (!rating.isNullOrBlank()) {
-            Text(
-                text = if (rating != video.note?.trim()) stringResource(R.string.detail_rating, rating) else rating,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp, start = 24.dp, end = 24.dp),
+                .height(HeroTitleSlotHeight),
+            contentAlignment = Alignment.Center,
+        ) {
+            // 艺术字开关关时忽略 logo 结果，只显示普通文字标题，槽位高度不变
+            val logoPath = if (artTitle) ratings?.logoPath else null
+            var logoLoaded by remember(logoPath) { mutableStateOf(false) }
+            var logoFailed by remember(logoPath) { mutableStateOf(false) }
+            val logoAlpha by animateFloatAsState(
+                targetValue = if (logoLoaded && !logoFailed) 1f else 0f,
+                animationSpec = tween(300),
+                label = "heroLogoAlpha",
             )
+            if (logoAlpha < 1f) {
+                Text(
+                    text = video.name ?: "",
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        shadow = Shadow(
+                            color = Color.Black.copy(alpha = 0.55f),
+                            offset = Offset(0f, 2f),
+                            blurRadius = 6f,
+                        ),
+                    ),
+                    fontWeight = FontWeight(800),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .alpha(1f - logoAlpha)
+                        .padding(start = 24.dp, end = 24.dp),
+                )
+            }
+            if (!logoPath.isNullOrEmpty() && !logoFailed) {
+                HeroSpotlightLogoTitle(
+                    title = video.name ?: "",
+                    logoPath = logoPath,
+                    onSuccess = { logoLoaded = true },
+                    onError = { logoFailed = true },
+                    modifier = Modifier.alpha(logoAlpha),
+                )
+            }
         }
-    }
-    val overview = ratings?.overview?.takeIf { it.isNotBlank() }
-        ?: cleanHeroOverview(video.des)
-    if (!overview.isNullOrBlank()) {
-        Text(
-            text = overview,
-            style = MaterialTheme.typography.bodyMedium.copy(
-                shadow = Shadow(
-                    color = Color.Black.copy(alpha = 0.55f),
-                    offset = Offset(0f, 1f),
-                    blurRadius = 4f,
-                ),
-            ),
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f),
-            textAlign = TextAlign.Start,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
+        // 徽章槽：固定高度预留。徽章没到时显示 note 评分（同槽居中），
+        // 徽章到了淡入替换 note，两者不叠加；都没有也占位不塌陷。
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .height(heroBadgesSlotHeight(scalePercent))
+                .padding(top = 8.dp),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            val hasBadges = ratings != null &&
+                (ratings.badges.isNotEmpty() || !ratings.ageRating.isNullOrEmpty())
+            val badgesAlpha by animateFloatAsState(
+                targetValue = if (hasBadges) 1f else 0f,
+                animationSpec = tween(300),
+                label = "heroBadgesAlpha",
+            )
+            if (!hasBadges) {
+                val rating = ratingBadgeText(video.note)
+                if (!rating.isNullOrBlank()) {
+                    Text(
+                        text = if (rating != video.note?.trim()) {
+                            stringResource(R.string.detail_rating, rating)
+                        } else {
+                            rating
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .alpha(1f - badgesAlpha)
+                            .padding(start = 24.dp, end = 24.dp),
+                    )
+                }
+            }
+            if (hasBadges) {
+                RatingBadgesRow(
+                    badges = ratings!!.badges,
+                    ageRating = ratings.ageRating,
+                    modifier = Modifier
+                        .alpha(badgesAlpha)
+                        .padding(start = 16.dp, end = 16.dp),
+                )
+            }
+        }
+        // 简介槽：固定两行高度。没简介也占位，简介到了只淡入。
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(HeroOverviewSlotHeight)
                 .padding(top = 8.dp, start = 20.dp, end = 20.dp),
-        )
+            contentAlignment = Alignment.TopStart,
+        ) {
+            val overview = ratings?.overview?.takeIf { it.isNotBlank() }
+                ?: cleanHeroOverview(video.des)
+            val overviewAlpha by animateFloatAsState(
+                targetValue = if (!overview.isNullOrBlank()) 1f else 0f,
+                animationSpec = tween(300),
+                label = "heroOverviewAlpha",
+            )
+            if (!overview.isNullOrBlank()) {
+                Text(
+                    text = overview,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        lineHeight = MaterialTheme.typography.bodyMedium.fontSize * 1.45f,
+                        shadow = Shadow(
+                            color = Color.Black.copy(alpha = 0.55f),
+                            offset = Offset(0f, 1f),
+                            blurRadius = 4f,
+                        ),
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f),
+                    textAlign = TextAlign.Start,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .alpha(overviewAlpha),
+                )
+            }
+        }
     }
 }
 
 /** 艺术字标题：TMDB 官方 logo 图居中显示，底层垫一层黑色剪影当阴影，压亮海报也可读。 */
 @Composable
-private fun HeroSpotlightLogoTitle(title: String, logoPath: String, onError: () -> Unit = {}) {
+private fun HeroSpotlightLogoTitle(
+    title: String,
+    logoPath: String,
+    onSuccess: () -> Unit = {},
+    onError: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
     val model = TmdbImages.logoUrl(logoPath)
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth(0.72f)
-            .height(64.dp),
+            .height(HeroTitleSlotHeight),
         contentAlignment = Alignment.Center,
     ) {
         AsyncImage(
@@ -362,6 +462,7 @@ private fun HeroSpotlightLogoTitle(title: String, logoPath: String, onError: () 
             model = model,
             contentDescription = title,
             contentScale = ContentScale.Fit,
+            onSuccess = { onSuccess() },
             onError = { onError() },
             modifier = Modifier.fillMaxSize(),
         )

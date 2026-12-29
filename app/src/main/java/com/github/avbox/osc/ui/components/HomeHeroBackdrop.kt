@@ -11,8 +11,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
@@ -75,6 +77,33 @@ internal fun HomeHeroBackdrop(
                 )
             }
         }
+        // 第二层氛围光晕：顶部柔光 + 底部主色晕染，叠在模糊海报层之上（纯渐变绘制，无额外模糊开销）
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.14f),
+                                Color.Transparent,
+                            ),
+                            center = Offset(size.width / 2f, 0f),
+                            radius = size.width * 1.1f,
+                        ),
+                    )
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                scrimColor.copy(alpha = 0.35f),
+                                Color.Transparent,
+                            ),
+                            center = Offset(size.width / 2f, size.height),
+                            radius = size.width * 1.3f,
+                        ),
+                    )
+                },
+        )
         Box(
             modifier = Modifier
                 .fillMaxSize()

@@ -43,6 +43,11 @@ import kotlin.math.roundToInt
 private const val DecodeHard = "硬解码" // i18n: keep
 private const val DecodeSoft = "软解码" // i18n: keep
 
+/**
+ * 播放器设置页：照参考图分组卡片式（分组小标题 + 一张深色圆角卡装整组行）。
+ * 分组：内核与画面 / 解码与输出 / 预载与缓存 / 播放行为。
+ * 现有选项全部保留，持久化键不变；参考图里我们没有的功能不造假开关。
+ */
 @Composable
 fun PlaySettingsScreen(onNavigateBack: () -> Unit) {
     val config = PlaybackSettingsState.config
@@ -55,8 +60,8 @@ fun PlaySettingsScreen(onNavigateBack: () -> Unit) {
     AppTopBarScaffold(
         titleContent = {
             Text(
-                text = stringResource(R.string.settings_play),
-                style = MaterialTheme.typography.headlineSmall,
+                text = stringResource(R.string.settings_player_page_title),
+                style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onSurface,
             )
         },
@@ -73,23 +78,23 @@ fun PlaySettingsScreen(onNavigateBack: () -> Unit) {
         ) {
             Spacer(Modifier.height(topPad + 8.dp))
 
-            val playerTypes = PlayerCatalog.all() // 自动/Media3/MPV/IJK/系统播放器 固定顺序
-            val currentPlayType = if (playerTypes.contains(config.playType)) config.playType else 6
+            val playerTypes = PlayerCatalog.all() // 自动/Media3/MPV/系统播放器 固定顺序
+            val currentPlayType = PlayerCatalog.normalize(config.playType)
+            // 解码方式/Anime4K 是 Media3 专属；自动模式先走 Media3，同样可改
+            val media3OptionsEnabled = currentPlayType == PlayerCatalog.TYPE_MEDIA3 ||
+                currentPlayType == PlayerCatalog.TYPE_AUTO
+
             SettingsGroup(title = stringResource(R.string.settings_group_play_picture)) {
-                SettingsCard(SettingsCardPosition.FIRST) {
+                SettingsCard(SettingsCardPosition.SINGLE) {
                     SettingsOptionMenuRow(
                         title = stringResource(R.string.settings_play_kernel),
-                        leadingIconRes = R.drawable.ic_play_kernel,
                         valueText = PlayerCatalog.name(currentPlayType),
                         options = playerTypes.map { PlayerCatalog.name(it) },
                         selectedIndex = playerTypes.indexOf(currentPlayType).coerceAtLeast(0),
                         onSelect = { idx -> PlaybackSettingsState.playType = playerTypes[idx] },
                     )
-                }
-                SettingsCard(SettingsCardPosition.MIDDLE) {
                     SettingsOptionMenuRow(
                         title = stringResource(R.string.settings_play_render),
-                        leadingIconRes = R.drawable.ic_play_render,
                         valueText = PlayerTextFormat.renderName(config.playRender),
                         options = listOf("SurfaceView", "TextureView"),
                         selectedIndex = 1 - config.playRender,
@@ -99,26 +104,36 @@ fun PlaySettingsScreen(onNavigateBack: () -> Unit) {
                             PlaybackSettingsState.playRender = render
                         },
                     )
-                }
-                SettingsCard(SettingsCardPosition.MIDDLE) {
-                    val scales = listOf(
-                        BasePlayerView.SCREEN_SCALE_DEFAULT to stringResource(R.string.common_default),
-                        BasePlayerView.SCREEN_SCALE_16_9 to "16:9",
-                        BasePlayerView.SCREEN_SCALE_4_3 to "4:3",
-                        BasePlayerView.SCREEN_SCALE_MATCH_PARENT to stringResource(R.string.player_scale_fill),
-                        BasePlayerView.SCREEN_SCALE_ORIGINAL to stringResource(R.string.player_scale_origin),
-                        BasePlayerView.SCREEN_SCALE_CENTER_CROP to stringResource(R.string.player_scale_crop),
-                    )
                     SettingsOptionMenuRow(
                         title = stringResource(R.string.settings_play_scale),
-                        leadingIconRes = R.drawable.ic_play_scale,
                         valueText = PlayerTextFormat.scaleName(config.playScale),
-                        options = scales.map { it.second },
-                        selectedIndex = scales.indexOfFirst { it.first == config.playScale },
-                        onSelect = { idx -> PlaybackSettingsState.playScale = scales[idx].first },
+                        options = listOf(
+                            stringResource(R.string.common_default),
+                            "16:9",
+                            "4:3",
+                            stringResource(R.string.player_scale_fill),
+                            stringResource(R.string.player_scale_origin),
+                            stringResource(R.string.player_scale_crop),
+                        ),
+                        selectedIndex = listOf(
+                            BasePlayerView.SCREEN_SCALE_DEFAULT,
+                            BasePlayerView.SCREEN_SCALE_16_9,
+                            BasePlayerView.SCREEN_SCALE_4_3,
+                            BasePlayerView.SCREEN_SCALE_MATCH_PARENT,
+                            BasePlayerView.SCREEN_SCALE_ORIGINAL,
+                            BasePlayerView.SCREEN_SCALE_CENTER_CROP,
+                        ).indexOf(config.playScale).coerceAtLeast(0),
+                        onSelect = { idx ->
+                            PlaybackSettingsState.playScale = listOf(
+                                BasePlayerView.SCREEN_SCALE_DEFAULT,
+                                BasePlayerView.SCREEN_SCALE_16_9,
+                                BasePlayerView.SCREEN_SCALE_4_3,
+                                BasePlayerView.SCREEN_SCALE_MATCH_PARENT,
+                                BasePlayerView.SCREEN_SCALE_ORIGINAL,
+                                BasePlayerView.SCREEN_SCALE_CENTER_CROP,
+                            )[idx]
+                        },
                     )
-                }
-                SettingsCard(SettingsCardPosition.MIDDLE) {
                     val codec = config.exoDecode
                     val decodeLabels = listOf(
                         stringResource(R.string.player_decode_hard),
@@ -126,27 +141,23 @@ fun PlaySettingsScreen(onNavigateBack: () -> Unit) {
                     )
                     SettingsOptionMenuRow(
                         title = stringResource(R.string.settings_play_decode),
-                        leadingIconRes = R.drawable.ic_play_decode,
                         valueText = when (codec) {
                             DecodeSoft -> decodeLabels[1]
                             DecodeHard -> decodeLabels[0]
                             else -> codec
                         },
-                        enabled = currentPlayType == 2,
+                        enabled = media3OptionsEnabled,
                         options = decodeLabels,
                         selectedIndex = if (codec == DecodeSoft) 1 else 0,
                         onSelect = { idx -> PlaybackSettingsState.exoDecode = if (idx == 1) DecodeSoft else DecodeHard },
                     )
-                }
-                SettingsCard(SettingsCardPosition.LAST) {
                     val tiers = Anime4kTier.entries
                     val labels = tiers.map { stringResource(it.labelRes) }
                     val selected = tiers.indexOfFirst { it.name == config.anime4kTier }.coerceAtLeast(0)
                     SettingsOptionMenuRow(
                         title = stringResource(R.string.settings_play_anime4k),
-                        leadingIconRes = R.drawable.ic_play_anime4k,
                         valueText = labels[selected],
-                        enabled = currentPlayType == 2,
+                        enabled = media3OptionsEnabled,
                         options = labels,
                         selectedIndex = selected,
                         onSelect = { idx -> PlaybackSettingsState.anime4kTier = tiers[idx].name },
@@ -156,11 +167,10 @@ fun PlaySettingsScreen(onNavigateBack: () -> Unit) {
 
             Spacer(Modifier.height(28.dp))
 
-            SettingsGroup(title = stringResource(R.string.settings_group_play_behavior)) {
-                SettingsCard(SettingsCardPosition.FIRST) {
+            SettingsGroup(title = stringResource(R.string.settings_group_decode_output)) {
+                SettingsCard(SettingsCardPosition.SINGLE) {
                     SettingsSwitchRow(
                         title = stringResource(R.string.settings_play_kernel_prewarm),
-                        leadingIconRes = R.drawable.ic_play_prewarm,
                         subtitle = stringResource(R.string.settings_play_kernel_prewarm_subtitle),
                         checked = config.kernelPrewarm,
                         onCheckedChange = { checked ->
@@ -172,33 +182,18 @@ fun PlaySettingsScreen(onNavigateBack: () -> Unit) {
                             }
                         },
                     )
-                }
-                SettingsCard(SettingsCardPosition.MIDDLE) {
                     SettingsSwitchRow(
                         title = stringResource(R.string.settings_play_tunnel),
-                        leadingIconRes = R.drawable.ic_play_tunnel,
                         checked = config.playTunnel,
                         onCheckedChange = { checked ->
                             if (checked && config.playRender != 1) PlaybackSettingsState.playRender = 1
                             PlaybackSettingsState.playTunnel = checked
                         },
                     )
-                }
-                SettingsCard(SettingsCardPosition.MIDDLE) {
                     SettingsSwitchRow(
                         title = stringResource(R.string.settings_play_prefer_aac),
-                        leadingIconRes = R.drawable.ic_play_aac,
                         checked = config.preferAac,
                         onCheckedChange = { PlaybackSettingsState.preferAac = it },
-                    )
-                }
-                SettingsCard(SettingsCardPosition.LAST) {
-                    SettingsSwitchRow(
-                        title = stringResource(R.string.settings_music_page),
-                        leadingIconRes = R.drawable.ic_music_page,
-                        subtitle = stringResource(R.string.settings_music_page_subtitle),
-                        checked = UiSettingsState.config.musicAutoOpenPage,
-                        onCheckedChange = { UiSettingsState.musicAutoOpenPage = it },
                     )
                 }
             }
@@ -206,19 +201,15 @@ fun PlaySettingsScreen(onNavigateBack: () -> Unit) {
             Spacer(Modifier.height(28.dp))
 
             SettingsGroup(title = stringResource(R.string.settings_group_preload_cache)) {
-                SettingsCard(SettingsCardPosition.FIRST) {
+                SettingsCard(SettingsCardPosition.SINGLE) {
                     SettingsSwitchRow(
                         title = stringResource(R.string.preload_next_episode),
-                        leadingIconRes = R.drawable.ic_preload_next,
                         subtitle = stringResource(R.string.preload_next_episode_subtitle),
                         checked = config.preloadNextEpisode,
                         onCheckedChange = { PlaybackSettingsState.preloadNextEpisode = it },
                     )
-                }
-                SettingsCard(SettingsCardPosition.MIDDLE) {
                     SettingsSliderRow(
                         title = stringResource(R.string.preload_duration),
-                        leadingIconRes = R.drawable.ic_preload_duration,
                         value = sliderPreloadDuration.toFloat(),
                         valueText = "${sliderPreloadDuration}s",
                         valueRange = 20f..120f,
@@ -230,20 +221,14 @@ fun PlaySettingsScreen(onNavigateBack: () -> Unit) {
                             }
                         },
                     )
-                }
-                SettingsCard(SettingsCardPosition.MIDDLE) {
                     SettingsSwitchRow(
                         title = stringResource(R.string.preload_play_cache),
-                        leadingIconRes = R.drawable.ic_play_cache,
                         subtitle = stringResource(R.string.preload_play_cache_subtitle),
                         checked = config.playCache,
                         onCheckedChange = { PlaybackSettingsState.playCache = it },
                     )
-                }
-                SettingsCard(SettingsCardPosition.LAST) {
                     SettingsSliderRow(
                         title = stringResource(R.string.preload_cache_size),
-                        leadingIconRes = R.drawable.ic_cache_size,
                         value = sliderCacheSize.toFloat(),
                         valueText = if (sliderCacheSize >= 1024) "%.1fGB".format(sliderCacheSize / 1024f) else "${sliderCacheSize}MB",
                         valueRange = 128f..4096f,
@@ -254,6 +239,19 @@ fun PlaySettingsScreen(onNavigateBack: () -> Unit) {
                                 PlaybackSettingsState.exoCacheSizeMb = sliderCacheSize
                             }
                         },
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(28.dp))
+
+            SettingsGroup(title = stringResource(R.string.settings_group_play_behavior)) {
+                SettingsCard(SettingsCardPosition.SINGLE) {
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.settings_music_page),
+                        subtitle = stringResource(R.string.settings_music_page_subtitle),
+                        checked = UiSettingsState.config.musicAutoOpenPage,
+                        onCheckedChange = { UiSettingsState.musicAutoOpenPage = it },
                     )
                 }
             }

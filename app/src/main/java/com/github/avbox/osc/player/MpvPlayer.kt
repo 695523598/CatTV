@@ -12,12 +12,19 @@ import com.github.avbox.osc.player.core.TrackInfo
 import com.github.avbox.osc.player.core.TrackInfoBean
 import com.github.avbox.osc.util.AppLog
 import dev.jdtech.mpv.MPVLib
+import java.io.File
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * MPV 内核：基于 libmpv-android（dev.jdtech.mpv:libmpv）。
- * 接入现有 KernelPlayer 抽象，控制层（播放/暂停/seek/倍速/音轨/字幕轨）走同一套接口。
- * MPV 自带解码与字幕渲染，Anime4K/隧道等 Media3 专属功能在此内核下不生效（降级不崩）。
+ * MPV 内核：libmpv（io.github.midasvo:libmpv，Kotlin 包名仍为 dev.jdtech.mpv）。
+ *
+ * 初始化顺序照上游 mpv-android BaseMPVView / libmpv README：
+ * create -> init 前选项（config-dir/缓存目录/gpu-context/hwdec）-> init
+ * -> attachSurface -> force-window=yes -> vo=gpu -> loadfile。
+ * 旧实现把 vo=gpu 放在 init 前、没有 force-window、surfaceCreated/surfaceChanged
+ * 每次都重复 attachSurface，是真机闪退的主要嫌疑；这里对同一 Surface 去重，
+ * 换 Surface 先按上游顺序 vo=null/force-window=no/detach 再 attach。
+ * 所有 native 调用都兜底：初始化或加载失败走 onError，上层自动回退 Media3，绝不闪退。
  */
 class MpvPlayer(context: Context) : KernelPlayer(), MPVLib.EventObserver {
 
@@ -26,13 +33,16 @@ class MpvPlayer(context: Context) : KernelPlayer(), MPVLib.EventObserver {
     private val stateMachine = PlaybackStateMachine()
 
     private var mpv: MPVLib? = null
-    private var surface: Surface? = null
+    private var initialized = false
+    private var pendingSurface: Surface? = null
+    private var attachedSurface: Surface? = null
     private var dataSource: String? = null
     private var headers: Map<String, String>? = null
     private var prepared = false
     private var pendingSpeed = 1f
     private var looping = false
-    private var released = false
+    @Volatile private var released = false
+    private var errorReported = false
 
     override val playState: PlayState
         get() = stateMachine.currentState
@@ -41,75 +51,100 @@ class MpvPlayer(context: Context) : KernelPlayer(), MPVLib.EventObserver {
         get() = stateMachine.state
 
     override fun initPlayer() {
+        if (mpv != null && initialized) return
         released = false
+        errorReported = false
         try {
             val lib = MPVLib.create(appContext)
             if (lib == null) {
-                AppLog.e("echo-mpv create failed")
-                stateMachine.onError()
-                playerEventListener?.onError()
+                reportError("create returned null")
                 return
             }
             mpv = lib
-            // 渲染与硬解：gpu + android 上下文，mediacodec-copy 兼容性最好
-            lib.setOptionString("vo", "gpu")
+            val configDir = File(appContext.filesDir, "mpv").apply { mkdirs() }
+            lib.setOptionString("config", "no")
+            lib.setOptionString("config-dir", configDir.absolutePath)
+            lib.setOptionString("gpu-shader-cache-dir", appContext.cacheDir.absolutePath)
+            lib.setOptionString("icc-cache-dir", appContext.cacheDir.absolutePath)
             lib.setOptionString("gpu-context", "android")
-            lib.setOptionString("hwdec", "mediacodec-copy")
+            lib.setOptionString("hwdec", "mediacodec")
             lib.setOptionString("ao", "audiotrack")
             lib.setOptionString("keep-open", "yes")
             lib.setOptionString("input-default-bindings", "no")
-            lib.requestLogMessages("warn")
+            // mpv 0.42 起 https 默认走 libcurl 且 tls-verify=yes、库内无 CA 包，
+            // 不关掉会让 https 源全部加载失败；回退 FFmpeg 网络与旧行为一致
+            runCatching { lib.setOptionString("curl-enabled", "no") }
+            runCatching { lib.setOptionString("tls-verify", "no") }
+            runCatching { lib.requestLogMessages("warn") }
             lib.addObserver(this)
             lib.init()
-            surface?.let { if (it.isValid) lib.attachSurface(it) }
-            lib.observeProperty("pause", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
-            lib.observeProperty("paused-for-cache", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
+            initialized = true
+            runCatching { lib.setOptionString("force-window", "no") }
+            runCatching { lib.setOptionString("idle", "once") }
+            runCatching { lib.observeProperty("pause", MPVLib.MpvFormat.MPV_FORMAT_FLAG) }
+            runCatching { lib.observeProperty("paused-for-cache", MPVLib.MpvFormat.MPV_FORMAT_FLAG) }
+            pendingSurface?.let { attachSurfaceInternal(it) }
             AppLog.i("echo-mpv init ok")
         } catch (t: Throwable) {
-            // native 库加载失败（架构/16KB 页等）时走错误回调，上层回退 Media3
-            AppLog.e("echo-mpv init exception: " + t.message)
-            stateMachine.onError()
-            playerEventListener?.onError()
+            reportError("init exception: ${t.message}")
+            destroyQuietly()
         }
+    }
+
+    private fun reportError(reason: String) {
+        AppLog.e("echo-mpv error: $reason")
+        if (errorReported || released) return
+        errorReported = true
+        stateMachine.onError()
+        playerEventListener?.onError()
     }
 
     override fun setDataSource(path: String, headers: Map<String, String>?) {
         dataSource = path
         this.headers = headers
         prepared = false
+        errorReported = false
         stateMachine.onContentReplaced()
     }
 
     override fun prepareAsync() {
-        val lib = mpv ?: run {
-            stateMachine.onError()
-            playerEventListener?.onError()
+        val lib = mpv
+        if (lib == null || !initialized) {
+            reportError("prepare before init")
             return
         }
         val url = dataSource ?: return
         stateMachine.onPrepareRequested()
-        // 请求头：mpv 用 http-header-fields 选项，逗号分隔的 "K: V" 列表
-        val headerFields = headers?.entries
-            ?.filter { it.key.isNotBlank() }
-            ?.joinToString(",") { "${it.key}: ${it.value}" }
-            .orEmpty()
-        runCatching { lib.setPropertyString("http-header-fields", headerFields) }
-        runCatching { lib.setPropertyString("user-agent", headers?.get("User-Agent") ?: "Mozilla/5.0") }
-        if (startPosition > 0) {
-            runCatching { lib.setPropertyDouble("start", startPosition / 1000.0) }
-            markStartPositionApplied()
-        }
-        runCatching { lib.setPropertyBoolean("pause", false) }
-        runCatching { lib.command(arrayOf("loadfile", url)) }
-            .onFailure {
-                stateMachine.onError()
-                playerEventListener?.onError()
+        try {
+            val headerFields = headers?.entries
+                ?.filter { it.key.isNotBlank() && !it.key.equals("User-Agent", ignoreCase = true) }
+                ?.joinToString(",") { "${it.key}: ${it.value.replace("\\", "\\\\").replace(",", "\\,")}" }
+                .orEmpty()
+            runCatching { lib.setPropertyString("http-header-fields", headerFields) }
+            runCatching {
+                lib.setPropertyString(
+                    "user-agent",
+                    headers?.entries?.firstOrNull { it.key.equals("User-Agent", true) }?.value
+                        ?: "Mozilla/5.0",
+                )
             }
+            if (startPosition > 0) {
+                runCatching { lib.setPropertyDouble("start", startPosition / 1000.0) }
+                markStartPositionApplied()
+            } else {
+                runCatching { lib.setPropertyString("start", "none") }
+            }
+            runCatching { lib.setPropertyDouble("speed", pendingSpeed.toDouble()) }
+            runCatching { lib.setPropertyBoolean("pause", false) }
+            lib.command(arrayOf("loadfile", url))
+        } catch (t: Throwable) {
+            reportError("loadfile exception: ${t.message}")
+        }
     }
 
     override fun start(): Boolean {
         val lib = mpv ?: return false
-        if (!stateMachine.currentState.isInPlaybackState) return false
+        if (!initialized || !stateMachine.currentState.isInPlaybackState) return false
         runCatching { lib.setPropertyBoolean("pause", false) }
         stateMachine.onPlayRequested()
         playerEventListener?.onKernelPlayStateChanged()
@@ -118,7 +153,7 @@ class MpvPlayer(context: Context) : KernelPlayer(), MPVLib.EventObserver {
 
     override fun pause(): Boolean {
         val lib = mpv ?: return false
-        if (!stateMachine.currentState.isInPlaybackState) return false
+        if (!initialized || !stateMachine.currentState.isInPlaybackState) return false
         runCatching { lib.setPropertyBoolean("pause", true) }
         stateMachine.onPauseRequested()
         playerEventListener?.onKernelPlayStateChanged()
@@ -127,7 +162,7 @@ class MpvPlayer(context: Context) : KernelPlayer(), MPVLib.EventObserver {
 
     override fun stop(): Boolean {
         val lib = mpv ?: return false
-        runCatching { lib.command(arrayOf("stop")) }
+        if (initialized) runCatching { lib.command(arrayOf("stop")) }
         stateMachine.onStopRequested()
         return true
     }
@@ -138,32 +173,45 @@ class MpvPlayer(context: Context) : KernelPlayer(), MPVLib.EventObserver {
 
     override fun reset() {
         prepared = false
-        runCatching { mpv?.command(arrayOf("stop")) }
+        if (initialized) runCatching { mpv?.command(arrayOf("stop")) }
         stateMachine.onReset()
     }
 
     override fun release() {
         released = true
+        destroyQuietly()
+        prepared = false
+        pendingSurface = null
+        stateMachine.onReset()
+    }
+
+    private fun destroyQuietly() {
         val lib = mpv
         mpv = null
+        val wasInitialized = initialized
+        initialized = false
+        attachedSurface = null
         if (lib != null) {
             runCatching { lib.removeObserver(this) }
-            runCatching { lib.detachSurface() }
+            if (wasInitialized) {
+                runCatching { lib.setPropertyString("vo", "null") }
+                runCatching { lib.setOptionString("force-window", "no") }
+                runCatching { lib.detachSurface() }
+            }
             runCatching { lib.destroy() }
         }
-        prepared = false
-        stateMachine.onReset()
     }
 
     override val isPlaying: Boolean
         get() {
             val lib = mpv ?: return false
-            if (!prepared) return false
+            if (!initialized || !prepared) return false
             val paused = runCatching { lib.getPropertyBoolean("pause") }.getOrNull() ?: true
             return !paused
         }
 
     override fun seekTo(time: Long) {
+        if (!initialized) return
         if (stateMachine.currentState == PlayState.PAUSED) {
             stateMachine.onSeekWhilePaused()
         }
@@ -174,68 +222,106 @@ class MpvPlayer(context: Context) : KernelPlayer(), MPVLib.EventObserver {
 
     override val currentPosition: Long
         get() {
+            if (!initialized) return 0L
             val pos = runCatching { mpv?.getPropertyDouble("time-pos") }.getOrNull() ?: return 0L
             return (pos * 1000).toLong().coerceAtLeast(0L)
         }
 
     override val duration: Long
         get() {
+            if (!initialized) return 0L
             val dur = runCatching { mpv?.getPropertyDouble("duration") }.getOrNull() ?: return 0L
             return (dur * 1000).toLong().coerceAtLeast(0L)
         }
 
     override val bufferedPercentage: Int
         get() {
+            if (!initialized) return 0
             val value = runCatching { mpv?.getPropertyDouble("cache-buffering-state") }.getOrNull()
             return value?.toInt()?.coerceIn(0, 100) ?: 0
         }
 
     override fun setSurface(surface: Surface?) {
-        this.surface = surface
-        val lib = mpv ?: return
-        if (surface != null && surface.isValid) {
-            runCatching { lib.attachSurface(surface) }
-        } else {
-            runCatching { lib.detachSurface() }
+        if (surface == null || !surface.isValid) {
+            pendingSurface = null
+            detachSurfaceInternal()
+            return
         }
+        pendingSurface = surface
+        if (initialized) attachSurfaceInternal(surface)
     }
 
     override fun setDisplay(holder: SurfaceHolder?) {
+        // surfaceCreated/surfaceChanged 都会走到这里；同一 Surface 在内部去重
         setSurface(holder?.surface)
     }
 
     override fun clearDisplay() {
-        surface = null
-        runCatching { mpv?.detachSurface() }
+        pendingSurface = null
+        detachSurfaceInternal()
     }
 
     override fun detachVideoSurface() {
-        runCatching { mpv?.detachSurface() }
+        pendingSurface = null
+        detachSurfaceInternal()
+    }
+
+    private fun attachSurfaceInternal(surface: Surface) {
+        val lib = mpv ?: return
+        if (!initialized || !surface.isValid) return
+        if (attachedSurface === surface) return
+        try {
+            if (attachedSurface != null) {
+                runCatching { lib.setPropertyString("vo", "null") }
+                runCatching { lib.setOptionString("force-window", "no") }
+                runCatching { lib.detachSurface() }
+                attachedSurface = null
+            }
+            lib.attachSurface(surface)
+            attachedSurface = surface
+            runCatching { lib.setOptionString("force-window", "yes") }
+            runCatching { lib.setPropertyString("vo", "gpu") }
+        } catch (t: Throwable) {
+            attachedSurface = null
+            reportError("attachSurface exception: ${t.message}")
+        }
+    }
+
+    private fun detachSurfaceInternal() {
+        val lib = mpv ?: return
+        if (!initialized || attachedSurface == null) return
+        attachedSurface = null
+        runCatching { lib.setPropertyString("vo", "null") }
+        runCatching { lib.setOptionString("force-window", "no") }
+        runCatching { lib.detachSurface() }
     }
 
     override fun setVolume(leftVolume: Float, rightVolume: Float) {
+        if (!initialized) return
         val volume = ((leftVolume + rightVolume) / 2f * 100f).coerceIn(0f, 100f)
         runCatching { mpv?.setPropertyDouble("volume", volume.toDouble()) }
     }
 
     override fun setLooping(isLooping: Boolean) {
         looping = isLooping
+        if (!initialized) return
         runCatching { mpv?.setPropertyString("loop-file", if (isLooping) "inf" else "no") }
     }
 
     override fun setOptions() {
-        // MPV 选项已在 initPlayer 设置；这里同步倍速/循环的待生效值
+        if (!initialized) return
         runCatching { mpv?.setPropertyDouble("speed", pendingSpeed.toDouble()) }
         setLooping(looping)
     }
 
     override fun setSpeed(speed: Float) {
         pendingSpeed = speed
+        if (!initialized) return
         runCatching { mpv?.setPropertyDouble("speed", speed.toDouble()) }
     }
 
     override val speed: Float
-        get() = runCatching { mpv?.getPropertyDouble("speed") }.getOrNull()?.toFloat() ?: pendingSpeed
+        get() = pendingSpeed
 
     override val tcpSpeed: Long
         get() = 0L
@@ -243,6 +329,7 @@ class MpvPlayer(context: Context) : KernelPlayer(), MPVLib.EventObserver {
     override fun getTrackInfo(): TrackInfo {
         val info = TrackInfo()
         val lib = mpv ?: return info
+        if (!initialized) return info
         val count = runCatching { lib.getPropertyInt("track-list/count") }.getOrNull() ?: return info
         for (i in 0 until count) {
             val type = runCatching { lib.getPropertyString("track-list/$i/type") }.getOrNull() ?: continue
@@ -258,15 +345,15 @@ class MpvPlayer(context: Context) : KernelPlayer(), MPVLib.EventObserver {
             bean.name = listOfNotNull(title, lang).joinToString(" ").ifEmpty { "$type $id" }
             when (type) {
                 "audio" -> {
-                    bean.type = 1 // C.TRACK_TYPE_AUDIO
+                    bean.type = 1
                     info.addAudio(bean)
                 }
                 "video" -> {
-                    bean.type = 2 // C.TRACK_TYPE_VIDEO
+                    bean.type = 2
                     info.addVideo(bean)
                 }
                 "sub" -> {
-                    bean.type = 3 // C.TRACK_TYPE_TEXT
+                    bean.type = 3
                     info.addSubtitle(bean)
                 }
             }
@@ -276,7 +363,7 @@ class MpvPlayer(context: Context) : KernelPlayer(), MPVLib.EventObserver {
 
     override fun setTrack(track: TrackInfoBean?) {
         val lib = mpv ?: return
-        if (track == null) return
+        if (!initialized || track == null) return
         val property = when (track.type) {
             1 -> "aid"
             2 -> "vid"
@@ -285,8 +372,6 @@ class MpvPlayer(context: Context) : KernelPlayer(), MPVLib.EventObserver {
         }
         runCatching { lib.setPropertyInt(property, track.trackId) }
     }
-
-    // ---- MPV 事件（native 线程回调，统一切回主线程） ----
 
     override fun event(eventId: Int) {
         mainHandler.post {
@@ -322,9 +407,7 @@ class MpvPlayer(context: Context) : KernelPlayer(), MPVLib.EventObserver {
                     }
                 }
                 MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_ERROR -> {
-                    AppLog.e("echo-mpv end-file error=$error")
-                    stateMachine.onError()
-                    playerEventListener?.onError()
+                    reportError("end-file error=$error")
                 }
             }
         }
@@ -357,6 +440,7 @@ class MpvPlayer(context: Context) : KernelPlayer(), MPVLib.EventObserver {
 
     private fun reportVideoSize() {
         val lib = mpv ?: return
+        if (!initialized) return
         val width = runCatching { lib.getPropertyInt("video-params/w") }.getOrNull() ?: 0
         val height = runCatching { lib.getPropertyInt("video-params/h") }.getOrNull() ?: 0
         if (width > 0 && height > 0) {

@@ -45,6 +45,7 @@ import com.github.avbox.osc.ui.components.CapsuleSegmentedButton
 import com.github.avbox.osc.ui.components.ProvideTmdbPosterLookup
 import com.github.avbox.osc.ui.components.SegmentOption
 import com.github.avbox.osc.ui.components.SegmentStyle
+import com.github.avbox.osc.util.HomeSettings
 import kotlinx.coroutines.flow.drop
 
 private enum class RecordsMode {
@@ -75,7 +76,15 @@ fun RecordsPage(
     val historyIncognito by historyVm.incognito.collectAsStateWithLifecycle()
     val collectItems by collectVm.items.collectAsStateWithLifecycle()
 
-    var mode by rememberSaveable { mutableStateOf(RecordsMode.History) }
+    var mode by rememberSaveable {
+        mutableStateOf(
+            if (HomeSettings.defaultStartPage == HomeSettings.DefaultStartPage.Collect) {
+                RecordsMode.Collect
+            } else {
+                RecordsMode.History
+            }
+        )
+    }
     val historyEdit by historyVm.editMode.collectAsStateWithLifecycle()
     val historySelected by historyVm.selected.collectAsStateWithLifecycle()
     val collectEdit by collectVm.editMode.collectAsStateWithLifecycle()

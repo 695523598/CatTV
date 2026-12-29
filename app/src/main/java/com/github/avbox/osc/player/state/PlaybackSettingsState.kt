@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.github.avbox.osc.player.effect.anime4k.Anime4kTier
+import com.github.avbox.osc.player.thirdparty.PlayerCatalog
 import com.github.avbox.osc.util.KVKeys
 import com.github.avbox.osc.util.KV
 
@@ -35,7 +36,7 @@ object PlaybackSettingsState {
     val config: PlaybackSettingsConfig get() = current
 
     private fun load(): PlaybackSettingsConfig = PlaybackSettingsConfig(
-        playType = KV.get(KVKeys.PLAY_TYPE, 6), // 默认自动
+        playType = PlayerCatalog.normalize(KV.get(KVKeys.PLAY_TYPE, 6)), // 默认自动；旧值 4=IJK 迁移到自动
         playRender = KV.get(KVKeys.PLAY_RENDER, 1),
         playScale = KV.get(KVKeys.PLAY_SCALE, 0),
         exoDecode = KV.get(KVKeys.EXO_DECODE, "硬解码"), // i18n: keep
@@ -58,8 +59,9 @@ object PlaybackSettingsState {
     var playType: Int
         get() = current.playType
         set(value) {
-            KV.put(KVKeys.PLAY_TYPE, value)
-            current = current.copy(playType = value)
+            val normalized = PlayerCatalog.normalize(value)
+            KV.put(KVKeys.PLAY_TYPE, normalized)
+            current = current.copy(playType = normalized)
         }
 
     var playRender: Int

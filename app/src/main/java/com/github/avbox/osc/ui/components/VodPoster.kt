@@ -36,6 +36,8 @@ import com.github.avbox.osc.bean.TMDB_SOURCE_KEY
 import com.github.avbox.osc.bean.TmdbPosterCache
 import com.github.avbox.osc.util.VodImages
 import com.github.avbox.osc.util.TmdbImages
+import com.github.avbox.osc.util.HomeSettings
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 private const val UnnamedPosterKey = "！"
 
@@ -135,9 +137,19 @@ internal fun VodPoster(
         null
     }
     val siteUrl = if (preferLarge) VodImages.largePosterUrl(pic) else pic
+    // 小海报刮削只影响列表/卡片小图（THUMB）；大海报/详情页保持原样。
+    // 开启：TMDB 小图优先；关闭：站点封面优先，缺图时才用 TMDB 补。
+    val smallPosterScrape by HomeSettings.smallPosterScrapeFlow.collectAsStateWithLifecycle()
+    val preferTmdb = preferLarge || smallPosterScrape
     var showFallback by remember(pic) { mutableStateOf(false) }
-    var posterUrl by remember(pic, siteUrl, tmdbUrl) {
-        mutableStateOf(tmdbUrl ?: siteUrl)
+    var posterUrl by remember(pic, siteUrl, tmdbUrl, preferTmdb) {
+        mutableStateOf(
+            if (preferTmdb) {
+                tmdbUrl ?: siteUrl
+            } else {
+                siteUrl?.takeIf { it.isNotEmpty() } ?: tmdbUrl
+            },
+        )
     }
     val context = LocalPlatformContext.current
     val request = remember(context, posterUrl, preferLarge) {
@@ -174,6 +186,8 @@ internal fun VodPoster(
                 if (state is AsyncImagePainter.State.Error) {
                     val fallback = when {
                         tmdbUrl != null && posterUrl == tmdbUrl -> siteUrl
+                        // 刮削关闭时站点封面加载失败，用 TMDB 补图
+                        !preferTmdb && tmdbUrl != null && posterUrl != tmdbUrl -> tmdbUrl
                         posterUrl != pic -> pic
                         else -> null
                     }

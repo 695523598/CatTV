@@ -132,7 +132,14 @@ private fun BootErrorDialog(msg: String) {
 private fun MainContent() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val pagerState = rememberPagerState(pageCount = { AppTab.entries.size })
+    val pagerState = rememberPagerState(
+        initialPage = when (HomeSettings.defaultStartPage) {
+            HomeSettings.DefaultStartPage.Collect -> AppTab.RECORDS.ordinal
+            HomeSettings.DefaultStartPage.Mine -> AppTab.SETTINGS.ordinal
+            else -> AppTab.HOME.ordinal
+        },
+        pageCount = { AppTab.entries.size },
+    )
     val homeViewModel: HomeViewModel = viewModel()
 
     LaunchedEffect(Unit) {
@@ -144,7 +151,7 @@ private fun MainContent() {
                 if (disabled.isNotEmpty()) {
                     Toast.makeText(context, context.getString(R.string.toast_source_auto_disabled), Toast.LENGTH_LONG).show()
                 }
-                if (UiSettingsState.config.defaultLoadLive) {
+                if (HomeSettings.defaultStartPage == HomeSettings.DefaultStartPage.Live) {
                     context.startActivity(Intent(context, LivePlayActivity::class.java))
                 }
             }

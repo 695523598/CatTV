@@ -141,6 +141,7 @@ fun SettingsRow(
     enabled: Boolean = true,
     iconRes: Int? = null,
     leadingIconRes: Int? = null,
+    leading: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
     Row(
@@ -158,6 +159,10 @@ fun SettingsRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         leadingIconRes?.let { RowLeadingIcon(it, enabled) }
+        if (leading != null) {
+            leading()
+            Spacer(Modifier.width(16.dp))
+        }
         if (iconRes != null) {
             SettingsIconBadge(iconRes, title)
             Spacer(Modifier.width(16.dp))

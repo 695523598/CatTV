@@ -157,6 +157,8 @@ fun HomePage(
     val sortLoadFailed by vm.sortLoadFailed.collectAsStateWithLifecycle()
     val homeLayout by HomeSettings.layoutFlow.collectAsStateWithLifecycle()
     val categoryStyle by HomeSettings.categoryStyleFlow.collectAsStateWithLifecycle()
+    val immersiveHero by HomeSettings.immersiveHeroFlow.collectAsStateWithLifecycle()
+    val dualAmbience by HomeSettings.dualAmbienceFlow.collectAsStateWithLifecycle()
     LaunchedEffect(homeLayout) { vm.onLayoutChanged() }
     LaunchedEffect(vm) {
         vm.pageErrorEvents.collect { msg ->
@@ -175,12 +177,14 @@ fun HomePage(
     var showSearchSettings by remember { mutableStateOf(false) }
     var backdropSeed by remember { mutableStateOf<Int?>(null) }
     var backdropPic by remember { mutableStateOf("") }
-    val heroBackdropEnabled = homeLayout == HomeSettings.HomeLayout.Horizontal &&
+    // 双层氛围背景关时不渲染模糊海报层，只剩主色单层背景，沉浸海报自带渐隐到主色
+    val heroBackdropEnabled = immersiveHero && dualAmbience &&
+        homeLayout == HomeSettings.HomeLayout.Horizontal &&
         homeHeroBackdropSupported
     val darkTheme = AppThemeState.isDark(isSystemInDarkTheme())
     val backdropContainer by animateColorAsState(
         targetValue = backdropSeed
-            ?.takeIf { homeLayout == HomeSettings.HomeLayout.Horizontal }
+            ?.takeIf { immersiveHero && homeLayout == HomeSettings.HomeLayout.Horizontal }
             ?.let { Color(HomeBackdrop.surfaceOf(it, darkTheme)) }
             ?: MaterialTheme.colorScheme.surfaceContainer,
         animationSpec = tween(600),
@@ -352,7 +356,7 @@ fun HomePage(
             ) {
                 item(key = "hero") {
                     when {
-                        rec.state == HomeViewModel.PartitionState.Ready && rec.videos.isNotEmpty() -> {
+                        immersiveHero && rec.state == HomeViewModel.PartitionState.Ready && rec.videos.isNotEmpty() -> {
                             ProvideTmdbPosterLookup(vm) {
                                 HeroSpotlight(
                                     videos = rec.videos.take(HomeViewModel.HERO_VIDEO_COUNT),
@@ -364,14 +368,14 @@ fun HomePage(
                                 )
                             }
                         }
-                        rec.state == HomeViewModel.PartitionState.Loading -> {
+                        immersiveHero && rec.state == HomeViewModel.PartitionState.Loading -> {
                             SkeletonBox(
                                 modifier = Modifier
                                     .fillParentMaxWidth()
                                     .height(heroSpotlightHeight(screenHeightDp)),
                             )
                         }
-                        rec.state == HomeViewModel.PartitionState.Error -> {
+                        immersiveHero && rec.state == HomeViewModel.PartitionState.Error -> {
                             Box(
                                 modifier = Modifier
                                     .fillParentMaxWidth()
@@ -408,14 +412,14 @@ fun HomePage(
                 }
                 if (rec.state != HomeViewModel.PartitionState.Empty &&
                     (rec.state == HomeViewModel.PartitionState.Loading ||
-                        rec.videos.size > HomeViewModel.HERO_VIDEO_COUNT)
+                        rec.videos.size > if (immersiveHero) HomeViewModel.HERO_VIDEO_COUNT else 0)
                 ) {
                     item(key = "rec") {
                         ProvideTmdbPosterLookup(vm) {
                             PartitionSection(
                                 title = stringResource(R.string.home_recommend),
                                 state = rec.state,
-                                videos = rec.videos.drop(HomeViewModel.HERO_VIDEO_COUNT),
+                                videos = if (immersiveHero) rec.videos.drop(HomeViewModel.HERO_VIDEO_COUNT) else rec.videos,
                                 onLoadMore = {},
                                 onCardClick = { video -> handleCardClick(vm, video, context) },
                                 onCardLongClick = { video -> vodMenu.show(video) },
@@ -604,13 +608,6 @@ fun HomePage(
             selected = searchSources.pickedKeys,
             onApplySelection = { SearchSourcesState.applySelection(it) },
             onDismiss = { showSearchSettings = false },
-            previewVideos = remember(partitions, rec) {
-                (partitions.flatMap { it.videos } + rec.videos)
-                    .filter { !it.pic.isNullOrBlank() }
-                    .distinctBy { it.pic }
-                    .take(6)
-            },
-            previewCategoryName = sorts.firstOrNull()?.name?.takeIf { it.isNotBlank() } ?: "电影",
         )
     }
 
@@ -676,6 +673,41 @@ private fun PartitionSection(
     cardWidth: Dp = 110.dp,
     modifier: Modifier = Modifier,
 ) {
+    val customCard by HomeSettings.customCardFlow.collectAsStateWithLifecycle()
+    val cardSize by HomeSettings.cardSizeFlow.collectAsStateWithLifecycle()
+    val cardViewStyle by HomeSettings.cardViewStyleFlow.collectAsStateWithLifecycle()
+    // 自定义卡片：大小档位定基准宽，视图样式定宽倍率（横向/双排约2倍、宽幕约2.7倍大图横滑）
+    val effectiveCardWidth = if (!customCard) {
+        cardWidth
+    } else {
+        val baseWidth = when (cardSize) {
+            HomeSettings.CardSize.Small -> 92.dp
+            HomeSettings.CardSize.Standard -> 110.dp
+            HomeSettings.CardSize.Large -> 132.dp
+        }
+        when (cardViewStyle) {
+            HomeSettings.CardViewStyle.Horizontal,
+            HomeSettings.CardViewStyle.DoubleStill,
+            HomeSettings.CardViewStyle.CurtainCinema,
+            HomeSettings.CardViewStyle.DualScreen,
+            HomeSettings.CardViewStyle.SlantDuo -> baseWidth * 2f
+            HomeSettings.CardViewStyle.BigHorizontal,
+            HomeSettings.CardViewStyle.TicketStub -> baseWidth * 2.2f
+            HomeSettings.CardViewStyle.SquareGrid,
+            HomeSettings.CardViewStyle.Gallery3D,
+            HomeSettings.CardViewStyle.FanShadow,
+            HomeSettings.CardViewStyle.VinylRecord,
+            HomeSettings.CardViewStyle.ComicPanels,
+            HomeSettings.CardViewStyle.HardcoverAlbum,
+            HomeSettings.CardViewStyle.ArcShelf -> baseWidth * 1.1f
+            HomeSettings.CardViewStyle.CorridorMirror -> baseWidth * 1.3f
+            HomeSettings.CardViewStyle.RetroTv,
+            HomeSettings.CardViewStyle.CloseUp -> baseWidth * 1.4f
+            HomeSettings.CardViewStyle.Wide,
+            HomeSettings.CardViewStyle.ParallaxWide -> baseWidth * 2.7f
+            else -> baseWidth
+        }
+    }
     Column(modifier = modifier.padding(vertical = 8.dp)) {
         Row(
             modifier = Modifier
@@ -754,7 +786,7 @@ private fun PartitionSection(
                         video = video,
                         onClick = { onCardClick(video) },
                         onLongClick = { onCardLongClick(video) },
-                        modifier = Modifier.width(cardWidth),
+                        modifier = Modifier.width(effectiveCardWidth),
                         style = VodCardStyle.Stacked,
                     )
                 }

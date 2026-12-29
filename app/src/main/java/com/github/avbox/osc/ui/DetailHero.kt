@@ -72,6 +72,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import coil3.Image
@@ -96,6 +97,7 @@ import com.github.avbox.osc.ui.components.rememberHeroImageSizes
 import com.github.avbox.osc.ui.components.tmdbUrlOf
 import com.github.avbox.osc.ui.page.TmdbPosterStyle
 import com.github.avbox.osc.ui.theme.AppThemeState
+import com.github.avbox.osc.util.HomeSettings
 import com.github.avbox.osc.util.TmdbImages
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -647,8 +649,10 @@ private fun HeroCircleButton(
 private fun DetailHeroTitle(vm: DetailViewModel, title: String, altTitle: String?, year: Int,
                             widthFraction: Float, color: Color) {
     val epoch by TmdbImages.configEpoch.collectAsState()
-    LaunchedEffect(vm, title, altTitle, year, epoch) {
-        vm.ensureTmdbLogo(title, altTitle, year)
+    val artTitle by HomeSettings.artTitleFlow.collectAsStateWithLifecycle()
+    LaunchedEffect(vm, title, altTitle, year, epoch, artTitle) {
+        // 艺术字开关关时不查 logo，直接普通文字标题
+        if (artTitle) vm.ensureTmdbLogo(title, altTitle, year)
     }
     val logoPath by vm.tmdbLogoPath.collectAsState()
     var waitExpired by remember(title, altTitle, year, epoch) { mutableStateOf(false) }
@@ -659,7 +663,7 @@ private fun DetailHeroTitle(vm: DetailViewModel, title: String, altTitle: String
             waitExpired = true
         }
     }
-    val logo = logoPath
+    val logo = if (artTitle) logoPath else ""
     if (logo == null) {
         if (waitExpired) DetailHeroTitleText(title, color)
     } else if (logo.isEmpty()) {

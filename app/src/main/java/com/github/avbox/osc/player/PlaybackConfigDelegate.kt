@@ -39,9 +39,8 @@ class PlaybackConfigDelegate(private val host: Host) {
                 cfg.put("pl", if (sourcePlayerType == -1) (KV.get(KVKeys.PLAY_TYPE, 6) as Int) else sourcePlayerType)
             }
             val configuredType = cfg.optInt("pl", 6)
-            if (configuredType == 0 || configuredType == 1 || !PlayerCatalog.exists(configuredType)) {
-                cfg.put("pl", 6) // 无效值回落自动
-            }
+            // 无效值（含已移除的 IJK=4）回落自动
+            cfg.put("pl", PlayerCatalog.normalize(configuredType))
             cfg.put("pr", KV.get(KVKeys.PLAY_RENDER, 1))
             if (cfg.optInt("exoSet", 0) == 0) {
                 cfg.put("exo", KV.get(KVKeys.EXO_DECODE, "硬解码")) // i18n: keep
