@@ -1,5 +1,7 @@
 name: Build Debug APK
 
+permissions:
+  contents: write
 on:
   workflow_dispatch:
 
@@ -35,3 +37,7 @@ jobs:
           path: CatTV.apk
           archive: false
 
+      - name: Publish APK to Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "build-${{ github.run_number }}" CatTV.apk --title "CatTV 打包版 #${{ github.run_number }}" --notes "直接下载 CatTV.apk 覆盖安装"
