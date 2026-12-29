@@ -393,12 +393,7 @@ fun HomePage(
                 item(key = "cats") {
                     HomeCategoryChips(
                         sorts = sorts,
-                        onOpenSort = { sort ->
-                            // MDBList 榜单就在首页分区里，没有独立的分区列表页。
-                            if (sort.id != HomeViewModel.MDBLIST_SORT_ID) {
-                                PartitionListActivity.startForPartition(context, sort)
-                            }
-                        },
+                        onOpenSort = { sort -> PartitionListActivity.startForPartition(context, sort) },
                         modifier = Modifier.padding(start = navStart),
                     )
                 }
@@ -450,10 +445,8 @@ fun HomePage(
                             onLoadMore = { vm.loadMorePartition(p) },
                             onCardClick = { video -> handleCardClick(vm, video, context) },
                             onCardLongClick = { video -> vodMenu.show(video) },
-                            onOpenAll = if (p.sort.id == HomeViewModel.MDBLIST_SORT_ID) {
-                                null
-                            } else {
-                                { PartitionListActivity.startForPartition(context, p.sort) }
+                            onOpenAll = {
+                                PartitionListActivity.startForPartition(context, p.sort)
                             },
                             onRetry = { vm.retryPartition(p) },
                             modifier = Modifier.padding(start = navStart),

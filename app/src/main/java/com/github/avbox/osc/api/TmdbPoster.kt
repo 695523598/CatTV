@@ -188,6 +188,15 @@ object TmdbPoster {
         return ""
     }
 
+    /** 复用现有片名+年份匹配，返回命中的 TMDB 条目（含 id 与 mediaType），供 MDBList 评分查询用。 */
+    suspend fun resolveHit(name: String?, year: Int, altName: String? = null): TmdbSearchHit? {
+        for (candidate in nameCandidates(name, altName)) {
+            val hits = ensureHits(candidate) ?: continue
+            pickBestWithAlias(hits, candidate, year)?.let { return it }
+        }
+        return null
+    }
+
     fun cachedDetail(name: String?, year: Int, altName: String? = null): TmdbDetail? {
         if (!isActive()) return null
         for (candidate in nameCandidates(name, altName)) {

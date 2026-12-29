@@ -228,6 +228,12 @@ internal fun DetailHero(
     val ratingText = detail?.rating
         ?.takeIf { it > 0.0 }
         ?.let { String.format(Locale.US, "%.1f", it) }
+    LaunchedEffect(vm, title, altTitle, year) {
+        vm.ensureMdbRatings(title, altTitle, year)
+    }
+    val mdbRatings by vm.mdbRatings.collectAsState()
+    val mdbRatingsText = mdbRatings.takeIf { it.isNotEmpty() }
+        ?.joinToString(MetaSeparator) { "${it.label} ${it.valueText}" }
     val types = type.orEmpty()
         .split(TypeSeparators)
         .map { it.trim() }
@@ -287,6 +293,7 @@ internal fun DetailHero(
                 )
                 DetailHeroInfoBlock(
                     ratingText = ratingText,
+                    mdbRatingsText = mdbRatingsText,
                     metaTail = metaTail,
                     descriptionText = descriptionText,
                     descriptionExpanded = descriptionExpanded,
@@ -377,6 +384,7 @@ internal fun DetailHero(
         }
         DetailHeroInfoBlock(
             ratingText = ratingText,
+            mdbRatingsText = mdbRatingsText,
             metaTail = metaTail,
             descriptionText = descriptionText,
             descriptionExpanded = descriptionExpanded,
@@ -438,6 +446,7 @@ private fun DetailHeroTopActions(
 @Composable
 private fun DetailHeroInfoBlock(
     ratingText: String?,
+    mdbRatingsText: String?,
     metaTail: String,
     descriptionText: String?,
     descriptionExpanded: Boolean,
@@ -460,6 +469,20 @@ private fun DetailHeroInfoBlock(
     ) {
         if (ratingText != null || metaTail.isNotEmpty()) {
             DetailHeroRatingLine(rating = ratingText, tail = metaTail, color = captionColor)
+        }
+        if (!mdbRatingsText.isNullOrEmpty()) {
+            Text(
+                text = mdbRatingsText,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Medium,
+                color = captionColor.copy(alpha = HeroDescriptionAlpha),
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+            )
         }
         if (!descriptionText.isNullOrEmpty()) {
             DetailHeroDescription(

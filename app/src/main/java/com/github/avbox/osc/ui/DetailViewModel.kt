@@ -19,6 +19,7 @@ import com.github.avbox.osc.player.PlaybackService
 import com.github.avbox.osc.player.PlaybackSession
 import com.github.avbox.osc.sourcedata.SourceViewModel
 import com.github.avbox.osc.util.AppContextHolder
+import com.github.avbox.osc.api.MdbListApi
 import com.github.avbox.osc.api.TmdbApi
 import com.github.avbox.osc.api.TmdbPoster
 import com.github.avbox.osc.bean.TmdbDetail
@@ -121,6 +122,8 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
     val tmdbPerson = _tmdbPerson.asStateFlow()
     private val _tmdbPosterPath = MutableStateFlow<TmdbPosterPathState?>(null)
     val tmdbPosterPath = _tmdbPosterPath.asStateFlow()
+    private val _mdbRatings = MutableStateFlow<List<MdbListApi.Rating>>(emptyList())
+    val mdbRatings = _mdbRatings.asStateFlow()
 
     fun seasonHintFor(name: String?, flag: String?): Int? =
         TmdbApi.parseSeasonHint(name) ?: TmdbApi.parseSeasonHint(flag)
@@ -142,6 +145,31 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
                 val resolved = TmdbPoster.resolveDetail(name, year, altName)
                 if (tmdbDetailKey == key) _tmdbDetail.value = resolved
             }
+        }
+    }
+
+    /**
+     * 详情页 MDBList 评分（烂番茄/IMDb/Metacritic 等）。
+     * 只有填了 MDBList key 才请求；先用现有 TMDB 匹配拿到 tmdb id 再查评分。
+     * 没填 key、匹配不到、请求失败都保持空列表，详情页与原来一致。
+     */
+    fun ensureMdbRatings(name: String?, altName: String?, year: Int) {
+        val apiKey = KV.get(KVKeys.MDBLIST_API_KEY, "").trim()
+        if (name.isNullOrBlank() || apiKey.isEmpty()) {
+            _mdbRatings.value = emptyList()
+            mdbRatingsKey = null
+            return
+        }
+        val key = listOf(name, altName, year, apiKey)
+        if (mdbRatingsKey == key) return
+        mdbRatingsKey = key
+        _mdbRatings.value = emptyList()
+        viewModelScope.launch {
+            val ratings = withTimeoutOrNull(10_000) {
+                val hit = TmdbPoster.resolveHit(name, year, altName) ?: return@withTimeoutOrNull emptyList()
+                MdbListApi.ratings(apiKey, hit.mediaType, hit.id)
+            }.orEmpty()
+            if (mdbRatingsKey == key) _mdbRatings.value = ratings
         }
     }
 
@@ -281,6 +309,7 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
     }
 
     private var tmdbDetailKey: List<Any?>? = null
+    private var mdbRatingsKey: List<Any?>? = null
     private var tmdbLogoKey: List<Any?>? = null
     private var tmdbEpisodeMetaKey: List<Any?>? = null
     private val _qualityOptions = MutableStateFlow<List<String>>(emptyList())

@@ -446,8 +446,7 @@
     <string name="tmdb_poster_style_roll">輪播</string>
     <string name="tmdb_api_key">API Key</string>
     <string name="mdblist_api_key">MDBList API Key</string>
-    <string name="mdblist_api_key_hint">選填，填了首頁顯示 MDBList 榜單</string>
-    <string name="mdblist_home_title">MDBList 榜單</string>
+    <string name="mdblist_api_key_hint">選填，填了詳情頁顯示爛番茄/IMDb 等評分</string>
     <string name="tmdb_api_base">API 代理位址</string>
     <string name="tmdb_image_base">圖片代理位址</string>
     <string name="tmdb_field_optional">選填，未填則使用預設</string>

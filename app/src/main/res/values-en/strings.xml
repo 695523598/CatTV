@@ -446,8 +446,7 @@
     <string name="tmdb_poster_style_roll">Rotate</string>
     <string name="tmdb_api_key">API Key</string>
     <string name="mdblist_api_key">MDBList API Key</string>
-    <string name="mdblist_api_key_hint">Optional, shows the MDBList chart on Home</string>
-    <string name="mdblist_home_title">MDBList Chart</string>
+    <string name="mdblist_api_key_hint">Optional, shows Rotten Tomatoes/IMDb ratings on detail page</string>
     <string name="tmdb_api_base">API proxy URL</string>
     <string name="tmdb_image_base">Image proxy URL</string>
     <string name="tmdb_field_optional">Optional, defaults are used when empty</string>

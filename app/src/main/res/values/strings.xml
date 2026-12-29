@@ -458,8 +458,7 @@
     <string name="tmdb_test_image_fail">图片测试失败，请检查图片代理地址</string>
     <string name="tmdb_key_required">请先填写 API Key</string>
     <string name="mdblist_api_key">MDBList API Key</string>
-    <string name="mdblist_api_key_hint">选填，填了首页显示 MDBList 榜单</string>
-    <string name="mdblist_home_title">MDBList 榜单</string>
+    <string name="mdblist_api_key_hint">选填，填了详情页显示烂番茄/IMDb 等评分</string>
     <string name="config_pick_local">从本地选择</string>
     <string name="config_field_name">名字</string>
     <string name="config_field_url">链接</string>
