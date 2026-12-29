@@ -121,7 +121,7 @@ fun AppIconScreen(onNavigateBack: () -> Unit) {
                                     ) {
                                         Box(contentAlignment = Alignment.BottomEnd) {
                                             Image(
-                                                painter = painterResource(option.iconRes),
+                                                painter = painterResource(option.previewRes),
                                                 contentDescription = stringResource(option.labelRes),
                                                 modifier = Modifier
                                                     .size(76.dp)

@@ -184,7 +184,7 @@ fun ThemeSettingsScreen(onNavigateBack: () -> Unit) {
                         )
                     } else {
                         Image(
-                            painter = painterResource(AppIconState.option(iconKey).iconRes),
+                            painter = painterResource(AppIconState.option(iconKey).previewRes),
                             contentDescription = null,
                             modifier = Modifier
                                 .size(44.dp)

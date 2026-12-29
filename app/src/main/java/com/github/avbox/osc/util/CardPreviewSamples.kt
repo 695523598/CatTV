@@ -25,7 +25,7 @@ object CardPreviewSamples {
     fun publish(videos: List<Movie.Video>) {
         val samples = videos
             .filter { !it.name.isNullOrBlank() && !it.pic.isNullOrBlank() }
-            .distinctBy { it.name!!.trim() }
+            .distinctBy { it.name?.trim().orEmpty() }
             .take(MAX_SAMPLES)
             .map { video ->
                 Movie.Video().apply {

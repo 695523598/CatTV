@@ -29,16 +29,19 @@ object AppIconState {
         val key: String,
         val aliasClass: String,
         @DrawableRes val iconRes: Int,
+        /** 应用内预览图：必须是位图资源。iconRes 在 API 26+ 解析为 adaptive-icon，
+         *  Compose painterResource 不支持 AdaptiveIconDrawable，会直接抛异常闪退。 */
+        @DrawableRes val previewRes: Int,
         @StringRes val labelRes: Int,
     )
 
     val options: List<Option> = listOf(
-        Option("anime", "com.github.avbox.osc.ui.MainActivityAnime", R.mipmap.ic_launcher_anime, R.string.app_icon_anime),
-        Option("bunny", "com.github.avbox.osc.ui.MainActivityBunny", R.mipmap.ic_launcher_bunny, R.string.app_icon_bunny),
-        Option("hamster", "com.github.avbox.osc.ui.MainActivityHamster", R.mipmap.ic_launcher_hamster, R.string.app_icon_hamster),
-        Option("panda", "com.github.avbox.osc.ui.MainActivityPanda", R.mipmap.ic_launcher_panda, R.string.app_icon_panda),
-        Option("fox", "com.github.avbox.osc.ui.MainActivityFox", R.mipmap.ic_launcher_fox, R.string.app_icon_fox),
-        Option("penguin", "com.github.avbox.osc.ui.MainActivityPenguin", R.mipmap.ic_launcher_penguin, R.string.app_icon_penguin),
+        Option("anime", "com.github.avbox.osc.ui.MainActivityAnime", R.mipmap.ic_launcher_anime, R.mipmap.ic_launcher_anime_foreground, R.string.app_icon_anime),
+        Option("bunny", "com.github.avbox.osc.ui.MainActivityBunny", R.mipmap.ic_launcher_bunny, R.mipmap.ic_launcher_bunny_foreground, R.string.app_icon_bunny),
+        Option("hamster", "com.github.avbox.osc.ui.MainActivityHamster", R.mipmap.ic_launcher_hamster, R.mipmap.ic_launcher_hamster_foreground, R.string.app_icon_hamster),
+        Option("panda", "com.github.avbox.osc.ui.MainActivityPanda", R.mipmap.ic_launcher_panda, R.mipmap.ic_launcher_panda_foreground, R.string.app_icon_panda),
+        Option("fox", "com.github.avbox.osc.ui.MainActivityFox", R.mipmap.ic_launcher_fox, R.mipmap.ic_launcher_fox_foreground, R.string.app_icon_fox),
+        Option("penguin", "com.github.avbox.osc.ui.MainActivityPenguin", R.mipmap.ic_launcher_penguin, R.mipmap.ic_launcher_penguin_foreground, R.string.app_icon_penguin),
     )
 
     private const val CUSTOM_FILE = "app_icon_custom.png"
