@@ -189,8 +189,10 @@ class PlaybackController {
         // 先推缓存（详情页查过的立刻显示），没有缓存先标记未查完不闪「未分级」
         val cached = RatingLookup.cachedForDisplay(name, current?.en, current?.year ?: 0)
         if (cached != null) {
-            lastAgeRating = Triple(cached.ageRating, cached.mediaType, true)
-            view?.setAgeRating(cached.ageRating, cached.mediaType, true)
+            // 缓存有评分但没分级时不算查完，先不闪「未分级」，等 lookup 补查分级
+            val resolved = !cached.ageRating.isNullOrEmpty()
+            lastAgeRating = Triple(cached.ageRating, cached.mediaType, resolved)
+            view?.setAgeRating(cached.ageRating, cached.mediaType, resolved)
         } else {
             lastAgeRating = Triple(null, null, false)
             view?.setAgeRating(null, null, false)

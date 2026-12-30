@@ -38,11 +38,12 @@ class ConfigLoader(private val owner: ApiConfig) {
         configLoadExecutor.execute(Runnable {
             runLoadConfig(useCache, object : ApiConfig.LoadConfigCallback {
                 override fun success() {
-                    cont.resume(null)
+                    // 超时取消后迟到回调不重复 resume（旧版会抛 IllegalState）
+                    if (cont.isActive) cont.resume(null)
                 }
 
                 override fun error(msg: String?) {
-                    cont.resume(msg)
+                    if (cont.isActive) cont.resume(msg)
                 }
             })
         })
@@ -272,11 +273,11 @@ class ConfigLoader(private val owner: ApiConfig) {
         configLoadExecutor.execute(Runnable {
             runLoadLiveConfig(useCache, object : ApiConfig.LoadConfigCallback {
                 override fun success() {
-                    cont.resume(null)
+                    if (cont.isActive) cont.resume(null)
                 }
 
                 override fun error(msg: String?) {
-                    cont.resume(msg)
+                    if (cont.isActive) cont.resume(msg)
                 }
             })
         })
@@ -516,7 +517,11 @@ class ConfigLoader(private val owner: ApiConfig) {
                         .build()
                 var client: okhttp3.OkHttpClient? = HttpClients.defaultClient
                 if (client == null) client = com.github.catvod.net.OkHttp.client()
-                val configCall = client.newCall(request)
+                // 配置拉取整调用期限 20 秒：慢滴响应不占死单线程配置队列
+                val configCall = client.newBuilder()
+                    .callTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                    .newCall(request)
                 call = configCall
                 activeFetches[kind] = configCall
                 response = configCall.execute()

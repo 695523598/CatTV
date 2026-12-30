@@ -89,6 +89,7 @@ import com.github.avbox.osc.ui.components.ImagePalette
 import com.github.avbox.osc.ui.components.LocalTopBarGlassBackdrop
 import com.github.avbox.osc.ui.components.PressMorphButtonShapes
 import com.github.avbox.osc.ui.components.AgeRatingBadge
+import com.github.avbox.osc.ui.components.isRecognizedAgeRating
 import com.github.avbox.osc.ui.components.RatingBadgesRow
 import com.github.avbox.osc.ui.components.TopBarActionBox
 import com.github.avbox.osc.ui.components.isRatingNote
@@ -549,15 +550,15 @@ private fun DetailHeroInfoBlock(
             )
         }
         // 评分徽章行居中放在元信息下方、播放按钮上方，一进详情页先看到评分；
-        // 分级标已挪到元信息行末尾，这里不再重复显示；缺评分小字提示跟着徽章走。
+        // 分级标已挪到元信息行末尾，这里不再重复显示；失败/缺评分提示字不显示，免得影响美观。
         // 没有评分时整块不占位（不预留空洞），查回来靠外层 animateContentSize
         // 平滑撑开，播放按钮顺势下移不跳版。
-        if (ratingBadges.isNotEmpty() || !ratingHint.isNullOrBlank()) {
+        if (ratingBadges.isNotEmpty()) {
             RatingBadgesRow(
                 badges = ratingBadges,
                 ageRating = null,
                 modifier = Modifier.padding(top = 8.dp),
-                hint = ratingHint,
+                hint = null,
             )
         }
         // 播放胶囊：宽度收一点，主题 primary→tertiary 渐变 + 轻阴影，
@@ -814,7 +815,7 @@ private fun DetailHeroRatingLine(
         // 隐藏了分级时整组不显示，也不留尾巴分隔符
         val hiddenBadges by HomeSettings.ratingBadgeHiddenFlow.collectAsStateWithLifecycle()
         val ageStyle by HomeSettings.ageRatingStyleFlow.collectAsStateWithLifecycle()
-        if (!ageRating.isNullOrEmpty() &&
+        if (isRecognizedAgeRating(ageRating) &&
             HomeSettings.RatingBadgeKind.Age !in hiddenBadges &&
             ageStyle != HomeSettings.AgeRatingStyle.Hidden
         ) {
@@ -827,7 +828,7 @@ private fun DetailHeroRatingLine(
                         maxLines = 1,
                     )
                 }
-                AgeRatingBadge(ageRating = ageRating, mediaType = ageMediaType)
+                AgeRatingBadge(ageRating = ageRating.orEmpty(), mediaType = ageMediaType)
             }
         }
     }

@@ -26,6 +26,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -121,7 +122,13 @@ object AppBootstrap {
                 var dataInitOk = offline
                 var jarInitOk = offline
                 if (!dataInitOk) {
-                    val err = awaitLoadConfig(forceFresh)
+                    // 配置加载总期限 25 秒：单线程配置队列/慢滴响应挂住时
+                    // 不能让 Boot 永远 Loading、首页无限黑屏转圈。
+                    // 超时走 Boot.Error 弹窗（重试/离线继续），initMutex 随之释放，
+                    // 后续重试不会排在挂死的锁后面。
+                    val err = withTimeoutOrNull(25_000) {
+                        listOf(awaitLoadConfig(forceFresh))
+                    }?.first() ?: "配置加载超时，请检查网络后重试"
                     if (err != null) {
                         if (err == "-1") {
                             dataInitOk = true
@@ -139,7 +146,9 @@ object AppBootstrap {
                     }
                 }
                 if (dataInitOk && !jarInitOk) {
-                    val err = awaitLoadJar()
+                    val err = withTimeoutOrNull(20_000) {
+                        listOf(awaitLoadJar())
+                    }?.first() ?: "spider jar load timeout"
                     jarInitOk = true
                     if (!err.isNullOrEmpty() && bootGeneration.isLatest(generation)) toast(err)
                 }
@@ -200,7 +209,9 @@ object AppBootstrap {
                 }
                 if (!ApiConfig.get().getSpider().isNullOrEmpty()) {
                     val jarErr = try {
-                        awaitLoadJar()
+                        withTimeoutOrNull(20_000) {
+                            listOf(awaitLoadJar())
+                        }?.first() ?: "jar load timeout"
                     } catch (th: Throwable) {
                         AppLog.e("AppBootstrap", th)
                         "jar load failed"

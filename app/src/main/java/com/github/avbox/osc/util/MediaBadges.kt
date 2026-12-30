@@ -17,6 +17,11 @@ data class MediaBadgeRule(
     val groupId: String,
     val groupName: String = "",
     val packUrl: String = "",
+    /** 自家原生绘制徽章：style 非空时不用图片，App 直接按风格画（离线、填满格子）。 */
+    val badgeStyle: String = "",
+    val label: String = "",
+    val subLabel: String = "",
+    val color: String = "",
 )
 
 /** 徽章包里的一个分组（groups 里的 id/name）。 */
@@ -67,7 +72,7 @@ data class MediaBadgeSettings(
     val followControls: Boolean = true,
     val multiPack: Boolean = false,
     val showAdultRelease: Boolean = true,
-    val badgeSizeDp: Int = 24,
+    val badgeSizeDp: Int = 28,
     val studioPercent: Int = 80,
     val doubleRow: Boolean = true,
     val perRowMax: Int = 10,
@@ -116,6 +121,26 @@ object MediaBadges {
     const val GLASS_URL =
         "https://cdn.jsdelivr.net/gh/ReDeasney/bandages@main/cdn/Glass.json"
 
+    /** 自家六套原生绘制徽章包（assets 内置，离线可用，不走图片网络）。 */
+    data class BuiltinSpec(val url: String, val name: String, val asset: String, val description: String)
+
+    val OWN_PACKS: List<BuiltinSpec> = listOf(
+        BuiltinSpec("builtin://own-clear", "透明字标（自家）", "badges/own-clear.json",
+            "自家做的：透明底纯字标，大字加彩色小字，默认就用这套"),
+        BuiltinSpec("builtin://own-rainbow", "彩虹胶囊（自家）", "badges/own-rainbow.json",
+            "自家做的：彩色渐变胶囊，白字大标"),
+        BuiltinSpec("builtin://own-neon", "霓虹描边（自家）", "badges/own-neon.json",
+            "自家做的：深底霓虹边框发光字"),
+        BuiltinSpec("builtin://own-gold", "金色典藏（自家）", "badges/own-gold.json",
+            "自家做的：黑金奖项风，金字金边"),
+        BuiltinSpec("builtin://own-graffiti", "涂鸦街头（自家）", "badges/own-graffiti.json",
+            "自家做的：涂鸦粗字斜排，颜色跳"),
+        BuiltinSpec("builtin://own-candy", "糖果贴纸（自家）", "badges/own-candy.json",
+            "自家做的：马卡龙浅底贴纸，深色字"),
+    )
+
+    const val OWN_DEFAULT_URL = "builtin://own-clear"
+
     /** Obsidian 黑金订阅（自家仓库 jsDelivr，放商店里想用再装）。 */
     const val OBSIDIAN_URL =
         "https://cdn.jsdelivr.net/gh/695523598/CatTV@main/obsidian-badges.json"
@@ -126,7 +151,16 @@ object MediaBadges {
         "流浪地球2.2023.2160p.WEB-DL.H265.Dolby.Vision.Atmos.中字.mkv"
 
     /** 商店预置包（均已实测 jsDelivr 可拉取、图片走 cdn.jsdelivr.net）。 */
-    val SHOP_PACKS: List<MediaBadgeShopPack> = listOf(
+    val SHOP_PACKS: List<MediaBadgeShopPack> = OWN_PACKS.map { spec ->
+        MediaBadgeShopPack(
+            name = spec.name,
+            url = spec.url,
+            description = spec.description + " · 已内置，离线可用",
+            ruleCount = 441,
+            groupCount = 25,
+            builtin = true,
+        )
+    } + listOf(
         MediaBadgeShopPack(
             name = "Glass",
             url = GLASS_URL,
@@ -265,7 +299,25 @@ object MediaBadges {
      * 用户删掉后 KV 标记为 removed，不再自动塞回；商店里可重新安装。
      * App 上下文未就绪时下次调用再试（设置页/播放页/匹配都会调）。
      */
+    @Volatile
+    private var builtinLoading = false
+
     fun ensureBuiltin() {
+        if (builtinChecked || builtinLoading) return
+        // 首次读 assets+解析 352 条+整包写 KV 是重活，ensureBuiltin
+        // 会被播放页组合/match 在主线程调用，改后台线程装，
+        // 装好 packsFlow 更新、界面自动刷新，不卡主线程。
+        builtinLoading = true
+        Thread {
+            try {
+                ensureBuiltinInternal()
+            } finally {
+                builtinLoading = false
+            }
+        }.start()
+    }
+
+    private fun ensureBuiltinInternal() {
         if (builtinChecked) return
         synchronized(this) {
             if (builtinChecked) return
@@ -274,55 +326,78 @@ object MediaBadges {
             } catch (e: Exception) {
                 ""
             }
-            if (state == "removed" || state == "installed") {
-                builtinChecked = true
-                return
-            }
-            if (mutablePacks.value.any { it.url == BUILTIN_URL }) {
-                try {
-                    KV.put(KVKeys.MEDIA_BADGES_BUILTIN_STATE, "installed")
-                } catch (e: Exception) {
-                    // 忽略，下次再标
-                }
-                builtinChecked = true
-                return
-            }
-            val body = readBuiltinAsset() ?: return
-            val pack = try {
-                parsePack(BUILTIN_URL, BUILTIN_NAME, body).copy(builtin = true)
+            val removedOwn = try {
+                KV.get(KVKeys.MEDIA_BADGES_OWN_REMOVED, "")
+                    .split(",").filter { it.isNotBlank() }.toSet()
             } catch (e: Exception) {
-                builtinChecked = true
-                return
+                emptySet()
             }
-            if (pack.rules.isEmpty()) {
-                builtinChecked = true
-                return
+            var packs = mutablePacks.value
+            val rawByUrl = HashMap<String, String>()
+            var addedOwnDefault = false
+            // Glass 内置包（用户删过就不再塞回）
+            if (state != "removed" && packs.none { it.url == BUILTIN_URL }) {
+                val body = readAsset(BUILTIN_ASSET) ?: return
+                val pack = try {
+                    parsePack(BUILTIN_URL, BUILTIN_NAME, body).copy(builtin = true)
+                } catch (e: Exception) {
+                    null
+                }
+                if (pack != null && pack.rules.isNotEmpty()) {
+                    packs = listOf(pack) + packs
+                    rawByUrl[BUILTIN_URL] = body
+                }
             }
-            val packs = listOf(pack) + mutablePacks.value
-            savePacks(packs, rawJsonByUrl = mapOf(BUILTIN_URL to body))
             try {
                 KV.put(KVKeys.MEDIA_BADGES_BUILTIN_STATE, "installed")
             } catch (e: Exception) {
                 // 忽略
             }
-            // 没选过当前包、或当前还是旧的 Obsidian 黑金时，切到内置 Glass
+            // 自家六套：缺哪套补哪套（用户删过的记在 removed 名单里，不再塞回）
+            for (spec in OWN_PACKS) {
+                if (spec.url in removedOwn) continue
+                if (packs.any { it.url == spec.url }) continue
+                val body = readAsset(spec.asset) ?: return
+                val pack = try {
+                    parsePack(spec.url, spec.name, body).copy(builtin = true)
+                } catch (e: Exception) {
+                    null
+                } ?: continue
+                if (pack.rules.isEmpty()) continue
+                packs = listOf(pack) + packs
+                rawByUrl[spec.url] = body
+                if (spec.url == OWN_DEFAULT_URL) addedOwnDefault = true
+            }
+            if (rawByUrl.isNotEmpty()) savePacks(packs, rawJsonByUrl = rawByUrl)
+            // 自家透明字标首次装上时：当前是空的/黑金/Glass 深色包就切到透明字标，
+            // 不再默认又小又黑；用户自己选过别的包则不动
             val currentUrl = mutableSettings.value.currentPackUrl
-            if (currentUrl.isBlank() || currentUrl == OBSIDIAN_URL) {
-                updateSettings { it.copy(currentPackUrl = BUILTIN_URL) }
+            if (addedOwnDefault &&
+                (currentUrl.isBlank() || currentUrl == OBSIDIAN_URL || currentUrl == BUILTIN_URL)
+            ) {
+                updateSettings { it.copy(currentPackUrl = OWN_DEFAULT_URL) }
+            } else if (currentUrl.isBlank() && packs.isNotEmpty()) {
+                updateSettings { it.copy(currentPackUrl = packs.first().url) }
             }
             builtinChecked = true
         }
     }
 
-    /** 从商店重新安装内置 Glass（离线读 assets，不走网络）。 */
-    fun installBuiltin(): Result<MediaBadgePack> {
-        mutablePacks.value.firstOrNull { it.url == BUILTIN_URL }?.let {
+    /** 从商店重新安装内置包（Glass 或自家六套，离线读 assets，不走网络）。 */
+    fun installBuiltin(): Result<MediaBadgePack> = installBuiltinPack(BUILTIN_URL)
+
+    fun installBuiltinPack(url: String): Result<MediaBadgePack> {
+        mutablePacks.value.firstOrNull { it.url == url }?.let {
             return Result.success(it)
         }
-        val body = readBuiltinAsset()
+        val spec = OWN_PACKS.firstOrNull { it.url == url }
+        val asset = spec?.asset ?: if (url == BUILTIN_URL) BUILTIN_ASSET else null
+            ?: return Result.failure(IllegalStateException("不是内置徽章包"))
+        val name = spec?.name ?: BUILTIN_NAME
+        val body = readAsset(asset)
             ?: return Result.failure(IllegalStateException("内置徽章包读取失败"))
         val pack = try {
-            parsePack(BUILTIN_URL, BUILTIN_NAME, body).copy(builtin = true)
+            parsePack(url, name, body).copy(builtin = true)
         } catch (e: Exception) {
             return Result.failure(IllegalStateException("内置徽章包解析失败"))
         }
@@ -331,23 +406,28 @@ object MediaBadges {
         }
         savePacks(
             listOf(pack) + mutablePacks.value,
-            rawJsonByUrl = mapOf(BUILTIN_URL to body),
+            rawJsonByUrl = mapOf(url to body),
         )
         try {
-            KV.put(KVKeys.MEDIA_BADGES_BUILTIN_STATE, "installed")
+            if (url == BUILTIN_URL) {
+                KV.put(KVKeys.MEDIA_BADGES_BUILTIN_STATE, "installed")
+            } else {
+                val removed = KV.get(KVKeys.MEDIA_BADGES_OWN_REMOVED, "")
+                    .split(",").filter { it.isNotBlank() && it != url }
+                KV.put(KVKeys.MEDIA_BADGES_OWN_REMOVED, removed.joinToString(","))
+            }
         } catch (e: Exception) {
             // 忽略
         }
-        builtinChecked = true
         if (mutableSettings.value.currentPackUrl.isBlank()) {
-            updateSettings { it.copy(currentPackUrl = BUILTIN_URL) }
+            updateSettings { it.copy(currentPackUrl = url) }
         }
         return Result.success(pack)
     }
 
-    private fun readBuiltinAsset(): String? = try {
+    private fun readAsset(asset: String): String? = try {
         val context = AppContextHolder.context() ?: return null
-        context.assets.open(BUILTIN_ASSET).bufferedReader().use { it.readText() }
+        context.assets.open(asset).bufferedReader().use { it.readText() }
     } catch (e: Exception) {
         null
     }
@@ -787,7 +867,7 @@ object MediaBadges {
     suspend fun addPack(url: String, presetName: String? = null): Result<MediaBadgePack> {
         ensureBuiltin()
         val cleanUrl = url.trim()
-        if (cleanUrl == BUILTIN_URL) return installBuiltin()
+        if (cleanUrl.startsWith("builtin://")) return installBuiltinPack(cleanUrl)
         if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
             return Result.failure(IllegalArgumentException("地址要以 http:// 或 https:// 开头"))
         }
@@ -843,7 +923,7 @@ object MediaBadges {
             0L
         }
         if (last > 0L && now - last < AUTO_UPDATE_INTERVAL_MS) return 0
-        val targets = mutablePacks.value.filter { !it.builtin && it.url != BUILTIN_URL }
+        val targets = mutablePacks.value.filter { !it.builtin && !it.url.startsWith("builtin://") }
         if (targets.isEmpty()) {
             try {
                 KV.put(KVKeys.MEDIA_BADGES_LAST_UPDATE, now)
@@ -873,6 +953,17 @@ object MediaBadges {
 
     fun removePack(url: String) {
         savePacks(mutablePacks.value.filter { it.url != url })
+        if (url.startsWith("builtin://own-")) {
+            // 用户删掉自家包，记入 removed 名单不再自动塞回（商店可装回）
+            try {
+                val removed = KV.get(KVKeys.MEDIA_BADGES_OWN_REMOVED, "")
+                    .split(",").filter { it.isNotBlank() }.toMutableSet()
+                removed.add(url)
+                KV.put(KVKeys.MEDIA_BADGES_OWN_REMOVED, removed.joinToString(","))
+            } catch (e: Exception) {
+                // 忽略
+            }
+        }
         if (url == BUILTIN_URL) {
             // 用户主动删掉内置包，标记后不再自动塞回（商店可装回）
             try {
@@ -897,7 +988,7 @@ object MediaBadges {
     /** 商店条目是否已安装（Glass 内置版在也算已安装）。 */
     fun isShopPackInstalled(entry: MediaBadgeShopPack): Boolean {
         ensureBuiltin()
-        return if (entry.builtin) {
+        return if (entry.url == GLASS_URL) {
             mutablePacks.value.any { it.url == BUILTIN_URL || it.url == entry.url }
         } else {
             mutablePacks.value.any { it.url == entry.url }
@@ -933,7 +1024,9 @@ object MediaBadges {
             if (item.has("isEnabled") && !item.optBoolean("isEnabled", true)) continue
             val pattern = item.optString("pattern").trim()
             val imageURL = item.optString("imageURL").trim()
-            if (pattern.isEmpty() || imageURL.isEmpty()) continue
+            val badgeStyle = item.optString("badgeStyle").trim()
+            // 图片包要 imageURL；自家原生绘制包只要 badgeStyle
+            if (pattern.isEmpty() || (imageURL.isEmpty() && badgeStyle.isEmpty())) continue
             val groupId = item.optString("groupId")
             rules.add(
                 MediaBadgeRule(
@@ -944,6 +1037,10 @@ object MediaBadges {
                     groupId = groupId,
                     groupName = groupNames[groupId].orEmpty(),
                     packUrl = url,
+                    badgeStyle = badgeStyle,
+                    label = item.optString("label"),
+                    subLabel = item.optString("subLabel"),
+                    color = item.optString("color"),
                 ),
             )
         }
@@ -961,7 +1058,7 @@ object MediaBadges {
             groupCount = finalGroups.size,
             rules = rules,
             groups = finalGroups,
-            builtin = url == BUILTIN_URL,
+            builtin = url.startsWith("builtin://"),
         )
     }
 
@@ -1006,7 +1103,7 @@ object MediaBadges {
                 packs.add(
                     pack.copy(
                         enabled = item.optBoolean("enabled", true),
-                        builtin = item.optBoolean("builtin", url == BUILTIN_URL),
+                        builtin = item.optBoolean("builtin", url.startsWith("builtin://")),
                     ),
                 )
             }
@@ -1075,6 +1172,10 @@ object MediaBadges {
                     .put("name", rule.name)
                     .put("pattern", rule.pattern)
                     .put("imageURL", rule.imageURL)
+                    .put("badgeStyle", rule.badgeStyle)
+                    .put("label", rule.label)
+                    .put("subLabel", rule.subLabel)
+                    .put("color", rule.color)
                     .put("isEnabled", true),
             )
         }

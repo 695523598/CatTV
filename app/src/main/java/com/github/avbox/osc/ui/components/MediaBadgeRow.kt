@@ -1,6 +1,7 @@
 package com.github.avbox.osc.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,7 +25,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -160,6 +170,11 @@ fun MediaBadgeImage(
     height: Dp,
     slotWidth: Dp = height * BADGE_SLOT_RATIO,
 ) {
+    // 自家原生绘制徽章：不走图片，填满整个槽位，又大又彩，离线也能出
+    if (rule.badgeStyle.isNotBlank()) {
+        NativeBadge(rule = rule, height = height, slotWidth = slotWidth)
+        return
+    }
     var failed by remember(rule.imageURL) { mutableStateOf(false) }
     if (failed) {
         Box(
@@ -191,5 +206,259 @@ fun MediaBadgeImage(
                 .width(slotWidth)
                 .height(height),
         )
+    }
+}
+
+/** 解析 #AARRGGBB / #RRGGBB 颜色，坏了退天蓝。 */
+private fun parseBadgeColor(raw: String): Color {
+    val hex = raw.trim().removePrefix("#")
+    val value = hex.toLongOrNull(16) ?: return Color(0xFF38BDF8)
+    return when (hex.length) {
+        8 -> Color(value)
+        6 -> Color(0xFF000000 or value)
+        else -> Color(0xFF38BDF8)
+    }
+}
+
+private fun Color.darken(factor: Float): Color = Color(
+    red = red * factor, green = green * factor, blue = blue * factor, alpha = alpha,
+)
+
+private fun Color.lighten(factor: Float): Color = Color(
+    red = red + (1f - red) * factor,
+    green = green + (1f - green) * factor,
+    blue = blue + (1f - blue) * factor,
+    alpha = alpha,
+)
+
+/**
+ * 自家徽章原生绘制，五种风格共用一套版式（主标+小副标，填满槽位）：
+ * rainbow 彩虹胶囊渐变 / neon 霓虹描边发光 / gold 金色典藏 /
+ * graffiti 涂鸦斜字 / candy 糖果贴纸浅底。
+ */
+@Composable
+private fun NativeBadge(rule: MediaBadgeRule, height: Dp, slotWidth: Dp) {
+    val base = parseBadgeColor(rule.color)
+    val label = rule.label.ifBlank { rule.name }
+    val sub = rule.subLabel
+    // 字号随徽章高度走，长标签自动缩小，保证一枚里塞得下
+    val fit = when {
+        label.length + sub.length > 14 -> 0.34f
+        label.length + sub.length > 10 -> 0.40f
+        label.length > 6 -> 0.44f
+        else -> 0.50f
+    }
+    val labelSize = (height.value * fit).sp
+    val subSize = (height.value * fit * 0.58f).sp
+    val shape = RoundedCornerShape(height * 0.32f)
+
+    val textColor: Color
+    val subColor: Color
+    var modifier = Modifier.width(slotWidth).height(height)
+    when (rule.badgeStyle) {
+        "neon" -> {
+            textColor = base.lighten(0.25f); subColor = base.copy(alpha = 0.85f)
+            modifier = modifier
+                .shadow(6.dp, shape, ambientColor = base, spotColor = base)
+                .clip(shape)
+                .background(Color.Black.copy(alpha = 0.62f))
+                .border(1.5.dp, base, shape)
+        }
+        "gold" -> {
+            textColor = Color(0xFFF5C451); subColor = Color(0xFFD9A441)
+            modifier = modifier
+                .clip(shape)
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(Color(0xFF3A2A0E), Color(0xFF171106), Color(0xFF3A2A0E)),
+                    ),
+                )
+                .border(1.dp, Color(0xFFB8860B), shape)
+        }
+        "graffiti" -> {
+            textColor = base.lighten(0.15f); subColor = Color.White.copy(alpha = 0.9f)
+            modifier = modifier.graphicsLayer { rotationZ = -2f }
+        }
+        "candy" -> {
+            textColor = base.darken(0.45f); subColor = base.darken(0.25f)
+            modifier = modifier
+                .shadow(3.dp, shape)
+                .clip(shape)
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(base.lighten(0.78f), base.lighten(0.62f)),
+                    ),
+                )
+                .border(1.5.dp, Color.White.copy(alpha = 0.9f), shape)
+        }
+        else -> { // rainbow
+            textColor = Color.White; subColor = Color.White.copy(alpha = 0.88f)
+            modifier = modifier
+                .shadow(4.dp, shape, ambientColor = base, spotColor = base)
+                .clip(shape)
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(base.lighten(0.18f), base, base.darken(0.72f)),
+                    ),
+                )
+                .border(1.dp, Color.White.copy(alpha = 0.35f), shape)
+        }
+    }
+
+    if (rule.badgeStyle == "graffiti") {
+        // 涂鸦街头（俏皮版）：每个字歪一点、上下错开弯弯扭扭，粗黑描边，
+        // 颜色逐字跳，头上顶个小皇冠，照模板那种涂鸦字
+        val palette = listOf(
+            Color(0xFFFBBF24), Color(0xFF38BDF8), Color(0xFFF472B6),
+            Color(0xFF4ADE80), Color(0xFFA78BFA), Color(0xFFFB923C),
+        )
+        val charSize = (height.value * if (label.length > 7) 0.42f else 0.56f).sp
+        Box(
+            modifier = Modifier.width(slotWidth).height(height),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "♛",
+                        color = Color(0xFFFBBF24),
+                        fontSize = (height.value * 0.34f).sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.graphicsLayer {
+                            rotationZ = -14f
+                            translationY = -height.value * 0.10f
+                        },
+                        maxLines = 1,
+                    )
+                    label.forEachIndexed { index, ch ->
+                        val tilt = listOf(-7f, 5f, -4f, 8f, -6f, 4f, -8f, 6f)[index % 8]
+                        val lift = listOf(-0.06f, 0.05f, -0.03f, 0.07f, -0.05f, 0.04f)[index % 6]
+                        Box(
+                            modifier = Modifier.graphicsLayer {
+                                rotationZ = tilt
+                                translationY = height.value * lift
+                            },
+                        ) {
+                            // 粗黑描边：四向错位垫底
+                            listOf(-2f to 0f, 2f to 0f, 0f to -2f, 0f to 2f).forEach { (dx, dy) ->
+                                Text(
+                                    text = ch.toString(),
+                                    color = Color.Black.copy(alpha = 0.9f),
+                                    fontSize = charSize,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontStyle = FontStyle.Italic,
+                                    modifier = Modifier.graphicsLayer {
+                                        translationX = dx
+                                        translationY = dy
+                                    },
+                                    maxLines = 1,
+                                )
+                            }
+                            Text(
+                                text = ch.toString(),
+                                color = palette[index % palette.size],
+                                fontSize = charSize,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontStyle = FontStyle.Italic,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                if (sub.isNotBlank()) {
+                    Text(
+                        text = sub,
+                        color = Color.White.copy(alpha = 0.92f),
+                        fontSize = (height.value * 0.28f).sp,
+                        fontWeight = FontWeight.Bold,
+                        style = TextStyle(
+                            shadow = Shadow(Color.Black.copy(alpha = 0.8f), Offset(1f, 1f), 0f),
+                        ),
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        return
+    }
+    if (rule.badgeStyle == "clear") {
+        // 透明字标（照模板）：没底色，主标白字粗体，副标彩色小字在下面一行
+        Box(
+            modifier = Modifier.width(slotWidth).height(height),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = label,
+                    color = Color.White,
+                    fontSize = (height.value * if (label.length > 7) 0.40f else 0.52f).sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    style = TextStyle(
+                        shadow = Shadow(Color.Black.copy(alpha = 0.6f), Offset(0f, 1f), 3f),
+                    ),
+                    maxLines = 1,
+                )
+                if (sub.isNotBlank()) {
+                    Text(
+                        text = sub,
+                        color = base.lighten(0.2f),
+                        fontSize = (height.value * 0.30f).sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        return
+    }
+    Box(modifier = modifier.padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            if (rule.badgeStyle == "gold") {
+                Text("✦", color = subColor, fontSize = subSize, maxLines = 1)
+            }
+            if (rule.badgeStyle == "graffiti") {
+                Text("★", color = Color(0xFFFBBF24), fontSize = subSize, maxLines = 1)
+            }
+            Text(
+                text = label,
+                color = textColor,
+                fontSize = labelSize,
+                fontWeight = FontWeight.ExtraBold,
+                fontStyle = if (rule.badgeStyle == "graffiti") {
+                    FontStyle.Italic
+                } else {
+                    FontStyle.Normal
+                },
+                fontFamily = if (rule.badgeStyle == "gold") {
+                    FontFamily.Serif
+                } else {
+                    FontFamily.Default
+                },
+                style = TextStyle(
+                    shadow = when (rule.badgeStyle) {
+                        "neon" -> Shadow(base, Offset.Zero, 8f)
+                        "graffiti" -> Shadow(Color.Black.copy(alpha = 0.85f), Offset(2f, 2f), 0f)
+                        "rainbow" -> Shadow(Color.Black.copy(alpha = 0.35f), Offset(0f, 1f), 2f)
+                        else -> null
+                    },
+                ),
+                maxLines = 1,
+            )
+            if (sub.isNotBlank()) {
+                Text(
+                    text = sub,
+                    color = subColor,
+                    fontSize = subSize,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+            }
+            if (rule.badgeStyle == "gold") {
+                Text("✦", color = subColor, fontSize = subSize, maxLines = 1)
+            }
+        }
     }
 }

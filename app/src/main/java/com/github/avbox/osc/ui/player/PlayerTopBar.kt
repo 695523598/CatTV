@@ -48,6 +48,7 @@ import com.github.avbox.osc.R
 import com.github.avbox.osc.player.state.PlayerActions
 import com.github.avbox.osc.player.state.PlayerUiState
 import com.github.avbox.osc.ui.components.MediaBadgeRow
+import com.github.avbox.osc.api.TmdbPoster
 import com.github.avbox.osc.util.MediaBadges
 import com.github.avbox.osc.util.PlaybackPrefs
 import com.github.avbox.osc.util.PlayerButton
@@ -482,6 +483,12 @@ internal fun PlayerTopMediaBadges(
             vod?.sourceName.orEmpty(), state.videoSize, state.videoQuality,
             // 信息面板的视频/音频两行作补充（面板开过才有，重复词无害）
             state.infoOsdLeft.take(3).joinToString(" ") { it.second },
+            // TMDB 缓存里的类型+出品公司（详情页查过才有，只读缓存不发请求）：
+            // 出阿里影业/中影集团这类公司徽章和动作/剧情类型徽章
+            TmdbPoster.cachedDetail(state.title, vod?.year ?: 0, vod?.en)
+                ?.let { detail ->
+                    (detail.genres + detail.companies.orEmpty()).joinToString(" ")
+                }.orEmpty(),
         ).filter { it.isNotBlank() }.joinToString(" ")
         MediaBadges.match(text, limit = matchLimit)
     }

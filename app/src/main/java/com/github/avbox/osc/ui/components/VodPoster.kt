@@ -44,6 +44,7 @@ import coil3.transition.Transition
 import com.github.avbox.osc.api.TmdbPoster
 import com.github.avbox.osc.bean.TMDB_SOURCE_KEY
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.withPermit
 import com.github.avbox.osc.bean.TmdbPosterCache
 import com.github.avbox.osc.util.VodImages
@@ -175,13 +176,17 @@ internal fun VodPoster(
         )
     }
     LaunchedEffect(name, year, altName, pic, preferTmdb, tmdbUrl) {
-        if (!resolveTmdb || name.isNullOrBlank() || sourceKey == TMDB_SOURCE_KEY) return@LaunchedEffect
+        // TMDB 关时零刮削请求：源海报直显，不排队等信号量
+        if (!resolveTmdb || !TmdbImages.isActive() || name.isNullOrBlank() || sourceKey == TMDB_SOURCE_KEY) return@LaunchedEffect
         if (tmdbUrl != null || resolvedTmdbUrl != null || resolveTried) return@LaunchedEffect
         // 源图已有且刮削关时先不查，等源图失败再补（见 onState）；其余情况直接刮
         if (!preferTmdb && !pic.isNullOrEmpty()) return@LaunchedEffect
         resolveTried = true
-        val path = posterResolveSemaphore.withPermit {
-            runCatching { TmdbPoster.resolvePoster(name, year, altName) }.getOrNull()
+        // 刮削排队+查询总期限 8 秒，队列不长期占名额拖海报
+        val path = withTimeoutOrNull(8_000) {
+            posterResolveSemaphore.withPermit {
+                runCatching { TmdbPoster.resolvePoster(name, year, altName) }.getOrNull()
+            }
         }
         if (!path.isNullOrEmpty()) {
             resolvedTmdbUrl = tmdbUrlOf(path, size)
@@ -193,15 +198,18 @@ internal fun VodPoster(
     }
     // 源图失败后补查 TMDB（刮削关时上面没查的那批）
     LaunchedEffect(showFallback, name, year, altName) {
-        if (!showFallback || !resolveTmdb || name.isNullOrBlank() || sourceKey == TMDB_SOURCE_KEY) return@LaunchedEffect
+        if (!showFallback || !resolveTmdb || !TmdbImages.isActive() || name.isNullOrBlank() || sourceKey == TMDB_SOURCE_KEY) return@LaunchedEffect
         if (effectiveTmdbUrl != null) {
             if (posterUrl != effectiveTmdbUrl) { posterUrl = effectiveTmdbUrl; showFallback = false }
             return@LaunchedEffect
         }
         if (resolveTried) return@LaunchedEffect
         resolveTried = true
-        val path = posterResolveSemaphore.withPermit {
-            runCatching { TmdbPoster.resolvePoster(name, year, altName) }.getOrNull()
+        // 刮削排队+查询总期限 8 秒，队列不长期占名额拖海报
+        val path = withTimeoutOrNull(8_000) {
+            posterResolveSemaphore.withPermit {
+                runCatching { TmdbPoster.resolvePoster(name, year, altName) }.getOrNull()
+            }
         }
         if (!path.isNullOrEmpty()) {
             resolvedTmdbUrl = tmdbUrlOf(path, size)

@@ -822,11 +822,20 @@ fun HomePage(
         }
         when {
             pageLoading -> {
+                // 加载中不留纯黑屏：转圈+文字，最多 15 秒必出内容或失败态
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
                 ) {
-                    ContainedLoadingIndicator(Modifier.size(64.dp))
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        ContainedLoadingIndicator(Modifier.size(64.dp))
+                        Spacer(Modifier.size(14.dp))
+                        Text(
+                            text = "正在加载首页…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
             sources.isEmpty() -> {

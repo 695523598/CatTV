@@ -46,6 +46,7 @@ import kotlinx.coroutines.sync.withPermit
 import com.github.avbox.osc.data.AppGraph
 import com.github.avbox.osc.ui.components.toVodInfo
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class HomeViewModel : ViewModel(), TmdbPosterCache {
 
@@ -184,12 +185,24 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
         _sources.value = ApiConfig.get().switchSourceBeanList()
         _currentSource.value = ApiConfig.get().homeSourceBean()
         refreshSubscribes()
+        // 冷启动期限独立看门狗：配置加载/Boot 一直不 Ready 时也要切失败态，
+        // 不能只在 loadHome 里启动（Boot 卡住时 loadHome 永远不被调用，
+        // 首页就无限黑屏转圈）。
+        armWatchdog()
         scope.launch {
             AppBootstrap.state.collect {
                 bootReady.value = it is AppBootstrap.Boot.Ready
                 if (it is AppBootstrap.Boot.Ready) {
                     configReloading = false
                     loadHome()
+                } else if (it is AppBootstrap.Boot.Error) {
+                    // 配置加载失败：停转圈出失败态（弹窗重试/离线由 MainScreen 管），
+                    // 不让 pageLoading 永远 true 把首页盖成黑屏。
+                    if (_rec.value.state == PartitionState.Loading) {
+                        _rec.value = Rec(PartitionState.Error, emptyList())
+                    }
+                    _sortLoadFailed.value = true
+                    _pageLoading.value = false
                 }
             }
         }
@@ -263,7 +276,12 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
     private fun onHomeLoadTimeout() {
         val recLoading = _rec.value.state == PartitionState.Loading
         val partitionLoading = _partitions.value.any { it.state == PartitionState.Loading }
-        if (!recLoading && !partitionLoading) return
+        if (!recLoading && !partitionLoading && !_pageLoading.value) return
+        // 分类一直没回来（getSort 不发射/Boot 不 Ready）：明确失败态+重试入口
+        if (!sortsLoaded.value) {
+            _sortLoadFailed.value = true
+            sortsLoaded.value = true
+        }
         if (recLoading) {
             _rec.value = Rec(PartitionState.Error, emptyList())
         }
@@ -289,7 +307,7 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
     }
 
     fun retrySort() {
-        val key = loadingSourceKey ?: return
+        val key = loadingSourceKey ?: run { reload(); return }
         AppLog.i("echo--sort-manual-retry: key=$key")
         _sortLoadFailed.value = false
         sortRetried = true
@@ -437,7 +455,10 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
     private fun armWatchdog() {
         watchdogJob?.cancel()
         watchdogJob = scope.launch {
-            delay(20_000)
+            // 冷启动/整页加载总期限 15 秒：到点必出内容或失败态，不无限转圈。
+            // 分区逐个启动不再重置（旧版每启动一个分区就重置 20 秒，
+            // 分区慢慢一个个超时启动时转圈被无限续命）。
+            delay(15_000)
             onHomeLoadTimeout()
         }
     }
@@ -449,10 +470,14 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
         scope.launch {
             loadSemaphore.withPermit {
                 if (generation != loadGeneration || loader.released || loader.sourceKey != loadingSourceKey) return@withPermit
-                armWatchdog()
-                val result = suspendCancellableCoroutine<LoaderResult> { cont ->
-                    loader.request(page) { r -> if (cont.isActive) cont.resume(r) }
-                }
+                // 源站请求加超时兜底：蜘蛛源/站点挂住不回结果时，
+                // 不能把 loadSemaphore(2) 的名额永久占死、连带所有分区
+                // 和重试都排队打不开。超时按失败走原有重试一次逻辑。
+                val result = withTimeoutOrNull(30_000) {
+                    suspendCancellableCoroutine<LoaderResult> { cont ->
+                        loader.request(page) { r -> if (cont.isActive) cont.resume(r) }
+                    }
+                } ?: LoaderResult(stale = false, absXml = null)
                 if (!result.stale) {
                     applyPartitionResult(current.sort.id.orEmpty(), page, result.absXml)
                 }

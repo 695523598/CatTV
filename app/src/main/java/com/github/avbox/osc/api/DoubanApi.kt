@@ -127,17 +127,20 @@ object DoubanApi {
             // 最多试 5 个防触发风控，查到评分立刻停；
             // 某候选已过线匹配到条目但没评分（新片未开分）也提前收尾，
             // 换候选名大概率还是同一条目，连环 suggest 只会招风控
-            val candidates = TmdbPoster.nameCandidates(name, altName)
-                .sortedBy { if (it == name || it == altName) 1 else 0 }
-                .take(5)
+            val candidates = doubanCandidates(name, altName)
             var found: String? = null
             for (candidate in candidates) {
-                val (rate, matched) = lookup(candidate, candidates, year)
-                if (rate != null) {
-                    found = rate
-                    break
+                when (val outcome = lookup(candidate, candidates, year)) {
+                    is LookupOutcome.Found -> {
+                        found = outcome.rate
+                        break
+                    }
+                    // 已过线匹配到条目但没评分：换候选名还是同一条目，提前收尾防风控
+                    LookupOutcome.MatchedNoRate -> break
+                    // 豆瓣 403/429 风控：立刻停，不连环请求加重风控，负缓存后重试
+                    LookupOutcome.Blocked -> break
+                    LookupOutcome.NoMatch -> Unit
                 }
-                if (matched) break
             }
             found
         } catch (e: CancellationException) {
@@ -160,24 +163,80 @@ object DoubanApi {
         return cachedRating(name, year)
     }
 
-    /** 返回评分与「是否已过线匹配到条目」（过线无评分时上层提前收尾）。 */
+    /** 单个候选名的查询结果：区分没匹配/匹配无分/被风控，决定要不要换候选名继续。 */
+    private sealed interface LookupOutcome {
+        data class Found(val rate: String) : LookupOutcome
+        data object MatchedNoRate : LookupOutcome
+        data object NoMatch : LookupOutcome
+        data object Blocked : LookupOutcome
+    }
+
+    /**
+     * 豆瓣候选名（最多 7 个，防风控）：主名清理版、别名清理版优先保证多样性
+     * （旧版按 nameCandidates 顺序截 5 个，英文别名常被挤掉），
+     * 再补原始标题、斜杠拆分、副标题前短名（长标题 suggest 常搜空/触发风控，
+     * 如「哈利·波特与魔法石 4K修复版」搜空、短名能搜到）。
+     */
+    private fun doubanCandidates(name: String, altName: String?): List<String> {
+        val result = LinkedHashSet<String>()
+        for (raw in listOf(name, altName)) {
+            val cleaned = TmdbApi.cleanTitle(raw)
+            if (cleaned.isNotEmpty()) result.add(cleaned)
+        }
+        result.addAll(TmdbPoster.nameCandidates(name, altName))
+        // 短名兜底：冒号/破折号前的主标题、去尾部规格词
+        for (raw in listOf(name, altName)) {
+            val cleaned = TmdbApi.cleanTitle(raw)
+            val short = cleaned.split('：', ':', '—', '–').firstOrNull()?.trim().orEmpty()
+            if (short.length >= 2 && short != cleaned) result.add(short)
+        }
+        return result.filter { it.isNotBlank() }.take(7)
+    }
+
     private suspend fun lookup(
         query: String,
         candidates: List<String>,
         year: Int,
-    ): Pair<String?, Boolean> {
-        val suggest = getText(SUGGEST_URL, "q" to query) ?: return null to false
-        val ids = pickSubjectIds(suggest, candidates, year)
-        if (ids.isEmpty()) return null to false
-        // 排前三名依次查：第一名是新片条目还没评分时，继续试后面的同名条目
-        for (id in ids) {
-            val abstract = getText(ABSTRACT_URL, "subject_id" to id) ?: continue
-            parseRate(abstract)?.let { return it to true }
+    ): LookupOutcome {
+        val suggest = when (val response = getText(SUGGEST_URL, "q" to query)) {
+            is TextOutcome.Ok -> response.text
+            TextOutcome.Blocked -> return LookupOutcome.Blocked
+            TextOutcome.Failed -> return LookupOutcome.NoMatch
         }
-        return null to true
+        val ids = pickSubjectIds(suggest, candidates, year)
+        if (ids.isEmpty()) return LookupOutcome.NoMatch
+        // 排前三名依次查：第一名是新片条目还没评分时，继续试后面的同名条目。
+        // abstract 被风控（403）不再误判「匹配无分」提前收尾锁死本轮，
+        // 记 Blocked 停手，负缓存到期后整轮重试（实测 abstract 会间歇 403）。
+        var sawSubject = false
+        for (id in ids) {
+            when (val response = getText(ABSTRACT_URL, "subject_id" to id)) {
+                is TextOutcome.Ok -> {
+                    if (hasSubject(response.text)) sawSubject = true
+                    parseRate(response.text)?.let { return LookupOutcome.Found(it) }
+                }
+                TextOutcome.Blocked -> return LookupOutcome.Blocked
+                TextOutcome.Failed -> Unit
+            }
+        }
+        return if (sawSubject) LookupOutcome.MatchedNoRate else LookupOutcome.NoMatch
     }
 
-    private suspend fun getText(url: String, param: Pair<String, String>): String? {
+    /** abstract 是否真回了条目（区分条目没评分与请求失败/风控页）。 */
+    private fun hasSubject(json: String): Boolean = try {
+        val root = JsonParser.parseString(json)
+        root.isJsonObject && root.asJsonObject.get("subject")?.isJsonObject == true
+    } catch (e: Exception) {
+        false
+    }
+
+    private sealed interface TextOutcome {
+        data class Ok(val text: String) : TextOutcome
+        data object Blocked : TextOutcome
+        data object Failed : TextOutcome
+    }
+
+    private suspend fun getText(url: String, param: Pair<String, String>): TextOutcome {
         // 全局最小间隔：先预约一个请求时刻，等待在锁外做，不堵其他协程预约
         val waitMs = intervalMutex.withLock {
             val now = System.currentTimeMillis()
@@ -194,9 +253,13 @@ object DoubanApi {
         }
         if (response.code !in 200..299) {
             AppLog.i("echo-douban http code=${response.code}")
-            return null
+            return if (response.code == 403 || response.code == 429) {
+                TextOutcome.Blocked
+            } else {
+                TextOutcome.Failed
+            }
         }
-        return String(response.body, Charsets.UTF_8)
+        return TextOutcome.Ok(String(response.body, Charsets.UTF_8))
     }
 
     /**
@@ -224,10 +287,12 @@ object DoubanApi {
             val item = element.asJsonObject
             val id = item.get("id")?.takeIf { it.isJsonPrimitive }?.asString
                 ?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val titles = listOf("title", "sub_title").mapNotNull { key ->
+            val rawTitles = listOf("title", "sub_title").mapNotNull { key ->
                 item.get(key)?.takeIf { it.isJsonPrimitive }?.asString
-                    ?.let { TmdbApi.normalizeForMatch(it) }?.takeIf { it.isNotEmpty() }
+                    ?.takeIf { it.isNotBlank() }
             }
+            val titles = rawTitles.map { TmdbApi.normalizeForMatch(it) }
+                .filter { it.isNotEmpty() }
             if (titles.isEmpty()) return@mapNotNull null
             var best = 0.0
             var exact = false
@@ -241,8 +306,10 @@ object DoubanApi {
             if (best <= 0.0) return@mapNotNull null
             // 续集数字不一致重扣：双方都有且不同扣，单边有也扣。
             // 完全一致时续集号必然相同，不会误扣；候选名里任一带对的续集号就算对上。
-            val wantSequels = wanted.mapNotNull { TmdbApi.sequelNumber(it) }.toSet()
-            val titleSequels = titles.mapNotNull { TmdbApi.sequelNumber(it) }.toSet()
+            // 续集号从原始标题提取：「沙丘：第二部」的「第二部」会被清洗掉，
+            // 只看规范化标题会误判与「沙丘2」续集不一致重扣（实测豆瓣副标题 Dune: Part Two）
+            val wantSequels = candidates.mapNotNull { TmdbApi.sequelNumberOfRaw(it) }.toSet()
+            val titleSequels = rawTitles.mapNotNull { TmdbApi.sequelNumberOfRaw(it) }.toSet()
             val sequelMismatch = when {
                 wantSequels.isEmpty() && titleSequels.isEmpty() -> false
                 wantSequels.isEmpty() || titleSequels.isEmpty() -> true
@@ -254,10 +321,13 @@ object DoubanApi {
             val itemYear = item.get("year")?.takeIf { it.isJsonPrimitive }?.asString
                 ?.filter { it.isDigit() }?.take(4)?.toIntOrNull() ?: 0
             val yearDiff = if (year > 0 && itemYear > 0) kotlin.math.abs(year - itemYear) else -1
+            // 年份容错放宽：首映/上映/季播年份差 2 年很常见，旧版差>1 直接 -25 大面积漏
             best += when {
                 yearDiff == 0 -> 10.0
                 yearDiff == 1 -> 4.0
-                yearDiff > 1 -> -25.0
+                yearDiff == 2 -> -6.0
+                yearDiff == 3 -> -14.0
+                yearDiff > 3 -> -25.0
                 else -> 0.0
             }
             Scored(id, best, exact, yearDiff)
@@ -265,11 +335,13 @@ object DoubanApi {
         if (scored.isEmpty()) return emptyList()
         val top = scored.first()
         val pass = when {
-            year > 0 && top.yearDiff > 1 -> top.exact && top.score >= 70.0
-            year > 0 -> top.score >= 70.0
-            else -> top.score >= 85.0 &&
-                (scored.size == 1 || top.exact && scored[1].score < top.score ||
-                    top.score - scored[1].score >= 10.0)
+            year > 0 && top.yearDiff > 3 -> top.exact && top.score >= 70.0
+            year > 0 -> top.score >= 68.0
+            // 无年份放宽：完全一致直接过（同名多条取 suggest 相关性第一名，
+            // 与其他壳子行为一致）；包含/相似过 78 且拉开 8 分也过，
+            // 旧版 85+拉开10 把大量无年份源标题挡在门外
+            else -> top.exact || (top.score >= 78.0 &&
+                (scored.size == 1 || top.score - scored[1].score >= 8.0))
         }
         if (!pass) return emptyList()
         // 只保留与第一名同档的候选（差 15 分内），依次试查评分

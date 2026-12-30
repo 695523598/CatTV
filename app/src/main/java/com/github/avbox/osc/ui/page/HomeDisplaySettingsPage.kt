@@ -2462,7 +2462,7 @@ private fun launchBadgeInstall(
     setStatus("正在安装徽章包…")
     scope.launch {
         val result = if (builtin) {
-            MediaBadges.installBuiltin()
+            MediaBadges.installBuiltinPack(url)
         } else {
             MediaBadges.addPack(url, name)
         }
@@ -2473,7 +2473,7 @@ private fun launchBadgeInstall(
                 MediaBadges.setCurrentPack(pack.url)
                 if (!MediaBadges.settings.onDemand) {
                     val loader = SingletonImageLoader.get(context)
-                    pack.rules.take(600).forEach { rule ->
+                    pack.rules.filter { it.imageURL.isNotBlank() }.take(600).forEach { rule ->
                         val request = ImageRequest.Builder(context)
                             .data(rule.imageURL)
                             .build()
@@ -2517,7 +2517,7 @@ private fun BadgeShopPage() {
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
-            text = "装哪个用哪个，当前包决定一排徽章的风格。Glass 已内置一份，删掉后可在这里装回。",
+            text = "装哪个用哪个，当前包决定一排徽章的风格。自家五套和 Glass 都已内置，离线可用，删掉后可在这里装回。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 4.dp),
@@ -2529,7 +2529,7 @@ private fun BadgeShopPage() {
             }
             val installedLabel = when {
                 !installed -> null
-                entry.builtin && packs.any { it.url == MediaBadges.BUILTIN_URL } -> "已内置"
+                entry.builtin -> "已内置"
                 else -> "已安装"
             }
             SettingsCard(SettingsCardPosition.SINGLE) {

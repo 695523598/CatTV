@@ -288,9 +288,11 @@ fun HeroSpotlight(
                 LaunchedEffect(page, settledPage) {
                     if (page == settledPage) {
                         kenBurns.snapTo(1f)
+                        // 推近幅度加大一点（1.08→1.13），时长收到 5 秒内，
+                        // 赶在自动轮播翻页前推完，效果更明显
                         kenBurns.animateTo(
-                            targetValue = 1.08f,
-                            animationSpec = tween(6000, easing = LinearEasing),
+                            targetValue = 1.13f,
+                            animationSpec = tween(5000, easing = LinearEasing),
                         )
                     } else {
                         kenBurns.snapTo(1f)
@@ -483,7 +485,7 @@ private fun HeroSpotlightCaption(
         ) {
             val hasBadges = ratings != null &&
                 (ratings.badges.isNotEmpty() ||
-                    (!ratings.ageRating.isNullOrEmpty() &&
+                    (isRecognizedAgeRating(ratings.ageRating) &&
                         ageStyle != HomeSettings.AgeRatingStyle.Hidden))
             val badgesAlpha by animateFloatAsState(
                 targetValue = if (hasBadges) 1f else 0f,

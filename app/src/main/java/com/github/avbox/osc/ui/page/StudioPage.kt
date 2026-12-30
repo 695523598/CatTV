@@ -103,6 +103,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** 厂牌（出品公司/平台）条目。公司 ID 不内置，运行时用 TMDB search/company 现查。 */
 data class Studio(
@@ -237,6 +238,24 @@ internal object StudioCache {
      */
     fun prefetch(block: suspend () -> Unit) {
         scope.launch { runCatching { block() } }
+    }
+
+    // 首页预取防重发：同一组栏目 5 分钟内只预取一次。TMDB 不通时
+    // 失败结果不入缓存，若每次回首页/布局变化都重发几十个请求，
+    // 会长期占用网络与连接、拖慢源站分区和海报加载。
+    private var lastPrefetchKey: String = ""
+    private var lastPrefetchAt: Long = 0L
+
+    @Synchronized
+    fun shouldPrefetch(sectionIds: Set<String>): Boolean {
+        val key = sectionIds.sorted().joinToString(",")
+        val now = System.currentTimeMillis()
+        if (key == lastPrefetchKey && now - lastPrefetchAt < 5 * 60 * 1000L) {
+            return false
+        }
+        lastPrefetchKey = key
+        lastPrefetchAt = now
+        return true
     }
 
     /** watch provider 官方列表缓存 6 小时（此前每次 loadHomePlatforms 都重查 CN+US）。 */
@@ -1979,7 +1998,13 @@ private suspend fun prefetchHomeStudioCards(count: Int = 8) {
  */
 internal fun prefetchHomeExtraSections(sectionIds: Set<String>) {
     if (!tmdbReady() || sectionIds.isEmpty()) return
+    if (!StudioCache.shouldPrefetch(sectionIds)) return
     StudioCache.prefetch {
+        // 先让源站分区和首屏海报加载，预取晚 5 秒再跑，
+        // 不与首页首屏抢网络/连接；整体限时 30 秒，
+        // TMDB 不通时不长期占着并发名额反复拖。
+        delay(5_000)
+        withTimeoutOrNull(30_000) {
         coroutineScope {
             val jobs = mutableListOf<Deferred<*>>()
             if (HomeSettings.HomeExtraSection.Hot.key in sectionIds) {
@@ -1992,12 +2017,13 @@ internal fun prefetchHomeExtraSections(sectionIds: Set<String>) {
                 jobs += async { runCatching { loadHomePlatforms() } }
             }
             if (HomeSettings.HomeExtraSection.Studio.key in sectionIds) {
-                jobs += async { runCatching { prefetchHomeStudioCards() } }
+                jobs += async { runCatching { prefetchHomeStudioCards(count = 4) } }
             }
             sectionIds.filter { it in TMDB_CHART_SECTION_IDS }.forEach { id ->
                 jobs += async { runCatching { loadTmdbChartSectionHits(id) } }
             }
             jobs.forEach { it.await() }
+        }
         }
     }
 }

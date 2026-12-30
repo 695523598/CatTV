@@ -70,7 +70,7 @@ fun RatingBadgesRow(
     val knownLabels = HomeSettings.RatingBadgeKind.entries.map { it.label }.toSet()
     val hasVisible = order.any { kind ->
         kind !in hidden && when (kind) {
-            HomeSettings.RatingBadgeKind.Age -> !ageRating.isNullOrEmpty() &&
+            HomeSettings.RatingBadgeKind.Age -> isRecognizedAgeRating(ageRating) &&
                 ageStyle != HomeSettings.AgeRatingStyle.Hidden
             else -> byLabel.containsKey(kind.label)
         }
@@ -78,7 +78,7 @@ fun RatingBadgesRow(
     if (!hasVisible && hint.isNullOrBlank()) return
     // 分级标单独一行居中，放在评分徽章行正上方中间（仿模板图），
     // 徽章多换行时分级仍居中不被挤到边上；隐藏设置照常生效
-    val showAge = !ageRating.isNullOrEmpty() &&
+    val showAge = isRecognizedAgeRating(ageRating) &&
         HomeSettings.RatingBadgeKind.Age !in hidden &&
         ageStyle != HomeSettings.AgeRatingStyle.Hidden
     Column(
@@ -212,7 +212,8 @@ fun AgeRatingCornerBadge(ageRating: String?, mediaType: String? = null) {
     if (ageStyle == HomeSettings.AgeRatingStyle.Hidden) return
     // 角标比徽章行略大一点保证播放画面可读，固定倍数不随评分图标滑杆
     val metrics = BadgeMetrics(1.25f)
-    if (ageRating.isNullOrBlank()) {
+    if (!isRecognizedAgeRating(ageRating)) {
+        // 缺分级或认不出的写法都显示「未分级」，不把英文原串甩到播放画面上
         UsAgeRatingBadge(text = "未分级", metrics = metrics)
     } else {
         AgeRatingBadge(ageRating = ageRating, mediaType = mediaType, metrics = metrics)
@@ -303,59 +304,147 @@ private fun Modifier.gradientBadge(base: Color, metrics: BadgeMetrics, circle: B
         )
 }
 
-/** 美式分级原始字符串集合，命中直接显示不映射。 */
+/**
+ * 分级统一映射（2026-12-30 攻坚）：MDBList parental 与 TMDB certification
+ * 各国写法五花八门（台/港/日/韩/美/英/德/法/澳…），旧版只认美式+纯数字，
+ * 认不出的在台湾样式下原样显示，看起来像变成了美国样式。
+ * 现在全部先归一到台式年龄段 0/6/12/15/18 再按所选样式渲染：
+ * 台湾样式显示「12+ 辅12级」，美国样式由年龄段映射 PG-13/TV-14 等，
+ * 原始美式写法保留精确值（PG-13 不降成 PG）。实在认不出返回 null，
+ * 界面不显示（角标显示「未分级」），绝不原样甩英文串混搭。
+ * 近似映射说明：港 IIA≈6、IIB≈15；澳 M≈15；加 14A≈12、18A≈15；
+ * 数字年龄按台式区间吸附（13→12、16/17→15、19/21→18）。
+ */
 private val US_AGE_RATINGS = setOf(
     "G", "PG", "PG-13", "R", "NC-17",
     "TV-Y", "TV-Y7", "TV-G", "TV-PG", "TV-14", "TV-MA",
 )
 
-/** 纯数字年龄（"15"、"15+"）才算年龄数；PG-13 这类不抽数字防误映射。 */
-private fun ageNumberOf(ageRating: String): Int? {
-    val raw = ageRating.trim().uppercase()
-    if (!raw.matches(Regex("""\d+\+?"""))) return null
-    return raw.filter { it.isDigit() }.toIntOrNull()
+/** 美式写法变体（无连字符/空格/下划线）归一到标准美式串。 */
+private val US_AGE_VARIANTS = mapOf(
+    "PG13" to "PG-13", "NC17" to "NC-17",
+    "TVY" to "TV-Y", "TVY7" to "TV-Y7", "TVG" to "TV-G",
+    "TVPG" to "TV-PG", "TV14" to "TV-14", "TVMA" to "TV-MA",
+)
+
+/** 各国分级写法 → 台式年龄段。键为去空格大写后的原始串。 */
+private val AGE_BAND_BY_LABEL = mapOf(
+    // 台湾/大陆中文写法（繁简都收）
+    "普遍級" to 0, "普遍级" to 0, "普遍" to 0,
+    "保護級" to 6, "保护级" to 6, "保護" to 6, "保护" to 6,
+    "輔12級" to 12, "辅12级" to 12, "輔導12級" to 12, "辅导12级" to 12,
+    "輔15級" to 15, "辅15级" to 15, "輔導15級" to 15, "辅导15级" to 15,
+    "限制級" to 18, "限制级" to 18, "限制" to 18,
+    // 香港：I 全年龄、IIA 儿童不宜、IIB 青少年及儿童不宜、III 成人
+    "I" to 0, "IIA" to 6, "IIB" to 15, "III" to 18,
+    // 日本映伦：G/PG12/R15+/R18+（PG12 等带数字的走数字提取，这里补无数字形态）
+    "PG-12" to 12,
+    // 韩国：ALL/전체관람가 全年龄，청소년관람불가 青少年禁看
+    "ALL" to 0, "전체관람가" to 0, "청소년관람불가" to 18,
+    // 英国 BBFC：U/PG/12A/12/15/18/R18
+    "U" to 0, "UC" to 0, "12A" to 12, "R18" to 18,
+    // 法国：TP 全年龄，-10/-12/-16/-18 走数字提取
+    "TP" to 0, "TOUTPUBLIC" to 0,
+    // 澳大利亚：G/PG/M/MA15+/R18+/X18+（M 为 15 岁以上推荐）
+    "M" to 15, "MA15+" to 15, "MA" to 15, "R18+" to 18, "X18+" to 18,
+    // 加拿大：14A/18A 走数字提取会吸附，这里补字母形态
+    "14A" to 12, "18A" to 15, "A" to 18,
+    // 印度：U 全年龄、UA 家长指导、A 成人、S 特殊
+    "UA" to 6, "U/A" to 6,
+    // 巴西/西班牙/荷兰/意大利全年龄写法
+    "L" to 0, "LIVRE" to 0, "AL" to 0, "T" to 0, "APTA" to 0,
+    // 新加坡：NC16/M18/R21 带数字走提取，补 PG13 变体在美式表
+    "NC16" to 15, "M18" to 18, "R21" to 18,
+    // 成人向字母标
+    "X" to 18, "XXX" to 18, "AO" to 18, "ADULT" to 18, "ADULTS" to 18,
+    "18R" to 18, "VM18" to 18, "VM14" to 12,
+    // 美式（台式下换年龄段，不出现 PG-13 拼辅12级混搭）
+    "G" to 0, "TV-Y" to 0, "TV-G" to 0,
+    "PG" to 6, "TV-Y7" to 6, "TV-PG" to 6,
+    "PG-13" to 12, "TV-14" to 12,
+    "R" to 15,
+    "NC-17" to 18, "TV-MA" to 18,
+)
+
+/** 未分级词表：归一为无分级，不显示色块。 */
+private val UNRATED_LABELS = setOf(
+    "NR", "N/R", "UNRATED", "NOTRATED", "N/A", "NA", "NONE",
+    "UNKNOWN", "CTC", "TBC",
+)
+
+/** 原始分级串规范化：全角转半角、去空格下划线、大写。 */
+private fun normalizeAgeLabel(ageRating: String): String =
+    ageRating.trim()
+        .replace('＋', '+').replace('－', '-').replace('—', '-')
+        .replace(" ", "").replace("_", "").replace("　", "")
+        .uppercase()
+
+/** 数字年龄吸附到台式区间：≤5→0、6-11→6、12-14→12、15-17→15、≥18→18。 */
+private fun snapAgeBand(age: Int): Int = when {
+    age <= 5 -> 0
+    age <= 11 -> 6
+    age <= 14 -> 12
+    age <= 17 -> 15
+    else -> 18
 }
 
 /**
- * 数字年龄 → 美式分级。电影：≤6 G、7–12 PG、13–16 PG-13、17 R、18+ NC-17；
- * 剧集：≤6 TV-Y7、7–12 TV-PG、13–15 TV-14、16+ TV-MA。
- * 媒体类型未知按电影映射（原始美式字符串不受影响，直接显示）。
+ * 原始分级 → 台式年龄段（0/6/12/15/18），认不出返回 null。
+ * 顺序：未分级词表 → 美式变体 → 各国写法表 → 带数字形态提取
+ * （12+、PG12、R15+、FSK16、-16、MA15+、12세、輔12級等）→ 纯数字。
  */
-private fun usAgeRatingText(ageRating: String, mediaType: String?): String {
-    val raw = ageRating.trim().uppercase()
+internal fun canonicalAgeBand(ageRating: String?): Int? {
+    val raw = normalizeAgeLabel(ageRating.orEmpty())
+    if (raw.isEmpty() || raw in UNRATED_LABELS) return null
+    US_AGE_VARIANTS[raw]?.let { return AGE_BAND_BY_LABEL[it] }
+    AGE_BAND_BY_LABEL[raw]?.let { return it }
+    // 中文辅/限形态带数字：輔12級已在表内，这里兜「12級」「15级」类
+    // 通用数字提取：串里第一个 1-2 位数（FSK0 的 0 也算全年龄）
+    val digits = Regex("""\d{1,2}""").find(raw)?.value?.toIntOrNull()
+    if (digits != null) {
+        // 形如 2024 的年份串不是分级（4 位数整串不认）
+        if (raw.matches(Regex("""\d{4}\+?"""))) return null
+        return snapAgeBand(digits)
+    }
+    return null
+}
+
+/** 分级串是否能映射显示（详情分隔符/首页槽位判断用，认不出不占位）。 */
+internal fun isRecognizedAgeRating(ageRating: String?): Boolean =
+    canonicalAgeBand(ageRating) != null
+
+/**
+ * 任意原始分级 → 美式分级。原始美式（含变体）保留精确值；
+ * 其他国家写法先归一台式年龄段再映射：电影 0→G、6→PG、12→PG-13、
+ * 15→R、18→NC-17；剧集 0→TV-G、6→TV-PG、12→TV-14、15/18→TV-MA。
+ * 认不出返回 null，界面不显示，不原样混搭。
+ */
+private fun usAgeRatingText(ageRating: String, mediaType: String?): String? {
+    val raw = normalizeAgeLabel(ageRating)
     if (raw in US_AGE_RATINGS) return raw
-    val age = ageNumberOf(raw) ?: return ageRating.trim()
+    US_AGE_VARIANTS[raw]?.let { return it }
+    val band = canonicalAgeBand(ageRating) ?: return null
     val isShow = mediaType == "show" || mediaType == "tv"
     return if (isShow) {
-        when {
-            age <= 6 -> "TV-Y7"
-            age <= 12 -> "TV-PG"
-            age <= 15 -> "TV-14"
+        when (band) {
+            0 -> "TV-G"
+            6 -> "TV-PG"
+            12 -> "TV-14"
             else -> "TV-MA"
         }
     } else {
-        when {
-            age <= 6 -> "G"
-            age <= 12 -> "PG"
-            age <= 16 -> "PG-13"
-            age == 17 -> "R"
+        when (band) {
+            0 -> "G"
+            6 -> "PG"
+            12 -> "PG-13"
+            15 -> "R"
             else -> "NC-17"
         }
     }
 }
 
-/** 美式原始分级 → 台式年龄段（台式样式下不出现 PG-13 拼辅12级这种混搭）。 */
-private fun taiwanAgeNumberOf(ageRating: String): Int? {
-    ageNumberOf(ageRating)?.let { return it }
-    return when (ageRating.trim().uppercase()) {
-        "G", "TV-Y", "TV-G" -> 0
-        "PG", "TV-Y7", "TV-PG" -> 6
-        "PG-13", "TV-14" -> 12
-        "R" -> 15
-        "NC-17", "TV-MA" -> 18
-        else -> null
-    }
-}
+/** 原始分级 → 台式年龄段（兼容旧调用名）。 */
+private fun taiwanAgeNumberOf(ageRating: String): Int? = canonicalAgeBand(ageRating)
 
 @Composable
 private fun AgeRatingBadge(
@@ -371,7 +460,10 @@ private fun AgeRatingBadge(
             if (ignoreHidden) TaiwanAgeRatingBadge(ageRating = ageRating, metrics = metrics)
             else return
         HomeSettings.AgeRatingStyle.Us ->
-            UsAgeRatingBadge(text = usAgeRatingText(ageRating, mediaType), metrics = metrics)
+            // 认不出的写法不渲染，绝不原样甩英文串与美式标混搭
+            usAgeRatingText(ageRating, mediaType)?.let {
+                UsAgeRatingBadge(text = it, metrics = metrics)
+            }
         HomeSettings.AgeRatingStyle.Taiwan ->
             TaiwanAgeRatingBadge(ageRating = ageRating, metrics = metrics)
     }
@@ -411,29 +503,23 @@ private fun UsAgeRatingBadge(text: String, metrics: BadgeMetrics) {
 /** 台湾样式：年龄段实色块 + 白底分级名左右拼合（原有连体拼色）。 */
 @Composable
 private fun TaiwanAgeRatingBadge(ageRating: String, metrics: BadgeMetrics) {
-    // 年龄段配色+分级名按区间映射（7+ 属保护级，不再误标限制级）
-    val ageNumber = taiwanAgeNumberOf(ageRating)
-    // 美式原始分级换成对应年龄段显示，数字年龄原样显示
-    val ageText = if (ageNumberOf(ageRating) != null || ageNumber == null) {
-        ageRating.trim()
-    } else {
-        "$ageNumber+"
-    }
-    val ageColor = when {
-        ageNumber == null -> Color(0xFFF29900)
-        ageNumber < 6 -> Color(0xFF00B51D)
-        ageNumber < 12 -> Color(0xFFF29900)
-        ageNumber < 15 -> Color(0xFFF5C518)
-        ageNumber < 18 -> Color(0xFFF29900)
+    // 各国写法统一归一台式年龄段（0/6/12/15/18）再渲染：
+    // 台湾样式下只出现「12+ 辅12级」这类台式标，不再原样显示 PG-13/IIB/FSK16 等
+    val ageNumber = taiwanAgeNumberOf(ageRating) ?: return
+    val ageText = "$ageNumber+"
+    val ageColor = when (ageNumber) {
+        0 -> Color(0xFF00B51D)
+        6 -> Color(0xFFF29900)
+        12 -> Color(0xFFF5C518)
+        15 -> Color(0xFFF29900)
         else -> Color(0xFFE5484D)
     }
-    val ageTextColor = if (ageNumber != null && ageNumber in 12..14) Color.Black else Color.White
-    val ageName = when {
-        ageNumber == null -> null
-        ageNumber < 6 -> "普遍级"
-        ageNumber < 12 -> "保护级"
-        ageNumber < 15 -> "辅12级"
-        ageNumber < 18 -> "辅15级"
+    val ageTextColor = if (ageNumber == 12) Color.Black else Color.White
+    val ageName = when (ageNumber) {
+        0 -> "普遍级"
+        6 -> "保护级"
+        12 -> "辅12级"
+        15 -> "辅15级"
         else -> "限制级"
     }
     Row(
@@ -473,7 +559,7 @@ private fun TaiwanAgeRatingBadge(ageRating: String, metrics: BadgeMetrics) {
                 maxLines = 1,
             )
         }
-        if (ageName != null) {
+        run {
             Box(
                 modifier = Modifier
                     .height(metrics.height)

@@ -39,6 +39,11 @@ data class TmdbDetail(
     // TMDB 分级（content_ratings/release_dates 的 certification，如 "12+"/"TV-14"）；
     // MDBList parental 缺失时兜底大海报/详情分级标。可空兼容旧缓存 JSON 缺字段
     val certification: String? = null,
+    // TMDB 标准片名/原名：源标题变体查不到豆瓣时，用标准名重试豆瓣匹配
+    val title: String? = null,
+    val originalTitle: String? = null,
+    // 出品公司/播出平台名（production_companies+networks）：播放页公司徽章匹配用
+    val companies: List<String>? = null,
 )
 
 data class TmdbSeason(

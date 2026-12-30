@@ -260,8 +260,11 @@ object RatingLookup {
             .filter { it.label != "豆瓣" && !(result.tmdbFallback && it.label == "TMDB") }
             .map { it.label }.toSet()
         // 分级缺失不算够用：旧缓存只有 IMDb/TMDB/豆瓣时允许补查一次
-        // （MDBList parental 或 TMDB certification 兜底），补到后 7 天零请求
-        return mdbLabels.size >= 3 && !result.ageRating.isNullOrEmpty()
+        // （MDBList parental 或 TMDB certification 兜底），补到后 7 天零请求。
+        // 豆瓣缺失同样不算够用：旧版只看 MDB 来源+分级，缺豆瓣的结果被
+        // 当够用锁 7 天，首页/完整索引永远补不上豆瓣（用户反馈好多片没豆瓣）。
+        return mdbLabels.size >= 3 && !result.ageRating.isNullOrEmpty() &&
+            result.badges.any { it.label == "豆瓣" }
     }
 
     /**
@@ -295,8 +298,15 @@ object RatingLookup {
         readPersisted(key)?.takeIf { persistable(it.result, apiKey) }?.let { persisted ->
             val merged = mergeResults(readComplete(name, altName, apiKey), persisted.result)
             cache[key] = merged
+            // 缺豆瓣时 5 分钟后就允许补查（豆瓣自身负缓存 60 秒防风控），
+            // 其他缺失仍 6 小时后台补，不整包频繁重查烧额度
+            val refreshAfter = if (merged.badges.none { it.label == "豆瓣" }) {
+                DOUBAN_RETRY_MS
+            } else {
+                REFRESH_AFTER_MS
+            }
             if (!isSufficient(merged) &&
-                System.currentTimeMillis() - persisted.at > REFRESH_AFTER_MS
+                System.currentTimeMillis() - persisted.at > refreshAfter
             ) {
                 val refreshing = inFlight.computeIfAbsent(key) {
                     scope.async { fetch(name, altName, year, apiKey, key) }
@@ -306,9 +316,16 @@ object RatingLookup {
             }
             return merged
         }
-        readComplete(name, altName, apiKey)?.let {
-            cache[key] = it
-            return it
+        readComplete(name, altName, apiKey)?.let { complete ->
+            cache[key] = complete
+            // 完整索引缺豆瓣/分级时后台补查，不直接返回锁死（旧版无条件返回）
+            if (!isSufficient(complete)) {
+                val refreshing = inFlight.computeIfAbsent(key) {
+                    scope.async { fetch(name, altName, year, apiKey, key) }
+                }
+                refreshing.invokeOnCompletion { inFlight.remove(key, refreshing) }
+            }
+            return complete
         }
         val deferred = inFlight.computeIfAbsent(key) {
             scope.async { fetch(name, altName, year, apiKey, key) }
@@ -351,9 +368,10 @@ object RatingLookup {
         val prevMdbRatings = previous?.badges
             ?.filter { it.label != "豆瓣" && !(previous.tmdbFallback && it.label == "TMDB") }
             .orEmpty()
+        // MDB 部分已够用（来源≥3+有分级）就不再重发 MDBList，只补缺的豆瓣等；
+        // 旧版要求核心全齐，缺 MC/爆米花时补豆瓣会连带整包重查烧额度
         val prevMdbComplete = previous != null && apiKey.isNotEmpty() &&
-            prevMdbRatings.isNotEmpty() &&
-            !MdbListApi.missingCore(MdbListApi.Result(prevMdbRatings, previous.ageRating)) &&
+            prevMdbRatings.map { it.label }.toSet().size >= 3 &&
             previous.ageRating != null
         val prevDouban = previous?.badges?.firstOrNull { it.label == "豆瓣" }?.valueText
         val prevLogo = previous?.logoPath?.takeIf { it.isNotEmpty() }
@@ -429,9 +447,21 @@ object RatingLookup {
                     }
                 }
                 val (mdb, hitVote, hitMediaType) = mdbDeferred.await()
-                val douban = doubanDeferred.await()
+                var douban = doubanDeferred.await()
                 val logoPath = logoDeferred.await()
                 val detail = detailDeferred.await()
+                // 源标题变体查不到豆瓣时，用 TMDB 标准中文名/原名再试一轮：
+                // 豆瓣条目名与 TMDB 中文名基本一致，这是其他壳子豆瓣覆盖高的关键
+                if (douban == null && !detail?.title.isNullOrBlank() &&
+                    TmdbApi.normalizeForMatch(detail?.title) != TmdbApi.normalizeForMatch(name)
+                ) {
+                    douban = try {
+                        DoubanApi.rating(detail?.title.orEmpty(), detail?.originalTitle, year)
+                    } catch (e: Exception) {
+                        AppLog.e("RatingLookup", e)
+                        null
+                    }
+                }
                 val overview = detail?.overview?.takeIf { it.isNotBlank() } ?: prevOverview
                 // MDBList 查不到/无 TMDB 项时，用 TMDB 详情分保底出 TMDB 徽章
                 // （2026 新片 MDBList 常无数据、豆瓣也可能没有，至少有这一枚）；

@@ -106,7 +106,11 @@ class SortLoader(
             postSortResult(sourceKey, null)
             return
         }
-        val name = sourceBean.name ?: return
+        val name = sourceBean.name ?: run {
+            // 旧版直接 return 不发射结果，首页 rec 永远 Loading 转圈
+            postSortFailure(sourceKey)
+            return
+        }
         if (name.length <= 3 && name.endsWith("搜")) { // i18n: keep
             postSortResult(sourceKey, null)
             return
@@ -139,6 +143,7 @@ class SortLoader(
     }
 
     private suspend fun sortFromSpider(sourceKey: String, sourceBean: SourceBean, withRec: Boolean) {
+      try {
         val sortJson = withContext(Dispatchers.IO) {
             BoundedCall.call(Callable<String> {
                 val sp = ApiConfig.get().getCSP(sourceBean)
@@ -173,6 +178,13 @@ class SortLoader(
             postSortResult(sourceKey, sortXml)
             cacheSort(sourceKey, sortXml)
         }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        // getCSP/homeContent/解析抛异常也要发射失败，不能让首页无限转圈
+        AppLog.i("echo--getSort-spider-error:$sourceKey ex=$e")
+        postSortFailure(sourceKey)
+      }
     }
 
     private suspend fun sortFromApi(sourceKey: String, sourceBean: SourceBean, withRec: Boolean) {

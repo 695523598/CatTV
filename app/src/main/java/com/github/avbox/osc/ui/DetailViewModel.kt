@@ -172,12 +172,14 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
         _tmdbDetail.value = cached
         // 详情自带 TMDB 分保底徽章（MDBList 无数据的新片至少出这一枚）
         injectTmdbFallback(name, altName, year, cached?.rating)
+        injectCertification(name, altName, year, cached?.certification)
         if (cached == null) {
             viewModelScope.launch {
                 val resolved = TmdbPoster.resolveDetail(name, year, altName)
                 if (tmdbDetailKey == key) {
                     _tmdbDetail.value = resolved
                     injectTmdbFallback(name, altName, year, resolved?.rating)
+                    injectCertification(name, altName, year, resolved?.certification)
                 }
             }
         }
@@ -209,6 +211,23 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
         val key = mdbRatingsKey ?: return
         if (key.getOrNull(0) != name || key.getOrNull(1) != altName || key.getOrNull(2) != year) return
         _mdbRatings.value = mergeTmdbFallback(_mdbRatings.value, badge)
+    }
+
+    /**
+     * TMDB certification 兜底分级：MDBList parental 缺失时详情页也要有分级标
+     * （旧版详情只认 MDBList/种子分级，TMDB 分级只在首页 RatingLookup 用，
+     * 详情页大面积没分级）。已有分级不覆盖，显示层统一映射台/美样式。
+     */
+    private fun injectCertification(
+        name: String?,
+        altName: String?,
+        year: Int,
+        certification: String?,
+    ) {
+        if (certification.isNullOrBlank() || !_ageRating.value.isNullOrEmpty()) return
+        val key = mdbRatingsKey ?: return
+        if (key.getOrNull(0) != name || key.getOrNull(1) != altName || key.getOrNull(2) != year) return
+        _ageRating.value = certification
     }
 
     /**
@@ -252,6 +271,8 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
         )
         _mdbRatings.value = mergeTmdbFallback(seededRatings, fallbackSeed)
         _ageRating.value = seeded?.ageRating ?: displayedAge
+            ?: TmdbPoster.cachedDetail(name, year, altName)?.certification
+                ?.takeIf { it.isNotBlank() }
         _ageMediaType.value = seeded?.mediaType ?: if (sameFilm) _ageMediaType.value else null
         // 种子已齐全就清掉旧提示，不残留上次的报错小字
         val seededComplete = seededRatings.isNotEmpty() &&
@@ -353,6 +374,8 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
             )
             _mdbRatings.value = mergeTmdbFallback(union.ratings, fallback)
             _ageRating.value = union.ageRating
+                ?: TmdbPoster.cachedDetail(name, year, altName)?.certification
+                    ?.takeIf { it.isNotBlank() }
             // 查到的评分回写共用缓存：点同一部片其它源直接复用同一份，不各显各的
             if (merged.ratings.isNotEmpty()) {
                 RatingLookup.remember(
@@ -383,7 +406,7 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
                         result.error == MdbListApi.ERR_PROXY_DNS ||
                         result.error == MdbListApi.ERR_PROXY_TIMEOUT ||
                         result.error == MdbListApi.ERR_PROXY_RESET ->
-                        "MDBList 代理连不上，检查代理地址"
+                        "MDBList 连不上，检查网络后重进本页"
                     result.error == MdbListApi.ERR_NETWORK ||
                         result.error == MdbListApi.ERR_DNS ||
                         result.error == MdbListApi.ERR_TIMEOUT ||
@@ -431,8 +454,26 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
             ?: displayedDouban
         if (_doubanRating.value != null) setDoubanHint(null)
         viewModelScope.launch {
-            val timed = withTimeoutOrNull(25_000) {
+            var timed = withTimeoutOrNull(25_000) {
                 DoubanApi.rating(name, altName, year)
+            }
+            // 源标题变体查不到豆瓣时，用 TMDB 标准中文名/原名再试一轮
+            // （豆瓣条目名与 TMDB 中文名基本一致；TMDB 没开/没匹配到则跳过）
+            if (timed == null && doubanRatingKey == key) {
+                timed = withTimeoutOrNull(25_000) {
+                    val hit = TmdbPoster.resolveHit(name, year, altName)
+                    if (hit == null || hit.title.isBlank() ||
+                        TmdbApi.normalizeForMatch(hit.title) == TmdbApi.normalizeForMatch(name)
+                    ) {
+                        null
+                    } else {
+                        DoubanApi.rating(
+                            hit.title,
+                            hit.originalTitle,
+                            if (hit.year > 0) hit.year else year,
+                        )
+                    }
+                }
             }
             if (doubanRatingKey != key) return@launch
             when {

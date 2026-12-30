@@ -31,7 +31,7 @@ object TmdbPoster {
     private const val IMAGES_CACHE_PREFIX = "cache_tmdb_images_"
     // v2：旧版 logos 请求没带 include_image_language，空结果被负缓存 7 天，换前缀作废旧缓存
     private const val LOGOS_CACHE_PREFIX = "cache_tmdb_logos_v2_"
-    private const val DETAIL_CACHE_PREFIX = "cache_tmdb_detail3_"
+    private const val DETAIL_CACHE_PREFIX = "cache_tmdb_detail5_" // v5：详情带出品公司，旧缓存无此字段作废
     private const val EPISODES_CACHE_PREFIX = "cache_tmdb_episodes3_"
     private const val SEASON_CACHE_PREFIX = "cache_tmdb_season2_"
     private const val STILLS_CACHE_PREFIX = "cache_tmdb_stills_v2_"

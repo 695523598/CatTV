@@ -468,9 +468,9 @@ object TmdbApi {
             // 续集数字防护（与豆瓣同一套）：长片名只差尾数时 Dice 相似度很高
             // （复仇者联盟3 vs 4 约 68 分可过线），续集号不一致或单边有续集号重扣 40，
             // 宁缺毋串。标题/原名任一带对的续集号就算对上，完全一致不会误扣。
-            val targetSequel = sequelNumber(target)
+            val targetSequel = sequelNumberOfRaw(name)
             val hitSequels = listOf(hit.title, hit.originalTitle)
-                .mapNotNull { sequelNumber(normalizeForMatch(it)) }.toSet()
+                .mapNotNull { sequelNumberOfRaw(it) }.toSet()
             val exactTitle = normalizeForMatch(hit.title) == target ||
                 normalizeForMatch(hit.originalTitle) == target
             val sequelMismatch = when {
@@ -484,7 +484,8 @@ object TmdbApi {
                 value -= when {
                     diff == 0 -> 0.0
                     diff == 1 -> 2.0
-                    diff == 2 -> 6.0
+                    diff == 2 -> 5.0
+                    diff == 3 -> 10.0
                     else -> minOf(25.0, diff * 4.0)
                 }
             }
@@ -510,7 +511,7 @@ object TmdbApi {
         val topExact = normalizeForMatch(top.first.title) == target ||
             normalizeForMatch(top.first.originalTitle) == target
         if (yearMissing && second != null && !topExact &&
-            top.second < 90.0 && top.second - second.second < 3.0
+            top.second < 88.0 && top.second - second.second < 2.0
         ) {
             return null
         }
@@ -525,6 +526,50 @@ object TmdbApi {
      * vi/ix 与单词结尾太像（matrix、phoenix），只在中文/数字后才认；
      * 单字母 v/x 只在中文/数字后或短前缀（sawx）时认。
      */
+    /**
+     * 原始标题续集号：normalizeForMatch 会清洗掉「第X部」，续集信息先从原文提取
+     * （沙丘第二部/Dune Part Two/第2部），再走常规提取。豆瓣/TMDB 共用，
+     * 防「沙丘2」与「沙丘：第二部」被误判续集不一致重扣导致匹配不到。
+     */
+    internal fun sequelNumberOfRaw(raw: String?): Int? {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return null
+        val cn = Regex("""第\s*([一二三四五六七八九十两0-9]+)\s*部""").find(text)
+        if (cn != null) {
+            val token = cn.groupValues[1]
+            val value = token.toIntOrNull() ?: chineseNumber(token)
+            if (value != null && value in 2..20) return value
+        }
+        val lower = text.lowercase(Locale.ROOT)
+        val enWords = mapOf(
+            "one" to 1, "two" to 2, "three" to 3, "four" to 4, "five" to 5,
+            "six" to 6, "seven" to 7, "eight" to 8, "nine" to 9, "ten" to 10,
+        )
+        val en = Regex("""\b(?:part|chapter)\s*[- ]?\s*(one|two|three|four|five|six|seven|eight|nine|ten|[0-9]{1,2})\b""")
+            .find(lower)
+        if (en != null) {
+            val token = en.groupValues[1]
+            val value = token.toIntOrNull() ?: enWords[token]
+            if (value != null && value in 2..20) return value
+        }
+        return sequelNumber(normalizeForMatch(text))
+    }
+
+    private fun chineseNumber(token: String): Int? {
+        val digits = mapOf(
+            '一' to 1, '二' to 2, '两' to 2, '三' to 3, '四' to 4, '五' to 5,
+            '六' to 6, '七' to 7, '八' to 8, '九' to 9,
+        )
+        return when {
+            token == "十" -> 10
+            token.length == 1 -> digits[token[0]]
+            token.startsWith("十") -> 10 + (digits[token[1]] ?: return null)
+            token.endsWith("十") && token.length == 2 ->
+                (digits[token[0]] ?: return null) * 10
+            else -> null
+        }
+    }
+
     internal fun sequelNumber(normalized: String): Int? {
         if (normalized.isEmpty()) return null
         // 阿拉伯数字段：取第一个像续集号的（2-20、非开头、非 4 位年份）
@@ -623,6 +668,15 @@ object TmdbApi {
                 ?: root.stringOrNull("first_air_date")
                 ?: "",
             certification = parseCertification(root),
+            title = root.stringOrNull("title") ?: root.stringOrNull("name"),
+            originalTitle = root.stringOrNull("original_title")
+                ?: root.stringOrNull("original_name"),
+            companies = listOf("production_companies", "networks").flatMap { key ->
+                root.arrayOrNull(key)?.mapNotNull { element ->
+                    if (!element.isJsonObject) null
+                    else element.asJsonObject.stringOrNull("name")
+                }.orEmpty()
+            }.distinct().take(8),
         )
     }
 
@@ -652,12 +706,22 @@ object TmdbApi {
                 if (cert.isNotEmpty()) found += (country to cert)
             }
         }
-        if (found.isEmpty()) return null
-        for (country in listOf("TW", "HK", "KR", "JP", "US", "GB", "CN")) {
-            found.firstOrNull { it.first.equals(country, ignoreCase = true) }
+        // 未分级写法不算分级，跳过继续找其他国家（别拿 NR 占位挡住真分级）
+        val usable = found.filter {
+            it.second.trim().uppercase() !in
+                setOf("NR", "N/R", "UNRATED", "NOT RATED", "N/A", "NA", "NONE", "UNKNOWN")
+        }
+        if (usable.isEmpty()) return null
+        // 优先台/港/澳/中/韩/日（与台式口径接近），其次美/英/澳/加/德/法等；
+        // 显示层 canonicalAgeBand 会把各国写法统一映射，所选样式不会混搭
+        for (country in listOf(
+            "TW", "HK", "MO", "CN", "KR", "JP", "SG", "TH",
+            "US", "GB", "AU", "CA", "DE", "FR", "ES", "IT", "NL", "BR", "IN",
+        )) {
+            usable.firstOrNull { it.first.equals(country, ignoreCase = true) }
                 ?.let { return it.second }
         }
-        return found.first().second
+        return usable.first().second
     }
 
     fun parseSeasonEpisodes(json: String): List<TmdbEpisode> {

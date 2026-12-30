@@ -241,6 +241,7 @@ object KVKeys {
     const val MEDIA_BADGES_AUTO_UPDATE = "media_badges_auto_update"
     const val MEDIA_BADGES_CURRENT_PACK = "media_badges_current_pack"
     const val MEDIA_BADGES_BUILTIN_STATE = "media_badges_builtin_state"
+    const val MEDIA_BADGES_OWN_REMOVED = "media_badges_own_removed"
     const val MEDIA_BADGES_DISABLED_GROUPS = "media_badges_disabled_groups"
     const val MEDIA_BADGES_DISABLED_RULES = "media_badges_disabled_rules"
     const val MEDIA_BADGES_PINNED_GROUPS = "media_badges_pinned_groups"
