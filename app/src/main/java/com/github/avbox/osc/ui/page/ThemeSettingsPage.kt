@@ -9,8 +9,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.input.pointer.isCanceled
-import androidx.compose.ui.input.pointer.changedToUpOrCanceled
 import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
@@ -975,15 +973,14 @@ private fun NavCustomEditor() {
                                                 var totalX = 0f
                                                 var totalY = 0f
                                                 var active = false
-                                                var cancelled = false
                                                 while (true) {
                                                     val event = awaitPointerEvent(
                                                         androidx.compose.ui.input.pointer.PointerEventPass.Initial,
                                                     )
                                                     val change = event.changes
                                                         .firstOrNull { it.id == down.id } ?: break
-                                                    if (change.changedToUpOrCanceled()) {
-                                                        cancelled = change.isCanceled
+                                                    if (!change.pressed) {
+                                                        // 松手或手势被取消（pressed 变 false）都结束拖动
                                                         break
                                                     }
                                                     val delta = change.positionChange()
