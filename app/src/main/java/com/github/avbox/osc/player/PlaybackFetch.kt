@@ -206,7 +206,7 @@ class PlaybackFetch(private val controller: PlaybackController) {
         val key = controller.progressKey()
         danmuJob?.cancel()
         danmuJob = scope.launch {
-            val url = DanmakuApi.search(vod.name, if (series == null) "" else series.name)
+            val url = DanmakuApi.search(vod.name, if (series == null) "" else series.name, vod.en ?: "")
             if (!TextUtils.equals(key, controller.progressKey())) return@launch
             checkDanmu(url ?: "", null)
         }

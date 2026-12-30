@@ -107,6 +107,8 @@ object KVKeys {
     const val DANMU_EFFECT_MODE = "danmu_effect_mode"
     const val DANMU_EFFECT_PROBABILITY = "danmu_effect_probability"
     const val DANMU_EFFECT_STRENGTH = "danmu_effect_strength"
+    const val DANMU_AUTO_MATCH = "danmu_auto_match"
+    const val DANMU_MATCH_MEMORY = "danmu_match_memory"
     const val SOURCE_NAME_CACHE = "source_name_cache"
     const val SUBSCRIBE_LIST = "subscribe_list"
     const val LIVE_SUBSCRIBE_LIST = "live_subscribe_list"

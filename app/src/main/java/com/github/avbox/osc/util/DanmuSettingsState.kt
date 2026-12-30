@@ -43,6 +43,8 @@ data class DanmuSettingsConfig(
     val effectProbability: Int = 20,
     /** 特效强度（百分比） */
     val effectStrength: Int = 60,
+    /** 开播自动匹配弹幕（默认开；总开关关时不发请求） */
+    val autoMatch: Boolean = true,
 )
 
 object DanmuSettingsState {
@@ -97,6 +99,7 @@ object DanmuSettingsState {
             effectMode = KV.get(KVKeys.DANMU_EFFECT_MODE, DanmuEffects.MODE_OFF),
             effectProbability = clamp(KV.get(KVKeys.DANMU_EFFECT_PROBABILITY, 20), 0, 100),
             effectStrength = clamp(KV.get(KVKeys.DANMU_EFFECT_STRENGTH, 60), 0, 100),
+            autoMatch = KV.get(KVKeys.DANMU_AUTO_MATCH, true),
         )
     }
 
@@ -251,6 +254,13 @@ object DanmuSettingsState {
             current = current.copy(effectStrength = clamped)
         }
 
+    var autoMatch: Boolean
+        get() = current.autoMatch
+        set(value) {
+            KV.put(KVKeys.DANMU_AUTO_MATCH, value)
+            current = current.copy(autoMatch = value)
+        }
+
     var api: String
         get() = current.api
         set(value) {
@@ -279,6 +289,7 @@ object DanmuSettingsState {
         KV.delete(KVKeys.DANMU_EFFECT_MODE)
         KV.delete(KVKeys.DANMU_EFFECT_PROBABILITY)
         KV.delete(KVKeys.DANMU_EFFECT_STRENGTH)
+        KV.delete(KVKeys.DANMU_AUTO_MATCH)
         current = load()
     }
 

@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -53,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.github.avbox.osc.R
 import com.github.avbox.osc.api.DanmakuApi
+import com.github.avbox.osc.api.DanmuMatchState
 import com.github.avbox.osc.bean.DanmuSearchResult
 import com.github.avbox.osc.player.danmu.DanmuLocalImport
 import com.github.avbox.osc.player.state.DanmuSearchSheetState
@@ -628,7 +630,7 @@ private fun rememberDanmuRematch(sheet: DanmuSettingSheetState, dismiss: () -> U
             running = true
             scope.launch {
                 val url = try {
-                    DanmakuApi.search(sheet.title, sheet.episode)
+                    DanmakuApi.search(sheet.title, sheet.episode, force = true)
                 } catch (e: Throwable) {
                     null
                 }
@@ -664,6 +666,8 @@ private fun DanmuSourceTab(
     val scope = rememberCoroutineScope()
     val rematch = rememberDanmuRematch(sheet, dismiss)
     var apiCustom by remember { mutableStateOf(DanmuSettingsState.config.api.isNotBlank()) }
+    var autoMatch by remember { mutableStateOf(DanmuSettingsState.config.autoMatch) }
+    val matchStatus by DanmakuApi.matchStatus.collectAsState()
 
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -674,6 +678,7 @@ private fun DanmuSourceTab(
                 val xml = withContext(Dispatchers.IO) {
                     DanmuLocalImport.readAsXml(context, uri)
                 }
+                DanmakuApi.markLocalMatched()
                 sheet.onLoadDanmu(xml)
                 Toast.makeText(
                     context,
@@ -689,6 +694,41 @@ private fun DanmuSourceTab(
         }
     }
 
+    DanmuSwitchRow(stringResource(R.string.danmu_auto_match), autoMatch) { value ->
+        autoMatch = value
+        DanmuSettingsState.autoMatch = value
+        // 打开自动匹配且弹幕开着，立刻按当前片匹配一次
+        if (value && DanmuSettingsState.config.open) rematch()
+    }
+    DanmuRow("") {
+        Text(
+            text = stringResource(R.string.danmu_auto_match_hint),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = playerTextSize(R.dimen.ts_18),
+            modifier = Modifier.weight(1f),
+        )
+    }
+    DanmuRow("") {
+        Text(
+            text = when (matchStatus.state) {
+                DanmuMatchState.SEARCHING -> stringResource(R.string.danmu_match_status_searching)
+                DanmuMatchState.MATCHED -> stringResource(
+                    R.string.danmu_match_status_matched,
+                    listOf(matchStatus.animeTitle, matchStatus.episodeTitle)
+                        .filter { it.isNotBlank() }.joinToString(" "),
+                )
+                DanmuMatchState.NOT_FOUND -> stringResource(R.string.danmu_match_status_not_found)
+                DanmuMatchState.OFF -> stringResource(R.string.danmu_match_status_off)
+                DanmuMatchState.IDLE -> stringResource(R.string.danmu_match_status_idle)
+            },
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = playerTextSize(R.dimen.ts_20),
+            fontWeight = FontWeight.Medium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
     DanmuRow(stringResource(R.string.danmu_online)) {
         SheetButton(
             text = stringResource(R.string.danmu_search_action),
@@ -747,6 +787,7 @@ fun DanmuSearchSheet(sheet: DanmuSearchSheetState, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var word by remember { mutableStateOf(sheet.searchWord) }
+    val showTitle = remember { sheet.searchWord }
     var results by remember { mutableStateOf(emptyList<DanmuSearchResult>()) }
     var loading by remember { mutableStateOf(false) }
 
@@ -826,6 +867,7 @@ fun DanmuSearchSheet(sheet: DanmuSearchSheetState, onDismiss: () -> Unit) {
                                             Toast.makeText(context, e.message ?: "", Toast.LENGTH_SHORT).show()
                                             return@launch
                                         }
+                                        DanmakuApi.rememberManualChoice(showTitle, item)
                                         dismiss()
                                         sheet.onLoad(danmu)
                                     }

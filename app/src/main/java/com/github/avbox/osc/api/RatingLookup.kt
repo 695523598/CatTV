@@ -4,6 +4,7 @@ import com.github.avbox.osc.util.AppLog
 import com.github.avbox.osc.util.KV
 import com.github.avbox.osc.util.KVKeys
 import com.google.gson.Gson
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.CoroutineScope
@@ -17,7 +18,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * 首页沉浸海报共用查询：评分徽章 + 艺术字 logo + 简介，一次查完。
  * MDBList（IMDb/TMDB/Trakt/烂番茄/爆米花/MC + 年龄分级，需用户自己填的 key）、
  * 豆瓣（无 key）、TMDB 官方 logo 与 overview 并行查，徽章合并顺序 IMDb、TMDB、豆瓣、其余。
- * 没填 MDBList key 时徽章只查豆瓣，logo/简介走 TMDB 现有缓存；TMDB 没开则没有
+ * 没填 MDBList key 时徽章查豆瓣 + TMDB 详情分保底，logo/简介走 TMDB 现有缓存；TMDB 没开则没有
  * logo/简介，调用方回退文字标题和源自带简介。查不到/失败静默返回空，不抛异常。
  *
  * 结果按片名+别名+年份+key 是否变化做内存缓存（含查不到的空结果），
@@ -35,6 +36,8 @@ object RatingLookup {
         val ageRating: String?,
         val logoPath: String? = null,
         val overview: String? = null,
+        // TMDB 徽章是否为详情 vote_average 保底（MDBList 无数据时）；旧落盘缓存缺字段为 false
+        val tmdbFallback: Boolean = false,
     ) {
         val isEmpty: Boolean
             get() = badges.isEmpty() && ageRating.isNullOrEmpty() &&
@@ -42,6 +45,13 @@ object RatingLookup {
     }
 
     private val empty = Result(emptyList(), null)
+
+    /** TMDB 详情/搜索自带 vote_average（0-10）转 TMDB 徽章；无分返回 null。详情页共用。 */
+    fun tmdbBadge(voteAverage: Double?): MdbListApi.Rating? {
+        val value = voteAverage?.takeIf { it > 0.0 } ?: return null
+        val folded = if (value > 10.0) value / 10.0 else value
+        return MdbListApi.Rating("TMDB", String.format(Locale.US, "%.1f", folded))
+    }
 
     // 独立作用域跑请求：轮播滑走取消了调用方，请求仍能完成并写缓存
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -139,17 +149,18 @@ object RatingLookup {
         val result = withTimeoutOrNull(25_000) {
             coroutineScope {
                 // MDBList 与豆瓣各自独立，任一失败不影响另一个
+                // MDBList 结果 + 命中条目自带 vote_average（保底徽章用，不多发请求）
                 val mdbDeferred = async {
                     if (apiKey.isEmpty()) {
-                        MdbListApi.Result(emptyList(), null)
+                        MdbListApi.Result(emptyList(), null) to null
                     } else {
                         try {
                             val hit = TmdbPoster.resolveHit(name, year, altName)
                             if (hit == null) {
-                                MdbListApi.Result(emptyList(), null)
+                                MdbListApi.Result(emptyList(), null) to null
                             } else {
                                 val byTmdb = MdbListApi.ratings(apiKey, hit.mediaType, hit.id)
-                                if (byTmdb.ratings.isNotEmpty()) {
+                                val result = if (byTmdb.ratings.isNotEmpty()) {
                                     byTmdb
                                 } else {
                                     // TMDB id 查不到评分时，用 IMDb id 再兜底查一次
@@ -158,10 +169,11 @@ object RatingLookup {
                                     else MdbListApi.ratingsByImdb(apiKey, imdbId)
                                         .takeIf { it.ratings.isNotEmpty() } ?: byTmdb
                                 }
+                                result to hit.voteAverage
                             }
                         } catch (e: Exception) {
                             AppLog.e("RatingLookup", e)
-                            MdbListApi.Result(emptyList(), null)
+                            MdbListApi.Result(emptyList(), null) to null
                         }
                     }
                 }
@@ -183,26 +195,36 @@ object RatingLookup {
                         null
                     }
                 }
-                val overviewDeferred = async {
+                // 已匹配详情一次取回：简介 + vote_average 保底分，不多发请求
+                val detailDeferred = async {
                     try {
-                        TmdbPoster.resolveDetail(name, year, altName)?.overview
-                            ?.takeIf { it.isNotBlank() }
+                        TmdbPoster.resolveDetail(name, year, altName)
                     } catch (e: Exception) {
                         AppLog.e("RatingLookup", e)
                         null
                     }
                 }
-                val mdb = mdbDeferred.await()
+                val (mdb, hitVote) = mdbDeferred.await()
                 val douban = doubanDeferred.await()
                 val logoPath = logoDeferred.await()
-                val overview = overviewDeferred.await()
+                val detail = detailDeferred.await()
+                val overview = detail?.overview?.takeIf { it.isNotBlank() }
+                // MDBList 查不到/无 TMDB 项时，用 TMDB 详情分保底出 TMDB 徽章
+                // （2026 新片 MDBList 常无数据、豆瓣也可能没有，至少有这一枚）；
+                // MDBList 有 TMDB 时以 MDBList 为准，不重复。
+                val fallbackBadge = if (mdb.ratings.none { it.label == "TMDB" }) {
+                    tmdbBadge(detail?.rating ?: hitVote)
+                } else {
+                    null
+                }
                 // 徽章顺序与详情页一致：IMDb、TMDB、豆瓣、Trakt、烂番茄、爆米花、MC
                 val badges = buildList {
                     addAll(mdb.ratings.filter { it.label == "IMDb" || it.label == "TMDB" })
+                    fallbackBadge?.let { add(it) }
                     douban?.let { add(MdbListApi.Rating("豆瓣", it)) }
                     addAll(mdb.ratings.filter { it.label != "IMDb" && it.label != "TMDB" })
                 }
-                Result(badges, mdb.ageRating, logoPath, overview)
+                Result(badges, mdb.ageRating, logoPath, overview, fallbackBadge != null)
             }
         }
         // 超时不缓存，下次停稳还能重试；正常完成（含查不到）才写缓存
@@ -225,7 +247,11 @@ object RatingLookup {
      */
     private fun isIncomplete(result: Result, apiKey: String): Boolean =
         result.logoPath.isNullOrEmpty() || result.overview.isNullOrBlank() ||
-            (apiKey.isNotEmpty() && result.badges.none { it.label != "豆瓣" })
+            // 只有豆瓣 + TMDB 保底徽章仍算不完整：MDBList 其他评分没查到，
+            // 60 秒后重试且不落盘，网络恢复后 IMDb/烂番茄等还能补上
+            (apiKey.isNotEmpty() && result.badges.none {
+                it.label != "豆瓣" && !(result.tmdbFallback && it.label == "TMDB")
+            })
 
     private fun retryDue(key: String): Boolean {
         val at = incompleteAt[key] ?: return true

@@ -129,6 +129,14 @@
     <string name="danmu_api_restore_builtin">恢复内置</string>
     <string name="danmu_rematch_ok">已重新匹配弹幕</string>
     <string name="danmu_rematch_fail">没匹配到弹幕</string>
+    <string name="danmu_auto_match">自动匹配弹幕</string>
+    <string name="danmu_auto_match_hint">开播自动搜弹幕并加载，不用手动搜</string>
+    <string name="danmu_match_status_idle">自动匹配：等待播放</string>
+    <string name="danmu_match_status_searching">自动匹配：正在搜索…</string>
+    <string name="danmu_match_status_matched">已匹配：%1$s</string>
+    <string name="danmu_match_status_not_found">未匹配到弹幕，可手动搜</string>
+    <string name="danmu_match_status_off">弹幕已关闭，不自动匹配</string>
+    <string name="danmu_match_status_local">已加载本地弹幕</string>
     <string name="danmu_search_hint">请输入弹幕名称</string>
     <string name="toast_input_empty">输入内容不能为空</string>
     <string name="toast_danmu_not_found">未查询到匹配弹幕</string>

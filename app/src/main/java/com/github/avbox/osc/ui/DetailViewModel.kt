@@ -146,22 +146,56 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
         tmdbDetailKey = key
         val cached = TmdbPoster.cachedDetail(name, year, altName)
         _tmdbDetail.value = cached
+        // 详情自带 TMDB 分保底徽章（MDBList 无数据的新片至少出这一枚）
+        injectTmdbFallback(name, altName, year, cached?.rating)
         if (cached == null) {
             viewModelScope.launch {
                 val resolved = TmdbPoster.resolveDetail(name, year, altName)
-                if (tmdbDetailKey == key) _tmdbDetail.value = resolved
+                if (tmdbDetailKey == key) {
+                    _tmdbDetail.value = resolved
+                    injectTmdbFallback(name, altName, year, resolved?.rating)
+                }
             }
         }
     }
 
+    /** 把 TMDB 保底徽章并入评分列表：已有 TMDB（MDBList 的）则不重复，位置在 IMDb 之后。 */
+    private fun mergeTmdbFallback(
+        ratings: List<MdbListApi.Rating>,
+        fallback: MdbListApi.Rating?,
+    ): List<MdbListApi.Rating> {
+        if (fallback == null || ratings.any { it.label == "TMDB" }) return ratings
+        val imdbIndex = ratings.indexOfFirst { it.label == "IMDb" }
+        return ratings.toMutableList().apply { add(imdbIndex + 1, fallback) }
+    }
+
     /**
-     * 详情页 MDBList 评分（烂番茄/IMDb/Metacritic 等）。
-     * 只有填了 MDBList key 才请求；先用现有 TMDB 匹配拿到 tmdb id 再查评分。
-     * 没填 key、匹配不到、请求失败都保持空列表，详情页与原来一致。
+     * 详情解析回来后补 TMDB 保底徽章。只在评分 key 指向同一部片时注入，
+     * 避免切到新片、评分还没重置时把上一部的徽章串进来。
+     */
+    /** 当前详情分（仅当详情 key 指向同一部片时，避免切影片串分）。 */
+    private fun currentDetailRating(name: String?, altName: String?, year: Int): Double? {
+        val key = tmdbDetailKey ?: return null
+        if (key.getOrNull(0) != name || key.getOrNull(1) != altName || key.getOrNull(2) != year) return null
+        return _tmdbDetail.value?.rating
+    }
+
+    private fun injectTmdbFallback(name: String?, altName: String?, year: Int, vote: Double?) {
+        val badge = RatingLookup.tmdbBadge(vote) ?: return
+        val key = mdbRatingsKey ?: return
+        if (key.getOrNull(0) != name || key.getOrNull(1) != altName || key.getOrNull(2) != year) return
+        _mdbRatings.value = mergeTmdbFallback(_mdbRatings.value, badge)
+    }
+
+    /**
+     * 详情页评分徽章（MDBList 的烂番茄/IMDb/Metacritic 等 + TMDB 保底）。
+     * 填了 MDBList key 才请求 MDBList；没填 key、MDBList 查不到/无数据时，
+     * 用已匹配 TMDB 详情的 vote_average 出 TMDB 徽章保底（不多发请求，
+     * 详情走现有缓存/共享请求），MDBList 有 TMDB 时以 MDBList 为准不重复。
      */
     fun ensureMdbRatings(name: String?, altName: String?, year: Int) {
         val apiKey = KV.get(KVKeys.MDBLIST_API_KEY, "").trim()
-        if (name.isNullOrBlank() || apiKey.isEmpty()) {
+        if (name.isNullOrBlank()) {
             _mdbRatings.value = emptyList()
             _ageRating.value = null
             mdbRatingsKey = null
@@ -170,14 +204,35 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
         val key = listOf(name, altName, year, apiKey)
         if (mdbRatingsKey == key) return
         mdbRatingsKey = key
-        // 先显示落盘缓存（开 VPN 查过的），再后台刷新；没缓存才清空
+        // 先显示落盘缓存（开 VPN 查过的）+ 已匹配详情的 TMDB 分保底，再后台刷新
         val seeded = RatingLookup.cached(name, altName, year)
-        _mdbRatings.value = seeded?.badges?.filter { it.label != "豆瓣" }.orEmpty()
+        val seededRatings = seeded?.badges?.filter { it.label != "豆瓣" }.orEmpty()
+        val fallbackSeed = RatingLookup.tmdbBadge(
+            TmdbPoster.cachedDetail(name, year, altName)?.rating ?: currentDetailRating(name, altName, year),
+        )
+        _mdbRatings.value = mergeTmdbFallback(seededRatings, fallbackSeed)
         _ageRating.value = seeded?.ageRating
+        if (apiKey.isEmpty()) {
+            // 没填 MDBList key 只出 TMDB 保底；详情还没解析回来时等共享请求，
+            // ensureTmdbDetail 解析完也会注入，这里兜住调用顺序差异
+            if (_mdbRatings.value.none { it.label == "TMDB" }) {
+                viewModelScope.launch {
+                    val detail = withTimeoutOrNull(25_000) {
+                        TmdbPoster.resolveDetail(name, year, altName)
+                    }
+                    if (mdbRatingsKey == key) {
+                        injectTmdbFallback(name, altName, year, detail?.rating)
+                    }
+                }
+            }
+            return
+        }
         viewModelScope.launch {
+            var hitVote: Double? = null
             val result = withTimeoutOrNull(25_000) {
                 val hit = TmdbPoster.resolveHit(name, year, altName)
                     ?: return@withTimeoutOrNull MdbListApi.Result(emptyList(), null)
+                hitVote = hit.voteAverage
                 val byTmdb = MdbListApi.ratings(apiKey, hit.mediaType, hit.id)
                 if (byTmdb.ratings.isNotEmpty()) {
                     byTmdb
@@ -188,12 +243,20 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
                         .takeIf { it.ratings.isNotEmpty() } ?: byTmdb
                 }
             } ?: MdbListApi.Result(emptyList(), null)
-            if (mdbRatingsKey == key && result.ratings.isNotEmpty()) {
-                _mdbRatings.value = result.ratings
+            if (mdbRatingsKey != key) return@launch
+            // 保底分优先已匹配详情，其次搜索命中自带分，再次种子缓存里的 TMDB 徽章
+            val fallback = RatingLookup.tmdbBadge(
+                currentDetailRating(name, altName, year)
+                    ?: TmdbPoster.cachedDetail(name, year, altName)?.rating
+                    ?: hitVote,
+            ) ?: seededRatings.firstOrNull { it.label == "TMDB" }
+            if (result.ratings.isNotEmpty()) {
+                _mdbRatings.value = mergeTmdbFallback(result.ratings, fallback)
                 _ageRating.value = result.ageRating
-            } else if (mdbRatingsKey == key) {
-                // 查失败/匹配不到不锁死：清掉 key，下次进详情页重新查
-                // （朋友开 VPN 或补填 key 后回来就能出评分）
+            } else {
+                // MDBList 查不到/失败：保留种子与 TMDB 保底徽章，不清空；
+                // 清掉 key，下次进详情页重新查（网络恢复后其他评分能补上）
+                _mdbRatings.value = mergeTmdbFallback(_mdbRatings.value, fallback)
                 mdbRatingsKey = null
             }
         }
