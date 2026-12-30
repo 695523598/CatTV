@@ -6,6 +6,15 @@
 package com.github.avbox.osc.ui.page
 
 import com.github.avbox.osc.api.SearchSourcesState
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.zIndex
 import com.github.avbox.osc.ui.theme.NavCustomState
 import android.content.Intent
 import android.widget.Toast
@@ -182,6 +191,35 @@ fun HomePage(
 
     var showSourceSheet by remember { mutableStateOf(false) }
     var showSearchSettings by remember { mutableStateOf(false) }
+    var showEditLayout by remember { mutableStateOf(false) }
+    // 编辑布局：全部分区（全部分类/推荐/新加四分区/源站分区）按片源保存顺序/改名/显隐
+    val layoutVersion by HomeSettings.homeLayoutVersionFlow.collectAsStateWithLifecycle()
+    val layoutSourceKey = currentSource?.key.orEmpty()
+    val catsTitle = stringResource(R.string.home_all_categories)
+    val recTitle = stringResource(R.string.home_recommend)
+    val platformTitle = stringResource(R.string.home_platform_section)
+    val hotTitle = stringResource(R.string.home_hot_section)
+    val studioTitle = stringResource(R.string.home_studio_section)
+    val platformHotTitle = stringResource(R.string.home_platform_hot_section)
+    val layoutDefaults = remember(
+        partitions.map { (it.sort.id.orEmpty()) + "|" + (it.sort.name.orEmpty()) },
+        catsTitle, recTitle, platformTitle, hotTitle, studioTitle, platformHotTitle,
+    ) {
+        buildList {
+            add("cats" to catsTitle)
+            add("rec" to recTitle)
+            add(HomeSettings.HomeExtraSection.Platform.key to platformTitle)
+            add(HomeSettings.HomeExtraSection.Hot.key to hotTitle)
+            add(HomeSettings.HomeExtraSection.Studio.key to studioTitle)
+            add(HomeSettings.HomeExtraSection.PlatformHot.key to platformHotTitle)
+            partitions.forEach { partition ->
+                add(homeSortSectionId(partition.sort) to (partition.sort.name ?: ""))
+            }
+        }.distinctBy { it.first }
+    }
+    val layoutSections = remember(layoutSourceKey, layoutDefaults, layoutVersion) {
+        HomeSettings.homeLayoutSections(layoutSourceKey, layoutDefaults)
+    }
     var backdropSeed by remember { mutableStateOf<Int?>(null) }
     var backdropPic by remember { mutableStateOf("") }
     // 双层氛围背景关时不渲染模糊海报层，只剩主色单层背景，沉浸海报自带渐隐到主色。
@@ -273,15 +311,17 @@ fun HomePage(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
-                    modifier = Modifier
-                        .size(topButtonDp)
-                        .clickable { showSearchSettings = true },
+                    modifier = Modifier.size(topButtonDp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_more_vert),
+                    AVBoxOptionMenuAction(
+                        options = listOf("编辑布局", stringResource(R.string.search_settings)),
+                        selectedIndex = -1,
+                        onSelect = { index ->
+                            if (index == 0) showEditLayout = true
+                            else showSearchSettings = true
+                        },
                         contentDescription = stringResource(R.string.search_settings),
-                        tint = MaterialTheme.colorScheme.onSurface,
                     )
                 }
             }
@@ -395,47 +435,6 @@ fun HomePage(
                         }
                     }
                 }
-                item(key = "cats") {
-                    ProvideTmdbPosterLookup(vm) {
-                        HomeCategoryChips(
-                            sorts = sorts,
-                            style = categoryStyle,
-                            postersOf = { sort ->
-                                partitions.firstOrNull { it.sort.id == sort.id }?.videos.orEmpty()
-                            },
-                            onOpenSort = { sort -> PartitionListActivity.startForPartition(context, sort) },
-                            modifier = Modifier.padding(start = navStart),
-                        )
-                    }
-                }
-                if (rec.state != HomeViewModel.PartitionState.Empty &&
-                    (rec.state == HomeViewModel.PartitionState.Loading ||
-                        rec.videos.size > if (immersiveHero) HomeViewModel.HERO_VIDEO_COUNT else 0)
-                ) {
-                    item(key = "rec") {
-                        ProvideTmdbPosterLookup(vm) {
-                            PartitionSection(
-                                title = stringResource(R.string.home_recommend),
-                                state = rec.state,
-                                videos = if (immersiveHero) rec.videos.drop(HomeViewModel.HERO_VIDEO_COUNT) else rec.videos,
-                                onLoadMore = {},
-                                onCardClick = { video -> handleCardClick(vm, video, context) },
-                                onCardLongClick = { video -> vodMenu.show(video) },
-                                modifier = Modifier.padding(start = navStart),
-                            )
-                        }
-                    }
-                }
-                // 播出平台 / 热门榜单 / 影视与动画厂牌 / 平台热榜（TMDB 真数据，异步不阻塞）
-                item(key = "tmdb_home_sections") {
-                    StudioHomeSections(
-                        onOpenStudioPage = onOpenStudioPage,
-                        onStudioClick = onStudioClick,
-                        onOpenList = onOpenTmdbList,
-                        onFilmClick = { hit -> context.jumpToSearch(hit.title) },
-                        modifier = Modifier.padding(start = navStart, top = 8.dp),
-                    )
-                }
                 if (sortLoadFailed) {
                     item(key = "sort_error") {
                         Row(
@@ -457,21 +456,93 @@ fun HomePage(
                         }
                     }
                 }
-                items(partitions, key = { it.sort.id.orEmpty() }) { p ->
-                    ProvideTmdbPosterLookup(vm) {
-                        PartitionSection(
-                            title = p.sort.name ?: "",
-                            state = p.state,
-                            videos = p.videos,
-                            onLoadMore = { vm.loadMorePartition(p) },
-                            onCardClick = { video -> handleCardClick(vm, video, context) },
-                            onCardLongClick = { video -> vodMenu.show(video) },
-                            onOpenAll = {
-                                PartitionListActivity.startForPartition(context, p.sort)
-                            },
-                            onRetry = { vm.retryPartition(p) },
-                            modifier = Modifier.padding(start = navStart),
+                // 编辑布局：全部分区按保存的顺序/改名/显隐渲染
+                items(
+                    layoutSections.filter { !it.hidden },
+                    key = { it.id },
+                ) { section ->
+                    when (section.id) {
+                        "cats" -> ProvideTmdbPosterLookup(vm) {
+                            HomeCategoryChips(
+                                title = section.name,
+                                sorts = sorts,
+                                style = categoryStyle,
+                                postersOf = { sort ->
+                                    partitions.firstOrNull { it.sort.id == sort.id }
+                                        ?.videos.orEmpty()
+                                },
+                                onOpenSort = { sort ->
+                                    PartitionListActivity.startForPartition(context, sort)
+                                },
+                                modifier = Modifier.padding(start = navStart),
+                            )
+                        }
+                        "rec" -> {
+                            if (rec.state != HomeViewModel.PartitionState.Empty &&
+                                (rec.state == HomeViewModel.PartitionState.Loading ||
+                                    rec.videos.size >
+                                    if (immersiveHero) HomeViewModel.HERO_VIDEO_COUNT else 0)
+                            ) {
+                                ProvideTmdbPosterLookup(vm) {
+                                    PartitionSection(
+                                        title = section.name,
+                                        state = rec.state,
+                                        videos = if (immersiveHero) {
+                                            rec.videos.drop(HomeViewModel.HERO_VIDEO_COUNT)
+                                        } else {
+                                            rec.videos
+                                        },
+                                        onLoadMore = {},
+                                        onCardClick = { video ->
+                                            handleCardClick(vm, video, context)
+                                        },
+                                        onCardLongClick = { video -> vodMenu.show(video) },
+                                        modifier = Modifier.padding(start = navStart),
+                                    )
+                                }
+                            }
+                        }
+                        HomeSettings.HomeExtraSection.Platform.key,
+                        HomeSettings.HomeExtraSection.Hot.key,
+                        HomeSettings.HomeExtraSection.Studio.key,
+                        HomeSettings.HomeExtraSection.PlatformHot.key,
+                        -> StudioHomeSections(
+                            onOpenStudioPage = onOpenStudioPage,
+                            onStudioClick = onStudioClick,
+                            onOpenList = onOpenTmdbList,
+                            onFilmClick = { hit -> context.jumpToSearch(hit.title) },
+                            modifier = Modifier.padding(start = navStart, top = 8.dp),
+                            onlySection = HomeSettings.HomeExtraSection.entries
+                                .first { it.key == section.id },
+                            titleOverride = section.name,
                         )
+                        else -> {
+                            val partition = partitions.firstOrNull {
+                                homeSortSectionId(it.sort) == section.id
+                            }
+                            if (partition != null) {
+                                ProvideTmdbPosterLookup(vm) {
+                                    PartitionSection(
+                                        title = section.name,
+                                        state = partition.state,
+                                        videos = partition.videos,
+                                        onLoadMore = { vm.loadMorePartition(partition) },
+                                        onCardClick = { video ->
+                                            handleCardClick(vm, video, context)
+                                        },
+                                        onCardLongClick = { video -> vodMenu.show(video) },
+                                        onOpenAll = {
+                                            PartitionListActivity.startForPartition(
+                                                context,
+                                                partition.sort,
+                                            )
+                                        },
+                                        onRetry = { vm.retryPartition(partition) },
+                                        modifier = Modifier.padding(start = navStart),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -609,6 +680,14 @@ fun HomePage(
         }
     }
 
+    if (showEditLayout) {
+        HomeEditLayoutSheet(
+            sourceKey = layoutSourceKey,
+            defaults = layoutDefaults,
+            onDismiss = { showEditLayout = false },
+        )
+    }
+
     if (showSearchSettings) {
         val searchSources by SearchSourcesState.state.collectAsStateWithLifecycle()
         SearchSettingsSheet(
@@ -621,6 +700,220 @@ fun HomePage(
 
     val menuContext = LocalContext.current
     VodCardMenu(vodMenu) { menuContext.jumpToSearch(it) }
+}
+
+
+/** 源站分区在编辑布局里的稳定 id：分类 id 优先，缺失用分类名。 */
+private fun homeSortSectionId(sort: MovieSort.SortData): String =
+    "sort:" + (sort.id?.takeIf { it.isNotBlank() } ?: sort.name.orEmpty())
+
+/**
+ * 「编辑布局」底部弹层（照模板）：点栏目名改名，拖动右侧手柄排序，
+ * 开关控制显隐，保存后按片源持久化、首页立即按新布局渲染。
+ * 分区动效选择未做（海报入场动画为统一效果），不放假按钮。
+ */
+@Composable
+private fun HomeEditLayoutSheet(
+    sourceKey: String,
+    defaults: List<Pair<String, String>>,
+    onDismiss: () -> Unit,
+) {
+    var sections by remember(sourceKey, defaults) {
+        mutableStateOf(HomeSettings.homeLayoutSections(sourceKey, defaults))
+    }
+    val currentSections by rememberUpdatedState(sections)
+    var draggingId by remember { mutableStateOf<String?>(null) }
+    var dragOffsetY by remember { mutableStateOf(0f) }
+    var renamingId by remember { mutableStateOf<String?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    val rowHeight = 56.dp
+    val spacing = 8.dp
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val rowStepPx = with(density) { (rowHeight + spacing).toPx() }
+    val currentRowStepPx by rememberUpdatedState(rowStepPx)
+
+    AVBoxBottomSheet(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.heightIn(max = 720.dp),
+        title = "编辑布局",
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        isScrollable = false,
+    ) {
+        val dismissAnimated = LocalSheetDismiss.current
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "点栏目名改名，拖动右侧手柄排序",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = {
+                    HomeSettings.resetHomeLayoutSections(sourceKey)
+                    sections = HomeSettings.homeLayoutSections(sourceKey, defaults)
+                },
+            ) {
+                Text(text = "恢复默认")
+            }
+            TextButton(
+                onClick = {
+                    HomeSettings.saveHomeLayoutSections(sourceKey, sections)
+                    dismissAnimated()
+                },
+            ) {
+                Text(text = "保存", fontWeight = FontWeight.Bold)
+            }
+        }
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 560.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(spacing),
+        ) {
+            items(sections, key = { it.id }) { section ->
+                val isDragging = draggingId == section.id
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(rowHeight)
+                        .zIndex(if (isDragging) 1f else 0f)
+                        .offset {
+                            if (isDragging) {
+                                IntOffset(0, dragOffsetY.roundToInt())
+                            } else {
+                                IntOffset.Zero
+                            }
+                        }
+                        .graphicsLayer {
+                            if (isDragging) {
+                                scaleX = 1.02f
+                                scaleY = 1.02f
+                                shadowElevation = 12f
+                            }
+                        }
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(MaterialTheme.colorScheme.surfaceBright)
+                        .padding(start = 16.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = section.name.ifBlank { "未命名" },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .alpha(if (section.hidden) 0.5f else 1f)
+                            .clickable {
+                                renamingId = section.id
+                                renameText = section.name
+                            }
+                            .padding(vertical = 12.dp),
+                    )
+                    Switch(
+                        checked = !section.hidden,
+                        onCheckedChange = { visible ->
+                            sections = sections.map {
+                                if (it.id == section.id) it.copy(hidden = !visible) else it
+                            }
+                        },
+                    )
+                    // 右侧拖动手柄：长按后上下拖动排序
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .pointerInput(section.id) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = {
+                                        draggingId = section.id
+                                        dragOffsetY = 0f
+                                    },
+                                    onDragEnd = {
+                                        draggingId = null
+                                        dragOffsetY = 0f
+                                    },
+                                    onDragCancel = {
+                                        draggingId = null
+                                        dragOffsetY = 0f
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        dragOffsetY += dragAmount.y
+                                        val currentIndex = currentSections
+                                            .indexOfFirst { it.id == section.id }
+                                        if (currentIndex >= 0) {
+                                            val rowDelta =
+                                                (dragOffsetY / currentRowStepPx).roundToInt()
+                                            val target = (currentIndex + rowDelta)
+                                                .coerceIn(0, currentSections.lastIndex)
+                                            if (target != currentIndex) {
+                                                sections = currentSections
+                                                    .toMutableList()
+                                                    .apply {
+                                                        add(target, removeAt(currentIndex))
+                                                    }
+                                                dragOffsetY -=
+                                                    (target - currentIndex) * currentRowStepPx
+                                            }
+                                        }
+                                    },
+                                )
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "☰",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    val renaming = sections.firstOrNull { it.id == renamingId }
+    if (renaming != null) {
+        AlertDialog(
+            onDismissRequest = { renamingId = null },
+            title = { Text(text = "栏目改名") },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val name = renameText.trim()
+                        if (name.isNotEmpty()) {
+                            sections = sections.map {
+                                if (it.id == renaming.id) it.copy(name = name) else it
+                            }
+                        }
+                        renamingId = null
+                    },
+                ) {
+                    Text(text = "确定")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingId = null }) {
+                    Text(text = "取消")
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -810,6 +1103,7 @@ private fun PartitionSection(
 
 @Composable
 private fun HomeCategoryChips(
+    title: String,
     sorts: List<MovieSort.SortData>,
     style: HomeSettings.CategoryStyle,
     postersOf: (MovieSort.SortData) -> List<Movie.Video>,
@@ -819,7 +1113,7 @@ private fun HomeCategoryChips(
     if (sorts.isEmpty()) return
     Column(modifier = modifier.padding(top = 16.dp, bottom = 10.dp)) {
         Text(
-            text = stringResource(R.string.home_all_categories),
+            text = title,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface,

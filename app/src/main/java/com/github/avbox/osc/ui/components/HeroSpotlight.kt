@@ -234,7 +234,7 @@ fun HeroSpotlight(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            val offset = pagerState.getOffsetFractionForPage(page)
+                            val offset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
                             val distance = abs(offset).coerceIn(0f, 1f)
                             val scale = (1.10f - 0.04f * distance) * kenBurns.value
                             scaleX = scale

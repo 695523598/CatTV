@@ -231,6 +231,8 @@ fun HomeDisplaySettingsScreen(
                 CategoryStyleSection(selectedStyle = categoryStyle)
             }
 
+            // 首页分区顺序/改名/显隐统一走首页右上角 …「编辑布局」，此处不再单设
+
             // 分级与徽章：分级标识样式（台湾/美国/不显示）+ 点播分级角标，
             // 与下方评分图标、媒体徽章同属一类，设置主页入口滚动定位到评分图标节不变
             SettingsGroup(title = "分级与徽章") {
@@ -506,6 +508,7 @@ private fun CategoryStyleGroupCard(
         }
     }
 }
+
 
 /**
  * 「评分图标」一节（仿参考图）：图标大小滑杆（60%–160%，右侧百分比），

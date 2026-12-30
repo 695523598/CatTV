@@ -232,6 +232,204 @@ object HomeSettings {
     val ageRatingCornerDurationFlow: StateFlow<AgeRatingCornerDuration> =
         mutableAgeRatingCornerDuration
 
+    /**
+     * 首页新加四分区（播出平台/热门榜单/影视与动画厂牌/平台热榜）：
+     * 可在首页与展示设置里拖动互换位置、可单独隐藏，默认顺序与 1.3.30 一致。
+     * 四分区整体仍在沉浸海报/全部分类/推荐之后、源站分区之前，只互换彼此位置。
+     */
+    enum class HomeExtraSection(val key: String, val label: String) {
+        Platform("platform", "播出平台"),
+        Hot("hot", "热门榜单"),
+        Studio("studio", "影视与动画厂牌"),
+        PlatformHot("platform_hot", "平台热榜"),
+    }
+
+    private fun parseExtraSections(stored: String): List<HomeExtraSection> =
+        stored.split(",").mapNotNull { key ->
+            HomeExtraSection.entries.firstOrNull { it.key == key.trim() }
+        }.distinct()
+
+    /** 首页新加四分区顺序，未存/存坏回默认，缺的分区补末尾。 */
+    var homeExtraSectionOrder: List<HomeExtraSection>
+        get() {
+            val stored = parseExtraSections(KV.get(KVKeys.HOME_EXTRA_SECTION_ORDER, ""))
+            return stored + HomeExtraSection.entries.filter { it !in stored }
+        }
+        set(value) {
+            val normalized = value.distinct() +
+                HomeExtraSection.entries.filter { it !in value }
+            KV.put(
+                KVKeys.HOME_EXTRA_SECTION_ORDER,
+                normalized.joinToString(",") { it.key },
+            )
+            mutableHomeExtraSectionOrder.value = normalized
+        }
+
+    private val mutableHomeExtraSectionOrder = MutableStateFlow(homeExtraSectionOrder)
+
+    val homeExtraSectionOrderFlow: StateFlow<List<HomeExtraSection>> =
+        mutableHomeExtraSectionOrder
+
+    /** 隐藏的首页新加分区，默认全显示。 */
+    var homeExtraSectionHidden: Set<HomeExtraSection>
+        get() = parseExtraSections(KV.get(KVKeys.HOME_EXTRA_SECTION_HIDDEN, "")).toSet()
+        set(value) {
+            KV.put(
+                KVKeys.HOME_EXTRA_SECTION_HIDDEN,
+                value.joinToString(",") { it.key },
+            )
+            mutableHomeExtraSectionHidden.value = value
+        }
+
+    private val mutableHomeExtraSectionHidden = MutableStateFlow(homeExtraSectionHidden)
+
+    val homeExtraSectionHiddenFlow: StateFlow<Set<HomeExtraSection>> =
+        mutableHomeExtraSectionHidden
+
+    fun setHomeExtraSectionVisible(section: HomeExtraSection, visible: Boolean) {
+        homeExtraSectionHidden = homeExtraSectionHidden.toMutableSet().apply {
+            if (visible) remove(section) else add(section)
+        }
+    }
+
+    /** 把分区移到顺序中的 targetIndex 处（长按拖动排序用），即时保存。 */
+    fun moveHomeExtraSection(section: HomeExtraSection, targetIndex: Int) {
+        val order = homeExtraSectionOrder.toMutableList()
+        val from = order.indexOf(section)
+        if (from < 0) return
+        val to = targetIndex.coerceIn(0, order.lastIndex)
+        if (from == to) return
+        order.removeAt(from)
+        order.add(to, section)
+        homeExtraSectionOrder = order
+    }
+
+    /** 恢复默认顺序（播出平台→热门榜单→厂牌→平台热榜）且全显示。 */
+    fun resetHomeExtraSections() {
+        homeExtraSectionOrder = HomeExtraSection.entries
+        homeExtraSectionHidden = emptySet()
+    }
+
+    /**
+     * 首页编辑布局的一个分区：id 稳定标识（cats/rec/四分区 key/sort:<分类id>），
+     * name 为显示名（改名后为自定义名），hidden 隐藏不渲染。
+     * 按片源保存，换源各用各的布局；无存档时用默认顺序，
+     * 其中四分区顺序/显隐沿用此前「首页分区顺序」设置迁移过来。
+     */
+    data class HomeLayoutSection(
+        val id: String,
+        val name: String,
+        val hidden: Boolean = false,
+    )
+
+    private val mutableHomeLayoutVersion = MutableStateFlow(0)
+
+    /** 编辑布局保存/恢复后递增，首页据此重读分区顺序。 */
+    val homeLayoutVersionFlow: StateFlow<Int> = mutableHomeLayoutVersion
+
+    private fun homeLayoutKey(sourceKey: String): String =
+        KVKeys.HOME_LAYOUT_SECTIONS_PREFIX +
+            (sourceKey.ifBlank { "default" }.hashCode().toUInt().toString(16))
+
+    private fun escapeLayoutField(text: String): String = text
+        .replace("\\", "\\\\")
+        .replace("\t", "\\t")
+        .replace("\n", "\\n")
+
+    private fun unescapeLayoutField(text: String): String {
+        val out = StringBuilder()
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            if (c == '\\' && i + 1 < text.length) {
+                when (text[i + 1]) {
+                    't' -> { out.append('\t'); i += 2 }
+                    'n' -> { out.append('\n'); i += 2 }
+                    '\\' -> { out.append('\\'); i += 2 }
+                    else -> { out.append(c); i += 1 }
+                }
+            } else {
+                out.append(c); i += 1
+            }
+        }
+        return out.toString()
+    }
+
+    /**
+     * 读某片源的编辑布局：defaults 为当前首页实际分区（id to 默认名，默认顺序）。
+     * 有存档按存档顺序/改名/显隐，存档里已不存在的分区丢弃、新出现的分区按默认位置补入；
+     * 无存档用默认顺序，四分区相对顺序与显隐沿用旧四分区设置。
+     */
+    fun homeLayoutSections(
+        sourceKey: String,
+        defaults: List<Pair<String, String>>,
+    ): List<HomeLayoutSection> {
+        val storedRaw = KV.get(homeLayoutKey(sourceKey), "")
+        if (storedRaw.isBlank()) {
+            val extraOrder = homeExtraSectionOrder
+            val extraHidden = homeExtraSectionHidden
+            val extraIds = HomeExtraSection.entries.map { it.key }.toSet()
+            val result = mutableListOf<HomeLayoutSection>()
+            var extraInserted = false
+            for ((id, name) in defaults) {
+                if (id in extraIds) {
+                    if (!extraInserted) {
+                        extraInserted = true
+                        for (extra in extraOrder) {
+                            val defName = defaults.firstOrNull { it.first == extra.key }?.second
+                                ?: extra.label
+                            result += HomeLayoutSection(
+                                id = extra.key,
+                                name = defName,
+                                hidden = extra in extraHidden,
+                            )
+                        }
+                    }
+                } else {
+                    result += HomeLayoutSection(id = id, name = name)
+                }
+            }
+            return result
+        }
+        val stored = storedRaw.lines().mapNotNull { line ->
+            val parts = line.split("\t")
+            if (parts.size < 3) return@mapNotNull null
+            HomeLayoutSection(
+                id = unescapeLayoutField(parts[0]),
+                hidden = parts[1] == "1",
+                name = unescapeLayoutField(parts[2]),
+            )
+        }.distinctBy { it.id }
+        val defaultIds = defaults.map { it.first }.toSet()
+        val kept = stored.filter { it.id in defaultIds }
+        val keptIds = kept.map { it.id }.toSet()
+        // 新分区按其默认下标插入，避免一律堆到末尾打乱用户顺序
+        val result = kept.toMutableList()
+        defaults.forEachIndexed { index, (id, name) ->
+            if (id !in keptIds) {
+                result.add(index.coerceIn(0, result.size), HomeLayoutSection(id, name))
+            }
+        }
+        return result
+    }
+
+    fun saveHomeLayoutSections(sourceKey: String, sections: List<HomeLayoutSection>) {
+        val raw = sections.joinToString("\n") { section ->
+            listOf(
+                escapeLayoutField(section.id),
+                if (section.hidden) "1" else "0",
+                escapeLayoutField(section.name),
+            ).joinToString("\t")
+        }
+        KV.put(homeLayoutKey(sourceKey), raw)
+        mutableHomeLayoutVersion.value += 1
+    }
+
+    fun resetHomeLayoutSections(sourceKey: String) {
+        KV.put(homeLayoutKey(sourceKey), "")
+        mutableHomeLayoutVersion.value += 1
+    }
+
     private const val KEY_SMALL_POSTER_SCRAPE = "home_small_poster_scrape"
     private const val KEY_IMMERSIVE_HERO = "home_immersive_hero"
 

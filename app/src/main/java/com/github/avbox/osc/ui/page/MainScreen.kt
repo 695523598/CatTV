@@ -45,7 +45,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.ShortNavigationBarItemDefaults
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
@@ -215,15 +215,16 @@ private fun MainContent() {
         if (NavCustomState.isLightBarColor(navCustom.barColorArgb)) Color.Black else Color.White
     }
     val navItemColors = if (navOnBarColor != null) {
-        NavigationBarItemDefaults.colors(
+        ShortNavigationBarItemDefaults.colors(
             selectedIconColor = navOnBarColor,
-            selectedTextColor = navOnBarColor,
-            indicatorColor = navOnBarColor.copy(alpha = 0.18f),
+            selectedTextColorTopIconPosition = navOnBarColor,
+            selectedTextColorStartIconPosition = navOnBarColor,
+            selectedIndicatorColor = navOnBarColor.copy(alpha = 0.18f),
             unselectedIconColor = navOnBarColor.copy(alpha = 0.65f),
             unselectedTextColor = navOnBarColor.copy(alpha = 0.65f),
         )
     } else {
-        NavigationBarItemDefaults.colors()
+        ShortNavigationBarItemDefaults.colors()
     }
     val navRailItemColors = if (navOnBarColor != null) {
         NavigationRailItemDefaults.colors(

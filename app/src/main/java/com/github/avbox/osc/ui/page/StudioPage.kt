@@ -70,6 +70,7 @@ import com.github.avbox.osc.api.TmdbApi
 import com.github.avbox.osc.bean.TmdbSearchHit
 import com.github.avbox.osc.ui.components.AppTopBarScaffold
 import com.github.avbox.osc.ui.components.SearchField
+import com.github.avbox.osc.util.HomeSettings
 import com.github.avbox.osc.util.KV
 import com.github.avbox.osc.util.KVKeys
 import com.github.avbox.osc.util.TmdbImages
@@ -79,7 +80,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** 厂牌（出品公司/平台）条目。公司 ID 不内置，运行时用 TMDB search/company 现查。 */
-internal data class Studio(
+data class Studio(
     val nameCn: String,
     val logoText: String,
     val tagline: String,
@@ -665,9 +666,9 @@ private fun FilmCard(hit: TmdbSearchHit, modifier: Modifier = Modifier, onClick:
 // 数据走 TMDB 真数据，异步加载不阻塞首页；失败静默隐藏对应分区/卡。
 // ---------------------------------------------------------------------------
 
-internal enum class TmdbHomeListKind { HOT_MOVIE, HOT_ALL, PLATFORM }
+enum class TmdbHomeListKind { HOT_MOVIE, HOT_ALL, PLATFORM }
 
-internal data class TmdbHomeListRequest(
+data class TmdbHomeListRequest(
     val title: String,
     val kind: TmdbHomeListKind,
     val providerId: Int = 0,
@@ -783,16 +784,31 @@ internal fun StudioHomeSections(
     onOpenList: (TmdbHomeListRequest) -> Unit,
     onFilmClick: (TmdbSearchHit) -> Unit,
     modifier: Modifier = Modifier,
+    // 编辑布局：只渲染指定分区（首页按布局顺序逐个排），null 渲染全部四分区；
+    // titleOverride 为编辑布局改名后的分区标题。
+    onlySection: HomeSettings.HomeExtraSection? = null,
+    titleOverride: String? = null,
 ) {
     val ready = remember { tmdbReady() }
+    val sectionOrder = if (onlySection != null) {
+        listOf(onlySection)
+    } else {
+        HomeSettings.HomeExtraSection.entries
+    }
+    val needHot = onlySection == null ||
+        onlySection == HomeSettings.HomeExtraSection.Hot
+    val needPlatforms = onlySection == null ||
+        onlySection == HomeSettings.HomeExtraSection.Platform ||
+        onlySection == HomeSettings.HomeExtraSection.PlatformHot
     var hotMovies by remember { mutableStateOf<List<TmdbSearchHit>>(emptyList()) }
     var hotAll by remember { mutableStateOf<List<TmdbSearchHit>>(emptyList()) }
     var platforms by remember { mutableStateOf<List<HomePlatform>>(emptyList()) }
 
-    LaunchedEffect(ready) {
+    LaunchedEffect(ready, needHot, needPlatforms) {
         if (!ready) return@LaunchedEffect
         val client = TmdbApi.DefaultTmdbClient()
-        // 热门榜单：trending movie / trending all，缓存 6 小时
+        // 热门榜单：trending movie / trending all，缓存 6 小时；分区隐藏时不请求
+        if (needHot) {
         StudioCache.list("home_trending_movie")?.let { hotMovies = it }
         StudioCache.list("home_trending_all")?.let { hotAll = it }
         if (hotMovies.size < 3) {
@@ -809,6 +825,9 @@ internal fun StudioHomeSections(
                     if (it.isNotEmpty()) StudioCache.putList("home_trending_all", it)
                 }
         }
+        }
+        // 播出平台/平台热榜都隐藏时不请求平台数据
+        if (!needPlatforms) return@LaunchedEffect
         // 播出平台：CN 优先、US 兜底查官方 provider 列表，匹配上才显示
         runCatching {
             val cn = runCatching {
@@ -846,9 +865,13 @@ internal fun StudioHomeSections(
     }
 
     Column(modifier = modifier) {
+        // 按用户在设置里排的顺序渲染四分区，隐藏的不渲染
+        sectionOrder.forEach { section ->
+            when (section) {
+                HomeSettings.HomeExtraSection.Platform -> {
         // 播出平台
         if (platforms.isNotEmpty()) {
-            HomeSectionHeader(title = stringResource(R.string.home_platform_section))
+            HomeSectionHeader(title = titleOverride ?: stringResource(R.string.home_platform_section))
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -871,9 +894,11 @@ internal fun StudioHomeSections(
             }
             Spacer(modifier = Modifier.height(14.dp))
         }
+                }
+                HomeSettings.HomeExtraSection.Hot -> {
         // 热门榜单
         if (hotMovies.isNotEmpty() || hotAll.isNotEmpty()) {
-            HomeSectionHeader(title = stringResource(R.string.home_hot_section))
+            HomeSectionHeader(title = titleOverride ?: stringResource(R.string.home_hot_section))
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -915,9 +940,11 @@ internal fun StudioHomeSections(
             }
             Spacer(modifier = Modifier.height(14.dp))
         }
+                }
+                HomeSettings.HomeExtraSection.Studio -> {
         // 影视与动画厂牌（无 key 也显示渐变卡，点进列表按厂牌页无 key 提示）
         HomeSectionHeader(
-            title = stringResource(R.string.home_studio_section),
+            title = titleOverride ?: stringResource(R.string.home_studio_section),
             onMore = onOpenStudioPage,
         )
         LazyRow(
@@ -932,10 +959,12 @@ internal fun StudioHomeSections(
                 )
             }
         }
+        Spacer(modifier = Modifier.height(14.dp))
+                }
+                HomeSettings.HomeExtraSection.PlatformHot -> {
         // 平台热榜
         if (platforms.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(14.dp))
-            HomeSectionHeader(title = stringResource(R.string.home_platform_hot_section))
+            HomeSectionHeader(title = titleOverride ?: stringResource(R.string.home_platform_hot_section))
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -959,6 +988,10 @@ internal fun StudioHomeSections(
                         },
                         onFilmClick = onFilmClick,
                     )
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+        }
                 }
             }
         }

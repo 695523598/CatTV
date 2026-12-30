@@ -90,6 +90,11 @@ object KVKeys {
     const val AGE_RATING_CORNER_BADGE = "age_rating_corner_badge"
     // 角标显示时长：resident 常驻 / fade_10s 显示 10 秒后淡出，默认常驻
     const val AGE_RATING_CORNER_DURATION = "age_rating_corner_duration"
+    // 首页新加四分区顺序（逗号分隔 key）与隐藏集合，默认顺序播出平台→热门榜单→厂牌→平台热榜
+    const val HOME_EXTRA_SECTION_ORDER = "home_extra_section_order"
+    const val HOME_EXTRA_SECTION_HIDDEN = "home_extra_section_hidden"
+    // 首页编辑布局按片源保存：键为此前缀 + 片源 key 的 hash，值为分区顺序/改名/显隐编码
+    const val HOME_LAYOUT_SECTIONS_PREFIX = "home_layout_sections_"
     const val ISO_LPCM = "player_iso_lpcm"
     const val ISO_LPCM_DEFAULT = true
     const val ISO_TRUEHD_CORE = "player_iso_truehd_core"

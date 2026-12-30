@@ -25,6 +25,7 @@ class KVKeySpec : KVDecoder.TypeRegistry {
         @JvmStatic
         fun typeOfDynamic(key: String): Type? {
             if (key.startsWith(KVKeys.LIVE_GROUP_INDEX)) return TYPES[KVKeys.LIVE_GROUP_INDEX]
+            if (key.startsWith(KVKeys.HOME_LAYOUT_SECTIONS_PREFIX)) return TYPES[KVKeys.API_URL]
             if (key.startsWith(JS_RUNTIME_PREFIX) || key.startsWith(CACHE_PREFIX)) return TYPES[KVKeys.API_URL]
             return null
         }
@@ -125,6 +126,8 @@ class KVKeySpec : KVDecoder.TypeRegistry {
             register(KVKeys.AGE_RATING_STYLE, "")
             register(KVKeys.AGE_RATING_CORNER_BADGE, false)
             register(KVKeys.AGE_RATING_CORNER_DURATION, "")
+            register(KVKeys.HOME_EXTRA_SECTION_ORDER, "")
+            register(KVKeys.HOME_EXTRA_SECTION_HIDDEN, "")
             register(KVKeys.ISO_LPCM, true)
             register(KVKeys.ISO_TRUEHD_CORE, true)
             register(KVKeys.ISO_PGS, true)

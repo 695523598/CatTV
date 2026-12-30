@@ -42,6 +42,9 @@ interface PlaybackViewBridge {
     /** 隐藏跳过倒计时胶囊。 */
     fun hideSkipCountdownCapsule() {}
 
+    /** 点播分级角标：rating 为原始分级（数字年龄或 PG-13/TV-MA 等），resolved=false 表示还没查完。 */
+    fun setAgeRating(rating: String?, mediaType: String?, resolved: Boolean) {}
+
     fun duration(): Long
 
     fun isPlaying(): Boolean
