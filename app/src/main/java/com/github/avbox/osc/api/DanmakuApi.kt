@@ -442,9 +442,9 @@ class DanmakuApi {
         /** 清理源站片名后缀：国语/4K/蓝光/全集/更新至X集等，括号里的画质语言标签、年份。 */
         fun cleanTitle(raw: String): String {
             var title = (Trans.t2s(raw) ?: raw).trim()
-            title = title.replace(Regex("[\[【(（][^\]】)）]*[\]】)）]")) { m ->
+            title = title.replace(Regex("""[\[【(（][^\]】)）]*[\]】)）]""")) { m ->
                 val inner = m.value
-                if (Regex("国语|粤语|中字|双字|高清|蓝光|4K|1080|720|HDR|19\d\d|20\d\d", RegexOption.IGNORE_CASE)
+                if (Regex("""国语|粤语|中字|双字|高清|蓝光|4K|1080|720|HDR|19\d\d|20\d\d""", RegexOption.IGNORE_CASE)
                         .containsMatchIn(inner)
                 ) "" else inner
             }
@@ -460,8 +460,8 @@ class DanmakuApi {
         private fun stripSeason(title: String): String {
             return title
                 .replace(Regex("第[0-9一二三四五六七八九十]+季"), "")
-                .replace(Regex("(?i)season\s*\d+"), "")
-                .replace(Regex("(?i)\bS\d{1,2}\b"), "")
+                .replace(Regex("""(?i)season\s*\d+"""), "")
+                .replace(Regex("""(?i)\bS\d{1,2}\b"""), "")
                 .trim().trim('-', '—', '·', ':', '：', ' ', '　')
         }
 
@@ -472,7 +472,7 @@ class DanmakuApi {
             if (cleaned.isNotEmpty()) variants.add(cleaned)
             val noSeason = stripSeason(cleaned)
             if (noSeason.isNotEmpty()) variants.add(noSeason)
-            val main = noSeason.split(Regex("[:：\-—·]")).firstOrNull()?.trim().orEmpty()
+            val main = noSeason.split(Regex("""[:：\-—·]""")).firstOrNull()?.trim().orEmpty()
             if (main.length >= 2) variants.add(main)
             val alt = cleanTitle(altName)
             if (alt.isNotEmpty()) variants.add(alt)
@@ -513,8 +513,8 @@ class DanmakuApi {
             Regex("第([0-9一二三四五六七八九十]+)季").find(text)?.let {
                 return numberToken(it.groupValues[1]).coerceAtLeast(0)
             }
-            Regex("(?i)season\s*(\d+)").find(text)?.let { return it.groupValues[1].toInt() }
-            Regex("(?i)\bS(\d{1,2})E\d+").find(text)?.let { return it.groupValues[1].toInt() }
+            Regex("""(?i)season\s*(\d+)""").find(text)?.let { return it.groupValues[1].toInt() }
+            Regex("""(?i)\bS(\d{1,2})E\d+""").find(text)?.let { return it.groupValues[1].toInt() }
             return 0
         }
 
@@ -525,19 +525,19 @@ class DanmakuApi {
         fun parseEpisodeNumber(text: String?): Int {
             if (text.isNullOrBlank()) return -1
             val value = text.trim()
-            Regex("(?i)\bS\d{1,2}E(\d{1,4})").find(value)?.let { return it.groupValues[1].toInt() }
+            Regex("""(?i)\bS\d{1,2}E(\d{1,4})""").find(value)?.let { return it.groupValues[1].toInt() }
             Regex("第([0-9一二三四五六七八九十百]+)[集话話期回]").find(value)?.let {
                 return numberToken(it.groupValues[1])
             }
-            Regex("(?i)\bEP?\s*(\d{1,4})\b").find(value)?.let { return it.groupValues[1].toInt() }
-            Regex("^(\d{1,4})$").find(value)?.let { return it.groupValues[1].toInt() }
-            Regex("(\d{1,4})\s*[集话話期]").find(value)?.let { return it.groupValues[1].toInt() }
+            Regex("""(?i)\bEP?\s*(\d{1,4})\b""").find(value)?.let { return it.groupValues[1].toInt() }
+            Regex("""^(\d{1,4})$""").find(value)?.let { return it.groupValues[1].toInt() }
+            Regex("""(\d{1,4})\s*[集话話期]""").find(value)?.let { return it.groupValues[1].toInt() }
             return -1
         }
 
         private fun normalizeForMatch(text: String): String {
             return stripSeason(cleanTitle(text)).lowercase()
-                .replace(Regex("[\s\p{Punct}·：:—\-_]"), "")
+                .replace(Regex("""[\s\p{Punct}·：:—\-_]"""), "")
         }
 
         /** 标题匹配分：完全相等 100、包含 70~95、二元组相似度，季号对上加分、对不上扣分。 */
