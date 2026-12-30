@@ -29,6 +29,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -114,9 +116,9 @@ fun ThemeSettingsScreen(onNavigateBack: () -> Unit) {
     val isCustom = config.source == ThemeSource.CUSTOM
     var seedPickerOpen by remember { mutableStateOf(false) }
     val glassConfig = LiquidGlassState.config
-    var blurValue by remember(glassConfig.blurDp) { mutableStateOf(glassConfig.blurDp) }
-    var distortionValue by remember(glassConfig.distortionDp) { mutableStateOf(glassConfig.distortionDp) }
-    var translucencyValue by remember(glassConfig.translucency) { mutableStateOf(glassConfig.translucency) }
+    var blurValue by remember(glassConfig.blurDp) { mutableStateOf(glassConfig.blurDp.roundToInt().toFloat()) }
+    var distortionValue by remember(glassConfig.distortionDp) { mutableStateOf(glassConfig.distortionDp.roundToInt().toFloat()) }
+    var translucencyValue by remember(glassConfig.translucency) { mutableStateOf((glassConfig.translucency * 20f).roundToInt() / 20f) }
 
     val listState = rememberScrollState()
     val wallpaperContext = LocalContext.current
@@ -314,7 +316,8 @@ fun ThemeSettingsScreen(onNavigateBack: () -> Unit) {
                         title = stringResource(R.string.theme_blur),
                         value = blurValue,
                         valueRange = LiquidGlassState.BLUR_RANGE,
-                        onValueChange = { blurValue = it },
+                        steps = 39,
+                        onValueChange = { blurValue = it.roundToInt().toFloat() },
                         onValueChangeFinished = { LiquidGlassState.blurDp = blurValue },
                     )
                 }
@@ -323,7 +326,8 @@ fun ThemeSettingsScreen(onNavigateBack: () -> Unit) {
                         title = stringResource(R.string.theme_distortion),
                         value = distortionValue,
                         valueRange = LiquidGlassState.DISTORTION_RANGE,
-                        onValueChange = { distortionValue = it },
+                        steps = 29,
+                        onValueChange = { distortionValue = it.roundToInt().toFloat() },
                         onValueChangeFinished = { LiquidGlassState.distortionDp = distortionValue },
                     )
                 }
@@ -332,7 +336,8 @@ fun ThemeSettingsScreen(onNavigateBack: () -> Unit) {
                         title = stringResource(R.string.theme_translucency),
                         value = translucencyValue,
                         valueRange = LiquidGlassState.TRANSLUCENCY_RANGE,
-                        onValueChange = { translucencyValue = it },
+                        steps = 19,
+                        onValueChange = { translucencyValue = (it * 20f).roundToInt() / 20f },
                         onValueChangeFinished = { LiquidGlassState.translucency = translucencyValue },
                         valueText = "${(translucencyValue * 100f).roundToInt()}%",
                     )
@@ -371,6 +376,7 @@ fun ThemeSettingsScreen(onNavigateBack: () -> Unit) {
                         value = NavCustomState.config.iconSpacingDp,
                         range = NavCustomState.SPACING_RANGE,
                         suffix = "dp",
+                        step = 2,
                         onChange = { NavCustomState.iconSpacingDp = it },
                     )
                 }
@@ -487,6 +493,7 @@ private fun GlassSliderRow(
     onValueChange: (Float) -> Unit,
     onValueChangeFinished: () -> Unit,
     valueText: String = value.roundToInt().toString(),
+    steps: Int = 0,
 ) {
     Column(
         modifier = Modifier
@@ -509,7 +516,10 @@ private fun GlassSliderRow(
                 Text(
                     text = valueText,
                     style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .widthIn(min = 56.dp)
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
                 )
             }
         }
@@ -519,7 +529,7 @@ private fun GlassSliderRow(
             onValueChange = onValueChange,
             onValueChangeFinished = onValueChangeFinished,
             valueRange = valueRange,
-            steps = 0,
+            steps = steps,
             colors = SliderDefaults.colors(
                 thumbColor = MaterialTheme.colorScheme.primary,
                 activeTrackColor = MaterialTheme.colorScheme.primary,
@@ -793,13 +803,20 @@ private fun PercentSliderRow(
     range: IntRange,
     suffix: String,
     onChange: (Int) -> Unit,
+    // 分段步进：百分比 5 一档、间距 2dp 一档、字号 1sp 一档，不出零碎值
+    step: Int = 5,
 ) {
-    var local by remember(value) { mutableFloatStateOf(value.toFloat()) }
+    fun snap(raw: Float): Int {
+        val stepsFromStart = ((raw - range.first) / step).roundToInt()
+        return (range.first + stepsFromStart * step).coerceIn(range.first, range.last)
+    }
+    var local by remember(value) { mutableFloatStateOf(snap(value.toFloat()).toFloat()) }
     GlassSliderRow(
         title = title,
         value = local,
         valueRange = range.first.toFloat()..range.last.toFloat(),
-        onValueChange = { local = it },
+        steps = ((range.last - range.first) / step - 1).coerceAtLeast(0),
+        onValueChange = { local = snap(it).toFloat() },
         onValueChangeFinished = { onChange(local.roundToInt()) },
         valueText = "${local.roundToInt()}$suffix",
     )
@@ -1001,6 +1018,7 @@ private fun NavCustomEditor() {
             value = config.labelFontSp,
             range = NavCustomState.FONT_RANGE,
             suffix = "sp",
+            step = 1,
             onChange = { NavCustomState.labelFontSp = it },
         )
         Row(
@@ -1136,9 +1154,10 @@ private fun WallpaperSection() {
             title = stringResource(R.string.theme_wallpaper_blur),
             value = blurValue,
             valueRange = 0f..WallpaperState.MAX_BLUR_DP.toFloat(),
+            steps = WallpaperState.MAX_BLUR_DP / 2 - 1,
             onValueChange = {
-                blurValue = it
-                WallpaperState.setBlurDp(it.roundToInt())
+                blurValue = ((it / 2f).roundToInt() * 2).toFloat()
+                WallpaperState.setBlurDp(blurValue.roundToInt())
             },
             onValueChangeFinished = { WallpaperState.setBlurDp(blurValue.roundToInt()) },
             valueText = "${blurValue.roundToInt()}dp",
@@ -1147,9 +1166,10 @@ private fun WallpaperSection() {
             title = stringResource(R.string.theme_wallpaper_dim),
             value = dimValue,
             valueRange = 0f..WallpaperState.MAX_DIM_PCT.toFloat(),
+            steps = WallpaperState.MAX_DIM_PCT / 5 - 1,
             onValueChange = {
-                dimValue = it
-                WallpaperState.setDimPct(it.roundToInt())
+                dimValue = ((it / 5f).roundToInt() * 5).toFloat()
+                WallpaperState.setDimPct(dimValue.roundToInt())
             },
             onValueChangeFinished = { WallpaperState.setDimPct(dimValue.roundToInt()) },
             valueText = "${dimValue.roundToInt()}%",

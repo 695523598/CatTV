@@ -50,11 +50,21 @@ object NavCustomState {
     const val MAX_ENTRIES = 5
     const val DEFAULT_FONT_SP = 11
     val FONT_RANGE = 9..15
-    val HEIGHT_PCT_RANGE = 70..130
-    val ICON_PCT_RANGE = 70..140
+    /** 所有百分比大小滑杆统一量程 50%–150%，100% 都在正中间、互相对齐。 */
+    val PCT_RANGE = 50..150
+    val HEIGHT_PCT_RANGE = PCT_RANGE
+    val ICON_PCT_RANGE = PCT_RANGE
     val SPACING_RANGE = 0..16
-    val TOP_BUTTON_PCT_RANGE = 70..140
-    val SEARCH_PCT_RANGE = 70..160
+    val TOP_BUTTON_PCT_RANGE = PCT_RANGE
+    val SEARCH_PCT_RANGE = PCT_RANGE
+
+    /** 百分比归到最近的 5%（旧存的 99% 之类读出来变 100%），并夹回量程。 */
+    fun snapPct(value: Int): Int = (((value.coerceIn(PCT_RANGE.first, PCT_RANGE.last) + 2) / 5) * 5)
+        .coerceIn(PCT_RANGE.first, PCT_RANGE.last)
+
+    /** 图标间距归到最近的 2dp。 */
+    fun snapSpacing(value: Int): Int = (((value.coerceIn(SPACING_RANGE.first, SPACING_RANGE.last) + 1) / 2) * 2)
+        .coerceIn(SPACING_RANGE.first, SPACING_RANGE.last)
 
     private var current by mutableStateOf(load())
 
@@ -70,18 +80,12 @@ object NavCustomState {
             .coerceIn(FONT_RANGE.first, FONT_RANGE.last),
         labelBold = KV.get(KVKeys.NAV_LABEL_BOLD, false),
         labelColorArgb = KV.get(KVKeys.NAV_LABEL_COLOR, 0),
-        navHeightPct = KV.get(KVKeys.NAV_HEIGHT_PCT, 100)
-            .coerceIn(HEIGHT_PCT_RANGE.first, HEIGHT_PCT_RANGE.last),
-        navIconPct = KV.get(KVKeys.NAV_ICON_PCT, 100)
-            .coerceIn(ICON_PCT_RANGE.first, ICON_PCT_RANGE.last),
-        iconSpacingDp = KV.get(KVKeys.NAV_ICON_SPACING_DP, 0)
-            .coerceIn(SPACING_RANGE.first, SPACING_RANGE.last),
-        topButtonPct = KV.get(KVKeys.TOP_BUTTON_PCT, 100)
-            .coerceIn(TOP_BUTTON_PCT_RANGE.first, TOP_BUTTON_PCT_RANGE.last),
-        searchButtonPct = KV.get(KVKeys.SEARCH_BUTTON_PCT, 100)
-            .coerceIn(SEARCH_PCT_RANGE.first, SEARCH_PCT_RANGE.last),
-        searchIconPct = KV.get(KVKeys.SEARCH_ICON_PCT, 100)
-            .coerceIn(SEARCH_PCT_RANGE.first, SEARCH_PCT_RANGE.last),
+        navHeightPct = snapPct(KV.get(KVKeys.NAV_HEIGHT_PCT, 100)),
+        navIconPct = snapPct(KV.get(KVKeys.NAV_ICON_PCT, 100)),
+        iconSpacingDp = snapSpacing(KV.get(KVKeys.NAV_ICON_SPACING_DP, 0)),
+        topButtonPct = snapPct(KV.get(KVKeys.TOP_BUTTON_PCT, 100)),
+        searchButtonPct = snapPct(KV.get(KVKeys.SEARCH_BUTTON_PCT, 100)),
+        searchIconPct = snapPct(KV.get(KVKeys.SEARCH_ICON_PCT, 100)),
     )
 
     /** 去重、限 1~5 个、至少留一个分页、「我的」不可移除（防改完进不去设置）。 */
@@ -131,7 +135,7 @@ object NavCustomState {
     var navHeightPct: Int
         get() = current.navHeightPct
         set(value) {
-            val v = value.coerceIn(HEIGHT_PCT_RANGE.first, HEIGHT_PCT_RANGE.last)
+            val v = snapPct(value)
             KV.put(KVKeys.NAV_HEIGHT_PCT, v)
             current = current.copy(navHeightPct = v)
         }
@@ -139,7 +143,7 @@ object NavCustomState {
     var navIconPct: Int
         get() = current.navIconPct
         set(value) {
-            val v = value.coerceIn(ICON_PCT_RANGE.first, ICON_PCT_RANGE.last)
+            val v = snapPct(value)
             KV.put(KVKeys.NAV_ICON_PCT, v)
             current = current.copy(navIconPct = v)
         }
@@ -147,7 +151,7 @@ object NavCustomState {
     var iconSpacingDp: Int
         get() = current.iconSpacingDp
         set(value) {
-            val v = value.coerceIn(SPACING_RANGE.first, SPACING_RANGE.last)
+            val v = snapSpacing(value)
             KV.put(KVKeys.NAV_ICON_SPACING_DP, v)
             current = current.copy(iconSpacingDp = v)
         }
@@ -155,7 +159,7 @@ object NavCustomState {
     var topButtonPct: Int
         get() = current.topButtonPct
         set(value) {
-            val v = value.coerceIn(TOP_BUTTON_PCT_RANGE.first, TOP_BUTTON_PCT_RANGE.last)
+            val v = snapPct(value)
             KV.put(KVKeys.TOP_BUTTON_PCT, v)
             current = current.copy(topButtonPct = v)
         }
@@ -163,7 +167,7 @@ object NavCustomState {
     var searchButtonPct: Int
         get() = current.searchButtonPct
         set(value) {
-            val v = value.coerceIn(SEARCH_PCT_RANGE.first, SEARCH_PCT_RANGE.last)
+            val v = snapPct(value)
             KV.put(KVKeys.SEARCH_BUTTON_PCT, v)
             current = current.copy(searchButtonPct = v)
         }
@@ -171,7 +175,7 @@ object NavCustomState {
     var searchIconPct: Int
         get() = current.searchIconPct
         set(value) {
-            val v = value.coerceIn(SEARCH_PCT_RANGE.first, SEARCH_PCT_RANGE.last)
+            val v = snapPct(value)
             KV.put(KVKeys.SEARCH_ICON_PCT, v)
             current = current.copy(searchIconPct = v)
         }

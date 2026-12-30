@@ -4,6 +4,7 @@ import android.graphics.Color
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlin.math.roundToInt
 
 /** 弹幕颜色模式：0 默认（源颜色）/ 1 白色 / 2 随机 / 3 渐变 */
 object DanmuColorMode {
@@ -81,8 +82,8 @@ object DanmuSettingsState {
             open = KV.get(KVKeys.DANMU_OPEN, true),
             maxLine = clamp(KV.get(KVKeys.DANMU_MAX_LINE, 3), 1, 15),
             speed = KV.get(KVKeys.DANMU_SPEED, 1.5f),
-            alpha = clamp(KV.get(KVKeys.DANMU_ALPHA, 1.0f), 0.1f, 1.0f),
-            sizeScale = clamp(KV.get(KVKeys.DANMU_SIZE_SCALE, 0.8f), 0.6f, 2.0f),
+            alpha = snapFloat(KV.get(KVKeys.DANMU_ALPHA, 1.0f), 0.1f, 1.0f, 0.05f),
+            sizeScale = snapFloat(KV.get(KVKeys.DANMU_SIZE_SCALE, 0.8f), 0.6f, 2.0f, 0.05f),
             randomColor = colorMode == DanmuColorMode.RANDOM,
             api = KV.get(KVKeys.DANMU_API, ""),
             colorMode = colorMode,
@@ -92,13 +93,13 @@ object DanmuSettingsState {
             showTop = KV.get(KVKeys.DANMU_SHOW_TOP, true),
             showBottom = KV.get(KVKeys.DANMU_SHOW_BOTTOM, true),
             delayMs = clamp(KV.get(KVKeys.DANMU_DELAY_MS, 0L), -30_000L, 30_000L),
-            strokeWidth = clamp(KV.get(KVKeys.DANMU_STROKE_WIDTH, 4f), 0f, 10f),
-            marginV = clamp(KV.get(KVKeys.DANMU_MARGIN_V, 12), 0, 40),
-            marginH = clamp(KV.get(KVKeys.DANMU_MARGIN_H, 0), 0, 40),
-            bottomReserve = clamp(KV.get(KVKeys.DANMU_BOTTOM_RESERVE, 0), 0, 50),
+            strokeWidth = snapFloat(KV.get(KVKeys.DANMU_STROKE_WIDTH, 4f), 0f, 10f, 1f),
+            marginV = snapInt(KV.get(KVKeys.DANMU_MARGIN_V, 12), 0, 40, 2),
+            marginH = snapInt(KV.get(KVKeys.DANMU_MARGIN_H, 0), 0, 40, 2),
+            bottomReserve = snapInt(KV.get(KVKeys.DANMU_BOTTOM_RESERVE, 0), 0, 50, 5),
             effectMode = KV.get(KVKeys.DANMU_EFFECT_MODE, DanmuEffects.MODE_OFF),
-            effectProbability = clamp(KV.get(KVKeys.DANMU_EFFECT_PROBABILITY, 20), 0, 100),
-            effectStrength = clamp(KV.get(KVKeys.DANMU_EFFECT_STRENGTH, 60), 0, 100),
+            effectProbability = snapInt(KV.get(KVKeys.DANMU_EFFECT_PROBABILITY, 20), 0, 100, 5),
+            effectStrength = snapInt(KV.get(KVKeys.DANMU_EFFECT_STRENGTH, 60), 0, 100, 5),
             autoMatch = KV.get(KVKeys.DANMU_AUTO_MATCH, true),
         )
     }
@@ -128,7 +129,7 @@ object DanmuSettingsState {
     var alpha: Float
         get() = current.alpha
         set(value) {
-            val clamped = clamp(value, 0.1f, 1.0f)
+            val clamped = snapFloat(value, 0.1f, 1.0f, 0.05f)
             KV.put(KVKeys.DANMU_ALPHA, clamped)
             current = current.copy(alpha = clamped)
         }
@@ -136,7 +137,7 @@ object DanmuSettingsState {
     var sizeScale: Float
         get() = current.sizeScale
         set(value) {
-            val clamped = clamp(value, 0.6f, 2.0f)
+            val clamped = snapFloat(value, 0.6f, 2.0f, 0.05f)
             KV.put(KVKeys.DANMU_SIZE_SCALE, clamped)
             current = current.copy(sizeScale = clamped)
         }
@@ -202,7 +203,7 @@ object DanmuSettingsState {
     var strokeWidth: Float
         get() = current.strokeWidth
         set(value) {
-            val clamped = clamp(value, 0f, 10f)
+            val clamped = snapFloat(value, 0f, 10f, 1f)
             KV.put(KVKeys.DANMU_STROKE_WIDTH, clamped)
             current = current.copy(strokeWidth = clamped)
         }
@@ -210,7 +211,7 @@ object DanmuSettingsState {
     var marginV: Int
         get() = current.marginV
         set(value) {
-            val clamped = clamp(value, 0, 40)
+            val clamped = snapInt(value, 0, 40, 2)
             KV.put(KVKeys.DANMU_MARGIN_V, clamped)
             current = current.copy(marginV = clamped)
         }
@@ -218,7 +219,7 @@ object DanmuSettingsState {
     var marginH: Int
         get() = current.marginH
         set(value) {
-            val clamped = clamp(value, 0, 40)
+            val clamped = snapInt(value, 0, 40, 2)
             KV.put(KVKeys.DANMU_MARGIN_H, clamped)
             current = current.copy(marginH = clamped)
         }
@@ -226,7 +227,7 @@ object DanmuSettingsState {
     var bottomReserve: Int
         get() = current.bottomReserve
         set(value) {
-            val clamped = clamp(value, 0, 50)
+            val clamped = snapInt(value, 0, 50, 5)
             KV.put(KVKeys.DANMU_BOTTOM_RESERVE, clamped)
             current = current.copy(bottomReserve = clamped)
         }
@@ -241,7 +242,7 @@ object DanmuSettingsState {
     var effectProbability: Int
         get() = current.effectProbability
         set(value) {
-            val clamped = clamp(value, 0, 100)
+            val clamped = snapInt(value, 0, 100, 5)
             KV.put(KVKeys.DANMU_EFFECT_PROBABILITY, clamped)
             current = current.copy(effectProbability = clamped)
         }
@@ -249,7 +250,7 @@ object DanmuSettingsState {
     var effectStrength: Int
         get() = current.effectStrength
         set(value) {
-            val clamped = clamp(value, 0, 100)
+            val clamped = snapInt(value, 0, 100, 5)
             KV.put(KVKeys.DANMU_EFFECT_STRENGTH, clamped)
             current = current.copy(effectStrength = clamped)
         }
@@ -304,6 +305,13 @@ object DanmuSettingsState {
         val pair = GRADIENT_PAIRS[index]
         return Color.parseColor(pair.first) to Color.parseColor(pair.second)
     }
+
+    /** 滑杆分段归整：百分比 5 一档、边距 2dp 一档、描边 1px 一档，旧存零碎值读出来自动归整。 */
+    private fun snapInt(value: Int, min: Int, max: Int, step: Int): Int =
+        (min + ((clamp(value, min, max) - min + step / 2) / step) * step).coerceIn(min, max)
+
+    private fun snapFloat(value: Float, min: Float, max: Float, step: Float): Float =
+        (min + ((clamp(value, min, max) - min) / step).roundToInt() * step).coerceIn(min, max)
 
     private fun clamp(value: Int, min: Int, max: Int): Int {
         return Math.max(min, Math.min(value, max))

@@ -53,9 +53,9 @@ object WallpaperState {
         _config.value = Config(
             path = path,
             blurDp = runCatching { KV.get(KVKeys.WALLPAPER_BLUR_DP, DEFAULT_BLUR_DP) }
-                .getOrDefault(DEFAULT_BLUR_DP).coerceIn(0, MAX_BLUR_DP),
+                .getOrDefault(DEFAULT_BLUR_DP).let { snapBlur(it) },
             dimPct = runCatching { KV.get(KVKeys.WALLPAPER_DIM_PCT, DEFAULT_DIM_PCT) }
-                .getOrDefault(DEFAULT_DIM_PCT).coerceIn(0, MAX_DIM_PCT),
+                .getOrDefault(DEFAULT_DIM_PCT).let { snapDim(it) },
         )
     }
 
@@ -129,14 +129,19 @@ object WallpaperState {
         _config.value = _config.value.copy(path = null)
     }
 
+    /** 模糊归到最近的 2dp、暗化归到最近的 5%，旧存的零碎值读出来自动归整。 */
+    fun snapBlur(value: Int): Int = (((value.coerceIn(0, MAX_BLUR_DP) + 1) / 2) * 2).coerceIn(0, MAX_BLUR_DP)
+
+    fun snapDim(value: Int): Int = (((value.coerceIn(0, MAX_DIM_PCT) + 2) / 5) * 5).coerceIn(0, MAX_DIM_PCT)
+
     fun setBlurDp(value: Int) {
-        val clamped = value.coerceIn(0, MAX_BLUR_DP)
+        val clamped = snapBlur(value)
         _config.value = _config.value.copy(blurDp = clamped)
         runCatching { KV.put(KVKeys.WALLPAPER_BLUR_DP, clamped) }
     }
 
     fun setDimPct(value: Int) {
-        val clamped = value.coerceIn(0, MAX_DIM_PCT)
+        val clamped = snapDim(value)
         _config.value = _config.value.copy(dimPct = clamped)
         runCatching { KV.put(KVKeys.WALLPAPER_DIM_PCT, clamped) }
     }

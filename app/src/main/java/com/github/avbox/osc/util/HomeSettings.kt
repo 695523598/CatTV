@@ -106,11 +106,11 @@ object HomeSettings {
     private const val KEY_RATING_BADGE_ORDER = "rating_badge_order"
     private const val KEY_RATING_BADGE_HIDDEN = "rating_badge_hidden"
 
-    /** 评分图标大小百分比，60–160、步进 10，默认 100 = 原大小。 */
+    /** 评分图标大小百分比，60–160、步进 5，默认 100 = 原大小。 */
     var ratingBadgeScalePercent: Int
-        get() = KV.get(KEY_RATING_BADGE_SCALE, 100).coerceIn(60, 160)
+        get() = (((KV.get(KEY_RATING_BADGE_SCALE, 100).coerceIn(60, 160) + 2) / 5) * 5).coerceIn(60, 160)
         set(value) {
-            val snapped = ((value.coerceIn(60, 160) + 5) / 10) * 10
+            val snapped = (((value.coerceIn(60, 160) + 2) / 5) * 5).coerceIn(60, 160)
             KV.put(KEY_RATING_BADGE_SCALE, snapped)
             mutableRatingBadgeScalePercent.value = snapped
         }
@@ -261,7 +261,7 @@ object HomeSettings {
 
     /** 卡片圆角（dp），0–28、步进 4，默认 16 = 现在圆角。 */
     var cardCornerDp: Int
-        get() = KV.get(KEY_CARD_CORNER, CARD_CORNER_DEFAULT).coerceIn(0, 28)
+        get() = ((KV.get(KEY_CARD_CORNER, CARD_CORNER_DEFAULT).coerceIn(0, 28) + 2) / 4) * 4
         set(value) {
             val snapped = ((value.coerceIn(0, 28) + 2) / 4) * 4
             KV.put(KEY_CARD_CORNER, snapped)

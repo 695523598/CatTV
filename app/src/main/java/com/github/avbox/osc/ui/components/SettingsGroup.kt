@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -240,7 +242,10 @@ fun SettingsSliderRow(
                     Text(
                         text = valueText,
                         style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .widthIn(min = 56.dp)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
                     )
                 }
             }

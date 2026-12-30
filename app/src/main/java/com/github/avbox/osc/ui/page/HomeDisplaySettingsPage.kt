@@ -533,13 +533,15 @@ private fun RatingIconsSection() {
                 text = "$scalePercent%",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.primary,
+                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                modifier = Modifier.width(64.dp),
             )
         }
         Slider(
             value = scalePercent.toFloat(),
             onValueChange = { HomeSettings.ratingBadgeScalePercent = it.roundToInt() },
             valueRange = 60f..160f,
-            steps = 9,
+            steps = 19, // 60–160、5% 一档
             modifier = Modifier.fillMaxWidth(),
         )
         RatingIconGrid(order = order, hidden = hidden)
@@ -857,6 +859,8 @@ private fun CardPreviewSection() {
                         text = "${cornerDp}dp",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.primary,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                        modifier = Modifier.width(64.dp),
                     )
                 }
                 Slider(

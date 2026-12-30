@@ -290,7 +290,10 @@ private fun PosterFallback(name: String?) {
         contentAlignment = Alignment.Center,
     ) {
         val title = name?.trim().orEmpty().ifEmpty { "未命名" }
-        val titleSize = with(LocalDensity.current) { (minOf(maxWidth, maxHeight) * 0.14f).toSp() }
+        // 先捕获 BoxWithConstraints 的尺寸：内层 Column 是 @DslMarker 作用域，
+        // 在里面直接用 maxWidth/maxHeight 隐式 receiver 会 DSL_SCOPE_VIOLATION 编译失败
+        val posterMinSize = minOf(maxWidth, maxHeight)
+        val titleSize = with(LocalDensity.current) { (posterMinSize * 0.14f).toSp() }
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
@@ -298,7 +301,7 @@ private fun PosterFallback(name: String?) {
         ) {
             Box(
                 modifier = Modifier
-                    .size(minOf(maxWidth, maxHeight) * 0.28f)
+                    .size(posterMinSize * 0.28f)
                     .clip(CircleShape)
                     .background(Color.White.copy(alpha = 0.22f)),
                 contentAlignment = Alignment.Center,

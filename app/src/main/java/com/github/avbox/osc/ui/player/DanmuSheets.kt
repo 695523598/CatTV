@@ -66,6 +66,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private val DANMU_SPEEDS = listOf(2.4f, 1.8f, 1.5f, 1.0f)
 private val DanmuPink = Color(0xFFFF4D7E)
@@ -209,6 +210,7 @@ private fun DanmuSliderRow(
     range: ClosedFloatingPointRange<Float>,
     onChange: (Float) -> Unit,
     onFinished: () -> Unit,
+    steps: Int = 0,
 ) {
     DanmuRow(label) {
         Slider(
@@ -216,6 +218,7 @@ private fun DanmuSliderRow(
             onValueChange = onChange,
             onValueChangeFinished = onFinished,
             valueRange = range,
+            steps = steps,
             modifier = Modifier.weight(1f),
         )
         Text(
@@ -282,9 +285,10 @@ private fun DanmuDisplayTab(
     }
     DanmuSliderRow(
         label = stringResource(R.string.danmu_opacity),
-        valueText = "${alpha.toInt()}%",
+        valueText = "${alpha.roundToInt()}%",
         value = alpha,
         range = 10f..100f,
+        steps = 17,
         onChange = { alpha = it },
         onFinished = {
             DanmuSettingsState.alpha = alpha / 100f
@@ -443,9 +447,10 @@ private fun DanmuStyleTab(refreshKey: Int, apply: (Boolean) -> Unit) {
     }
     DanmuSliderRow(
         label = stringResource(R.string.danmu_size),
-        valueText = "${sizePercent.toInt()}%",
+        valueText = "${sizePercent.roundToInt()}%",
         value = sizePercent,
         range = 60f..200f,
+        steps = 27,
         onChange = { sizePercent = it },
         onFinished = {
             DanmuSettingsState.sizeScale = sizePercent / 100f
@@ -454,31 +459,34 @@ private fun DanmuStyleTab(refreshKey: Int, apply: (Boolean) -> Unit) {
     )
     DanmuSliderRow(
         label = stringResource(R.string.danmu_lines),
-        valueText = stringResource(R.string.danmu_lines_value, lines.toInt()),
+        valueText = stringResource(R.string.danmu_lines_value, lines.roundToInt()),
         value = lines,
         range = 1f..15f,
+        steps = 13,
         onChange = { lines = it },
         onFinished = {
-            DanmuSettingsState.maxLine = lines.toInt()
+            DanmuSettingsState.maxLine = lines.roundToInt()
             apply(false)
         },
     )
     DanmuSliderRow(
         label = stringResource(R.string.danmu_bottom_reserve),
-        valueText = "${reserve.toInt()}%",
+        valueText = "${reserve.roundToInt()}%",
         value = reserve,
         range = 0f..50f,
+        steps = 9,
         onChange = { reserve = it },
         onFinished = {
-            DanmuSettingsState.bottomReserve = reserve.toInt()
+            DanmuSettingsState.bottomReserve = reserve.roundToInt()
             apply(false)
         },
     )
     DanmuSliderRow(
         label = stringResource(R.string.danmu_stroke),
-        valueText = "${stroke.toInt()}px",
+        valueText = "${stroke.roundToInt()}px",
         value = stroke,
         range = 0f..10f,
+        steps = 9,
         onChange = { stroke = it },
         onFinished = {
             DanmuSettingsState.strokeWidth = stroke
@@ -487,23 +495,25 @@ private fun DanmuStyleTab(refreshKey: Int, apply: (Boolean) -> Unit) {
     )
     DanmuSliderRow(
         label = stringResource(R.string.danmu_margin_v),
-        valueText = "${marginV.toInt()}dp",
+        valueText = "${marginV.roundToInt()}dp",
         value = marginV,
         range = 0f..40f,
+        steps = 19,
         onChange = { marginV = it },
         onFinished = {
-            DanmuSettingsState.marginV = marginV.toInt()
+            DanmuSettingsState.marginV = marginV.roundToInt()
             apply(false)
         },
     )
     DanmuSliderRow(
         label = stringResource(R.string.danmu_margin_h),
-        valueText = "${marginH.toInt()}dp",
+        valueText = "${marginH.roundToInt()}dp",
         value = marginH,
         range = 0f..40f,
+        steps = 19,
         onChange = { marginH = it },
         onFinished = {
-            DanmuSettingsState.marginH = marginH.toInt()
+            DanmuSettingsState.marginH = marginH.roundToInt()
             apply(true)
         },
     )
@@ -597,23 +607,25 @@ private fun DanmuEffectTab(refreshKey: Int, apply: (Boolean) -> Unit) {
     }
     DanmuSliderRow(
         label = stringResource(R.string.danmu_effect_probability),
-        valueText = "${probability.toInt()}%",
+        valueText = "${probability.roundToInt()}%",
         value = probability,
         range = 0f..100f,
+        steps = 19,
         onChange = { probability = it },
         onFinished = {
-            DanmuSettingsState.effectProbability = probability.toInt()
+            DanmuSettingsState.effectProbability = probability.roundToInt()
             apply(true)
         },
     )
     DanmuSliderRow(
         label = stringResource(R.string.danmu_effect_strength),
-        valueText = "${strength.toInt()}%",
+        valueText = "${strength.roundToInt()}%",
         value = strength,
         range = 0f..100f,
+        steps = 19,
         onChange = { strength = it },
         onFinished = {
-            DanmuSettingsState.effectStrength = strength.toInt()
+            DanmuSettingsState.effectStrength = strength.roundToInt()
             apply(true)
         },
     )
