@@ -216,7 +216,7 @@ fun AgeRatingCornerBadge(ageRating: String?, mediaType: String? = null) {
         // 缺分级或认不出的写法都显示「未分级」，不把英文原串甩到播放画面上
         UsAgeRatingBadge(text = "未分级", metrics = metrics)
     } else {
-        AgeRatingBadge(ageRating = ageRating, mediaType = mediaType, metrics = metrics)
+        AgeRatingBadge(ageRating = ageRating.orEmpty(), mediaType = mediaType, metrics = metrics)
     }
 }
 
