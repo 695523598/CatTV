@@ -23,6 +23,7 @@ data class PlaybackSettingsConfig(
     val playCache: Boolean,
     val exoCacheSizeMb: Int,
     val preloadNextEpisode: Boolean,
+    val autoSkipSegments: Boolean,
     val preloadDuration: Int,
     val anime4kEnabled: Boolean,
     val anime4kDeblur: Boolean,
@@ -50,6 +51,7 @@ object PlaybackSettingsState {
         playCache = KV.get(KVKeys.PLAY_CACHE, false),
         exoCacheSizeMb = KV.get(KVKeys.EXO_CACHE_SIZE_MB, KVKeys.EXO_CACHE_SIZE_MB_DEFAULT),
         preloadNextEpisode = KV.get(KVKeys.PRELOAD_NEXT_EPISODE, false),
+        autoSkipSegments = KV.get(KVKeys.AUTO_SKIP_SEGMENTS, KVKeys.AUTO_SKIP_SEGMENTS_DEFAULT),
         preloadDuration = KV.get(KVKeys.PRELOAD_DURATION, KVKeys.PRELOAD_DURATION_DEFAULT),
         anime4kEnabled = KV.get(KVKeys.ANIME4K_ENABLED, false),
         anime4kDeblur = KV.get(KVKeys.ANIME4K_DEBLUR, false),
@@ -153,6 +155,13 @@ object PlaybackSettingsState {
         set(value) {
             KV.put(KVKeys.PRELOAD_NEXT_EPISODE, value)
             current = current.copy(preloadNextEpisode = value)
+        }
+
+    var autoSkipSegments: Boolean
+        get() = current.autoSkipSegments
+        set(value) {
+            KV.put(KVKeys.AUTO_SKIP_SEGMENTS, value)
+            current = current.copy(autoSkipSegments = value)
         }
 
     var preloadDuration: Int

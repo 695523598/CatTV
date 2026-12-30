@@ -52,6 +52,29 @@ class PlayerUiState {
     var speedBoostValue: Float by mutableStateOf(3.0f)
         private set
 
+    /** 片头/片尾跳过倒计时胶囊文案，空串=不显示。与控制栏显隐无关。 */
+    var skipCapsuleText: String by mutableStateOf("")
+        private set
+
+    private var skipCapsuleOnCancel: (() -> Unit)? = null
+
+    fun showSkipCapsule(text: String, onCancel: () -> Unit) {
+        skipCapsuleText = text
+        skipCapsuleOnCancel = onCancel
+    }
+
+    fun hideSkipCapsule() {
+        skipCapsuleText = ""
+        skipCapsuleOnCancel = null
+    }
+
+    /** 用户点胶囊取消跳过：先隐藏再回调，防重复点。 */
+    fun cancelSkipCapsule() {
+        val callback = skipCapsuleOnCancel
+        hideSkipCapsule()
+        callback?.invoke()
+    }
+
     var title: String by mutableStateOf("")
         private set
     var videoSize: String by mutableStateOf(VideoSizeGate.UNKNOWN)
@@ -221,6 +244,7 @@ class PlayerUiState {
         subtitleSearchSheet = null
         castSheet = null
         episodeSheetOpen = false
+        hideSkipCapsule()
     }
 
     val overlayPanelOpen: Boolean

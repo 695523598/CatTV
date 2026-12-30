@@ -382,6 +382,8 @@
     <string name="detail_music_player">进入音乐播放器</string>
     <string name="detail_uncollect">取消收藏</string>
     <string name="detail_collect">加入收藏</string>
+    <string name="detail_music_short">音乐</string>
+    <string name="detail_collect_short">收藏</string>
     <string name="detail_source">来源：%1$s</string>
     <string name="detail_collapse">收起</string>
     <string name="detail_expand">展开</string>
@@ -483,6 +485,12 @@
     <string name="settings_play_kernel_prewarm">内核预热</string>
     <string name="settings_play_kernel_prewarm_subtitle">启动后提前创建并常驻，加快起播</string>
     <string name="settings_play_prefer_aac">AAC 优先</string>
+    <string name="settings_auto_skip_segments">片头片尾自动跳过</string>
+    <string name="settings_auto_skip_segments_subtitle">源提供片头/片尾时间段时自动跳过</string>
+    <string name="player_skipped_opening">已跳过片头</string>
+    <string name="player_skipped_ending">已跳过片尾</string>
+    <string name="player_skip_countdown_opening">%1$d 秒后跳过片头 · 取消</string>
+    <string name="player_skip_countdown_ending">%1$d 秒后跳过片尾 · 取消</string>
     <string name="settings_music_page">音乐播放页</string>
     <string name="settings_music_page_subtitle">识别为纯音频时自动打开</string>
 

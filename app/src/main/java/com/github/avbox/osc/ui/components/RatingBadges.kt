@@ -56,6 +56,8 @@ fun RatingBadgesRow(
     badges: List<MdbListApi.Rating>,
     ageRating: String? = null,
     modifier: Modifier = Modifier,
+    // 评分缺失原因小字（详情页用）：没填 key/额度用完等，显示在徽章行下方
+    hint: String? = null,
 ) {
     val scalePercent by HomeSettings.ratingBadgeScalePercentFlow.collectAsStateWithLifecycle()
     val order by HomeSettings.ratingBadgeOrderFlow.collectAsStateWithLifecycle()
@@ -69,7 +71,7 @@ fun RatingBadgesRow(
             else -> byLabel.containsKey(kind.label)
         }
     } || badges.any { it.label !in knownLabels }
-    if (!hasVisible) return
+    if (!hasVisible && hint.isNullOrBlank()) return
     // 分级标单独一行居中，放在评分徽章行正上方中间（仿模板图），
     // 徽章多换行时分级仍居中不被挤到边上；隐藏设置照常生效
     val showAge = !ageRating.isNullOrEmpty() &&
@@ -97,6 +99,14 @@ fun RatingBadgesRow(
             badges.filter { it.label !in knownLabels }.forEach { badge ->
                 SolidRatingBadge(badge = badge, metrics = metrics)
             }
+        }
+        if (!hint.isNullOrBlank()) {
+            Text(
+                text = hint,
+                fontSize = 11.sp,
+                color = Color(0xFF8A8A8A),
+                modifier = Modifier.padding(horizontal = 12.dp),
+            )
         }
     }
 }

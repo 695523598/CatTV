@@ -87,15 +87,15 @@ private val HeroSpotlightMaxHeight = 600.dp
 
 // 信息区固定槽位高度：异步数据（logo/徽章/简介）到没到都占同样高度，
 // 加载完成只淡入、不改布局尺寸，海报区不跳（仿参考视频）。
-private val HeroTitleSlotHeight = 64.dp
-private val HeroOverviewSlotHeight = 48.dp // 顶部间距 8 + 两行简介 40
-private val HeroDotsSlotHeight = 30.dp // 顶部间距 12 + 点高 6 + 底部留白 12
+private val HeroTitleSlotHeight = 58.dp
+private val HeroOverviewSlotHeight = 46.dp // 顶部间距 6 + 两行简介 40
+private val HeroDotsSlotHeight = 24.dp // 顶部间距 8 + 点高 6 + 底部留白 10
 
-/** 徽章槽位高度：顶部间距 8 + 预留行数（分级单独一行 + 徽章行，放大档徽章可能换到 3 行）。 */
+/** 徽章槽位高度：顶部间距 6 + 预留行数（分级单独一行 + 徽章行，放大档徽章可能换到 3 行）。 */
 private fun heroBadgesSlotHeight(scalePercent: Int): Dp {
     val scale = scalePercent / 100f
     val rows = if (scale > 1.2f) 4 else 3
-    return (8f + rows * 18f * scale + (rows - 1) * 4f * scale).dp
+    return (6f + rows * 18f * scale + (rows - 1) * 4f * scale).dp
 }
 
 internal fun heroSpotlightHeight(screenHeightDp: Int): Dp =
@@ -353,7 +353,7 @@ private fun HeroSpotlightCaption(video: Movie.Video, ratings: RatingLookup.Resul
             modifier = Modifier
                 .fillMaxWidth()
                 .height(heroBadgesSlotHeight(scalePercent))
-                .padding(top = 8.dp),
+                .padding(top = 6.dp),
             contentAlignment = Alignment.TopCenter,
         ) {
             val hasBadges = ratings != null &&
@@ -399,7 +399,7 @@ private fun HeroSpotlightCaption(video: Movie.Video, ratings: RatingLookup.Resul
             modifier = Modifier
                 .fillMaxWidth()
                 .height(HeroOverviewSlotHeight)
-                .padding(top = 8.dp, start = 20.dp, end = 20.dp),
+                .padding(top = 6.dp, start = 24.dp, end = 24.dp),
             contentAlignment = Alignment.TopStart,
         ) {
             val overview = ratings?.overview?.takeIf { it.isNotBlank() }
@@ -413,7 +413,7 @@ private fun HeroSpotlightCaption(video: Movie.Video, ratings: RatingLookup.Resul
                 Text(
                     text = overview,
                     style = MaterialTheme.typography.bodyMedium.copy(
-                        lineHeight = MaterialTheme.typography.bodyMedium.fontSize * 1.45f,
+                        lineHeight = MaterialTheme.typography.bodyMedium.fontSize * 1.4f,
                         shadow = Shadow(
                             color = Color.Black.copy(alpha = 0.55f),
                             offset = Offset(0f, 1f),
@@ -484,7 +484,7 @@ private fun HeroSpotlightDots(count: Int, selected: Int) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 12.dp),
+            .padding(top = 8.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {

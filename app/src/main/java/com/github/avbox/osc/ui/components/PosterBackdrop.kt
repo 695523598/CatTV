@@ -8,6 +8,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
@@ -17,9 +19,19 @@ import coil3.compose.AsyncImagePainter
 
 private const val BackdropScale = 1.3f
 
-private val BackdropBlurRadius = 40.dp
+// 氛围底图只留一点海报色气：强模糊 + 降饱和 + 较厚的 surface 蒙层，
+// 避免海报的米黄/灰褐整片糊到信息区显得脏；蒙层走主题 surface，
+// 深浅色与自定义主题下都干净，文字对比度也够。
+private val BackdropBlurRadius = 48.dp
 
-private val BackdropScrimAlphas = listOf(0.22f, 0.48f, 0.80f)
+private const val BackdropSaturation = 0.45f
+
+private val BackdropScrimStops = arrayOf(
+    0f to 0.30f,
+    0.45f to 0.62f,
+    0.75f to 0.88f,
+    1f to 0.97f,
+)
 
 @Composable
 internal fun PosterBackdrop(
@@ -36,6 +48,9 @@ internal fun PosterBackdrop(
                 onState = { state ->
                     if (state is AsyncImagePainter.State.Success) onImage?.invoke(state.result.image)
                 },
+                colorFilter = ColorFilter.colorMatrix(
+                    ColorMatrix().apply { setToSaturation(BackdropSaturation) },
+                ),
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
@@ -50,9 +65,11 @@ internal fun PosterBackdrop(
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        colors = BackdropScrimAlphas.map {
-                            MaterialTheme.colorScheme.surface.copy(alpha = it)
-                        },
+                        *BackdropScrimStops
+                            .map { (position, alpha) ->
+                                position to MaterialTheme.colorScheme.surface.copy(alpha = alpha)
+                            }
+                            .toTypedArray(),
                     ),
                 ),
         )

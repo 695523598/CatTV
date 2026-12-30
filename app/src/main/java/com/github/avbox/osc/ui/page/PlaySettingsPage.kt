@@ -248,6 +248,12 @@ fun PlaySettingsScreen(onNavigateBack: () -> Unit) {
             SettingsGroup(title = stringResource(R.string.settings_group_play_behavior)) {
                 SettingsCard(SettingsCardPosition.SINGLE) {
                     SettingsSwitchRow(
+                        title = stringResource(R.string.settings_auto_skip_segments),
+                        subtitle = stringResource(R.string.settings_auto_skip_segments_subtitle),
+                        checked = config.autoSkipSegments,
+                        onCheckedChange = { PlaybackSettingsState.autoSkipSegments = it },
+                    )
+                    SettingsSwitchRow(
                         title = stringResource(R.string.settings_music_page),
                         subtitle = stringResource(R.string.settings_music_page_subtitle),
                         checked = UiSettingsState.config.musicAutoOpenPage,

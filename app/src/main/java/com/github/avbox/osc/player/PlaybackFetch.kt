@@ -73,6 +73,9 @@ class PlaybackFetch(private val controller: PlaybackController) {
                 if (!prepareOnly) controller.publishQuality(info)
                 controller.setWebPlayUrl(null)
                 controller.setProgressKey(info.optString("proKey", null))
+                // playerContent 的片头/片尾跳过段：无字段时解析为空并重置上一集记录。
+                // 放在 parse/直连分支之前，嗅探解析出真实地址后段信息仍然有效。
+                controller.setPlaySkips(PlaySkips.parse(info))
                 val parse = info.optString("parse", "1") == "1"
                 val jx = info.optString("jx", "0") == "1"
                 controller.setPlaySubtitle(info.optString("subt", ""))

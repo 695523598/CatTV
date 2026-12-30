@@ -721,16 +721,17 @@ private fun PartitionSection(
         }
     }
     val visibleVideos = remember(videos) { videos.filterNot { isJunkHomeVideo(it) } }
-    Column(modifier = modifier.padding(vertical = 8.dp)) {
+    Column(modifier = modifier.padding(vertical = 6.dp)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, bottom = 8.dp),
+                .padding(start = 16.dp, end = 8.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
             )
@@ -750,7 +751,7 @@ private fun PartitionSection(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     repeat(3) {
                         SkeletonBox(
@@ -792,7 +793,7 @@ private fun PartitionSection(
 
             HomeViewModel.PartitionState.Ready -> LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 itemsIndexed(visibleVideos) { index, video ->
                     VodCard(
@@ -820,12 +821,13 @@ private fun HomeCategoryChips(
     modifier: Modifier = Modifier,
 ) {
     if (sorts.isEmpty()) return
-    Column(modifier = modifier.padding(top = 24.dp, bottom = 12.dp)) {
+    Column(modifier = modifier.padding(top = 16.dp, bottom = 10.dp)) {
         Text(
             text = stringResource(R.string.home_all_categories),
-            style = MaterialTheme.typography.titleLarge,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
         )
         when (style) {
             // 自动：保持原来的文字胶囊按钮
@@ -856,7 +858,7 @@ private fun HomeCategoryChips(
             // 其余样式：一排海报拼贴卡，点卡进对应分类
             else -> LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(sorts) { sort ->
                     HomeCategoryCard(

@@ -437,6 +437,14 @@ class PlayContainer(activity: Activity) : FrameLayout(activity), CustomAdapt, Pl
 
     fun hidePreloadReady() = overlays.hidePreloadReady()
 
+    fun showSkipCapsule(text: String, onCancel: () -> Unit) {
+        if (isAttached()) uiState().showSkipCapsule(text, onCancel)
+    }
+
+    fun hideSkipCapsule() {
+        if (isAttached()) uiState().hideSkipCapsule()
+    }
+
     fun errorWithRetry(err: String, finish: Boolean, playbackError: Boolean = false) =
         overlays.errorWithRetry(err, finish, playbackError)
 

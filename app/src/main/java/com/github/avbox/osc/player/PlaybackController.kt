@@ -15,6 +15,8 @@ import com.github.avbox.osc.server.ControlManager
 import com.github.avbox.osc.sourcedata.SourceHelper
 import com.github.avbox.osc.sourcedata.SourceViewModel
 import com.github.avbox.osc.util.AppLog
+import com.github.avbox.osc.util.KV
+import com.github.avbox.osc.util.KVKeys
 import com.github.avbox.osc.util.LanguageManager
 import com.github.avbox.osc.player.state.NearEndRules
 import com.github.avbox.osc.player.core.PlayState
@@ -31,7 +33,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class PlaybackController {
@@ -73,6 +77,13 @@ class PlaybackController {
         }
     })
 
+    /** playerContent 给的片头/片尾跳过段（当前一集），切集/换源时重置。 */
+    private val playSkips = PlaySkipState()
+
+    /** 正在倒计时的跳过段（胶囊显示中），null=无倒计时。 */
+    private var pendingSkip: PlaySkipSegment? = null
+    private var skipCountdownJob: Job? = null
+
     private var subtitleCacheKey: String? = null
     private var playSubtitle: String? = null
     private var playLyric: String? = null
@@ -84,6 +95,9 @@ class PlaybackController {
     private var m3u8SourceUrl: String? = null
 
     fun startSession(session: PlaybackSession) {
+        // 新一集先清旧跳过段，防止新 playerContent 回来前误跳；回来后 setPlaySkips 重新装。
+        abortSkipCountdown()
+        playSkips.clear()
         cancelInFlight()
         timeouts.cancelPendingCompletionDrop()
         resolver.resetGen()
@@ -302,6 +316,15 @@ class PlaybackController {
 
     fun setProgressKey(progressKey: String?) {
         progress.setProgressKey(progressKey)
+    }
+
+    /** 每次 playerContent 结果回来时调用：装新段并重置「本集已处理」记录（换源同理）。 */
+    fun setPlaySkips(segments: List<PlaySkipSegment>) {
+        abortSkipCountdown()
+        playSkips.setSegments(segments)
+        if (segments.isNotEmpty()) {
+            AppLog.i("echo-play-skips: " + segments.joinToString { "${it.type}[${it.startMs}-${it.endMs}]" })
+        }
     }
 
     fun subtitleCacheKey(): String? = subtitleCacheKey
@@ -703,11 +726,107 @@ class PlaybackController {
         play(false)
     }
 
+    /**
+     * 播放进度 tick（约 1 秒一次，播放中且未拖动时回调，Media3/MPV 共用此路径）。
+     * 先处理 playerContent 的片头/片尾跳过段，再处理原有 et 片尾提前切集。
+     */
     fun onNearEndProgress(positionMs: Long, durationMs: Long) {
+        maybeSkipSegment(positionMs, durationMs)
         if (!st.skipEndPending) return
         val et = playerCfg?.optInt("et", 0) ?: 0
         if (!NearEndRules.shouldAdvance(positionMs, durationMs, et)) return
         onPlaybackCompleted()
+    }
+
+    private fun maybeSkipSegment(positionMs: Long, durationMs: Long) {
+        if (playSkips.isEmpty() || pendingSkip != null) return
+        val enabled: Boolean = KV.get(KVKeys.AUTO_SKIP_SEGMENTS, KVKeys.AUTO_SKIP_SEGMENTS_DEFAULT)
+        if (!enabled) return
+        val segment = playSkips.peekAt(positionMs) ?: return
+        startSkipCountdown(segment)
+    }
+
+    private fun skipCountdownText(segment: PlaySkipSegment, seconds: Int): String = str(
+        if (segment.isOpening) R.string.player_skip_countdown_opening
+        else R.string.player_skip_countdown_ending,
+        seconds,
+    )
+
+    /**
+     * 进入跳过段先弹倒计时胶囊（3 秒），不立刻 seek：
+     * 点胶囊=取消（本集该段不再跳）；倒计时走完没点=seek 到段尾。
+     * 暂停时倒计时冻结；拖出区间/播过段尾/关开关=胶囊消失且不跳，该段记已处理。
+     */
+    private fun startSkipCountdown(segment: PlaySkipSegment) {
+        pendingSkip = segment
+        AppLog.i("echo-play-skip-countdown: ${segment.type}[${segment.startMs}-${segment.endMs}]")
+        view?.showSkipCountdownCapsule(skipCountdownText(segment, SKIP_COUNTDOWN_SECONDS)) {
+            cancelPendingSkip()
+        }
+        skipCountdownJob?.cancel()
+        skipCountdownJob = scope.launch {
+            var remainingMs = SKIP_COUNTDOWN_SECONDS * 1000L
+            var shownSeconds = SKIP_COUNTDOWN_SECONDS
+            while (remainingMs > 0L) {
+                delay(SKIP_COUNTDOWN_STEP_MS)
+                if (pendingSkip !== segment) return@launch
+                val bridge = view
+                if (bridge == null) {
+                    abortSkipCountdown()
+                    return@launch
+                }
+                val enabled: Boolean =
+                    KV.get(KVKeys.AUTO_SKIP_SEGMENTS, KVKeys.AUTO_SKIP_SEGMENTS_DEFAULT)
+                val positionMs = bridge.currentPosition()
+                if (!enabled || positionMs < segment.startMs || positionMs >= segment.endMs) {
+                    // 关了开关、手动拖出区间、或已自然播过段尾：不跳，本集不再弹。
+                    finishPendingSkip(segment, skip = false)
+                    return@launch
+                }
+                if (!bridge.isPlaying()) continue // 暂停/缓冲时冻结倒计时，不触发 seek
+                remainingMs -= SKIP_COUNTDOWN_STEP_MS
+                val seconds = ((remainingMs + 999L) / 1000L).toInt()
+                    .coerceIn(1, SKIP_COUNTDOWN_SECONDS)
+                if (seconds != shownSeconds && remainingMs > 0L) {
+                    shownSeconds = seconds
+                    bridge.showSkipCountdownCapsule(skipCountdownText(segment, seconds)) {
+                        cancelPendingSkip()
+                    }
+                }
+            }
+            if (pendingSkip === segment) finishPendingSkip(segment, skip = true)
+        }
+    }
+
+    /** 用户点胶囊取消：该段本集不再跳，正常播过去。 */
+    private fun cancelPendingSkip() {
+        val segment = pendingSkip ?: return
+        AppLog.i("echo-play-skip-cancelled: ${segment.type}")
+        finishPendingSkip(segment, skip = false)
+    }
+
+    private fun finishPendingSkip(segment: PlaySkipSegment, skip: Boolean) {
+        if (pendingSkip !== segment) return
+        pendingSkip = null
+        skipCountdownJob?.cancel()
+        skipCountdownJob = null
+        playSkips.markDone(segment)
+        view?.hideSkipCountdownCapsule()
+        if (!skip) return
+        val durationMs = view?.duration() ?: 0L
+        // end 超过总时长时夹到总时长，与自然播完一致（触发完成/切下一集），不额外造逻辑。
+        val target = if (durationMs > 0L) minOf(segment.endMs, durationMs) else segment.endMs
+        AppLog.i("echo-play-skip: ${segment.type} -> $target dur=$durationMs")
+        view?.seekTo(target)
+        view?.toast(str(if (segment.isOpening) R.string.player_skipped_opening else R.string.player_skipped_ending))
+    }
+
+    /** 切集/换源/退出播放时静默取消倒计时（段随后整体重置，不记已处理）。 */
+    private fun abortSkipCountdown() {
+        pendingSkip = null
+        skipCountdownJob?.cancel()
+        skipCountdownJob = null
+        view?.hideSkipCountdownCapsule()
     }
 
     fun terminalErrorText(err: String, playbackError: Boolean): String {
@@ -1225,6 +1344,7 @@ class PlaybackController {
     }
 
     fun stopPlaybackForPageExit() {
+        abortSkipCountdown()
         st = st.clearSessionFlags()
         music.resetAudioSession()
         timeouts.cancelPendingCompletionDrop()
@@ -1242,6 +1362,7 @@ class PlaybackController {
     }
 
     fun onHostDestroy() {
+        abortSkipCountdown()
         st = st.clearSessionFlags()
         music.resetAudioSession()
         timeouts.cancelPendingCompletionDrop()
@@ -1282,6 +1403,10 @@ class PlaybackController {
     }
 
     companion object {
+
+        /** 跳过倒计时胶囊时长（秒）与检查步长（毫秒）。 */
+        private const val SKIP_COUNTDOWN_SECONDS = 3
+        private const val SKIP_COUNTDOWN_STEP_MS = 200L
 
         @JvmStatic
         fun str(resId: Int, vararg args: Any?): String {

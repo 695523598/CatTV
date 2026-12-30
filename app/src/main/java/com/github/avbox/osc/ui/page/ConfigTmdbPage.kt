@@ -20,6 +20,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.github.avbox.osc.R
+import com.github.avbox.osc.api.MdbListApi
 import com.github.avbox.osc.ui.components.SettingsCard
 import com.github.avbox.osc.ui.components.SettingsCardPosition
 import com.github.avbox.osc.ui.components.SettingsGroup
@@ -142,6 +143,27 @@ fun ConfigTmdbScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 4.dp),
         )
+        // MDBList 最近一次请求结果：key 无效/额度用完/连不上直接说清，
+        // 附剩余额度（响应头），不用用户猜为什么评分不全
+        if (state.mdblistApiKey.isNotBlank()) {
+            val lastError = remember(state.mdblistApiKey) { MdbListApi.lastError() }
+            val remaining = remember(state.mdblistApiKey) { MdbListApi.lastRemaining() }
+            val statusText = when (lastError?.first) {
+                MdbListApi.ERR_INVALID_KEY -> "MDBList 上次请求：key 无效，请检查上面填的 key"
+                MdbListApi.ERR_RATE_LIMIT -> "MDBList 上次请求：今日额度已用完，北京时间早上 8 点重置"
+                MdbListApi.ERR_NETWORK, MdbListApi.ERR_HTTP -> "MDBList 上次请求：连不上，检查网络/VPN"
+                else -> null
+            }
+            val quotaText = remaining?.let { "MDBList 今日剩余额度约 $it 次" }
+            listOfNotNull(statusText, quotaText).forEach { line ->
+                Text(
+                    text = line,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
+        }
         SettingsGroup(title = null) {
             SettingsCard(SettingsCardPosition.SINGLE) {
                 TmdbTextField(

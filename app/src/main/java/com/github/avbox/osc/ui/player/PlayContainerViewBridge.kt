@@ -46,6 +46,18 @@ class PlayContainerViewBridge(private val container: PlayContainer) : PlaybackVi
 
     override fun currentPosition(): Long = container.kernelView?.currentPosition ?: 0L
 
+    override fun seekTo(positionMs: Long) {
+        container.kernelView?.seekTo(positionMs)
+    }
+
+    override fun showSkipCountdownCapsule(text: String, onCancel: () -> Unit) {
+        container.showSkipCapsule(text, onCancel)
+    }
+
+    override fun hideSkipCountdownCapsule() {
+        container.hideSkipCapsule()
+    }
+
     override fun isPlaying(): Boolean = container.kernelView?.isPlaying == true
 
     override fun duration(): Long = container.kernelView?.duration ?: 0L

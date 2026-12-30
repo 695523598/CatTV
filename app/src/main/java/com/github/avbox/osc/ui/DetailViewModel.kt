@@ -130,6 +130,9 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
     val doubanRating = _doubanRating.asStateFlow()
     private val _ageRating = MutableStateFlow<String?>(null)
     val ageRating = _ageRating.asStateFlow()
+    // 评分缺失原因小字提示（没填 key/key 无效/额度用完/连不上），齐全时为 null
+    private val _ratingHint = MutableStateFlow<String?>(null)
+    val ratingHint = _ratingHint.asStateFlow()
 
     fun seasonHintFor(name: String?, flag: String?): Int? =
         TmdbApi.parseSeasonHint(name) ?: TmdbApi.parseSeasonHint(flag)
@@ -198,6 +201,7 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
         if (name.isNullOrBlank()) {
             _mdbRatings.value = emptyList()
             _ageRating.value = null
+            _ratingHint.value = null
             mdbRatingsKey = null
             return
         }
@@ -213,6 +217,8 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
         _mdbRatings.value = mergeTmdbFallback(seededRatings, fallbackSeed)
         _ageRating.value = seeded?.ageRating
         if (apiKey.isEmpty()) {
+            // 没填 key 时明确告诉用户缺什么、去哪填，而不是静默只剩 TMDB+豆瓣
+            _ratingHint.value = "填 MDBList key 显示 IMDb/烂番茄/MC 完整评分（配置管理 → TMDB）"
             // 没填 MDBList key 只出 TMDB 保底；详情还没解析回来时等共享请求，
             // ensureTmdbDetail 解析完也会注入，这里兜住调用顺序差异
             if (_mdbRatings.value.none { it.label == "TMDB" }) {
@@ -241,11 +247,20 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
                     val imdbId = TmdbPoster.resolveImdbId(hit)
                     if (imdbId == null) byTmdb
                     else MdbListApi.mergeResults(
-                        byTmdb, MdbListApi.ratingsByImdb(apiKey, imdbId),
+                        byTmdb, MdbListApi.ratingsByImdb(apiKey, imdbId, hit.mediaType),
                     )
                 }
             } ?: MdbListApi.Result(emptyList(), null)
             if (mdbRatingsKey != key) return@launch
+            _ratingHint.value = when (result.error) {
+                MdbListApi.ERR_INVALID_KEY ->
+                    "MDBList key 无效，完整评分出不来（配置管理 → TMDB 检查 key）"
+                MdbListApi.ERR_RATE_LIMIT ->
+                    "MDBList 今日额度已用完，完整评分明天恢复（北京时间早上 8 点重置）"
+                MdbListApi.ERR_NETWORK, MdbListApi.ERR_HTTP ->
+                    "MDBList 连不上，完整评分暂时出不来，检查网络后重进本页"
+                else -> null
+            }
             // 保底分优先已匹配详情，其次搜索命中自带分，再次种子缓存里的 TMDB 徽章
             val fallback = RatingLookup.tmdbBadge(
                 currentDetailRating(name, altName, year)
@@ -260,6 +275,7 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
                 )
                 _mdbRatings.value = mergeTmdbFallback(merged.ratings, fallback)
                 _ageRating.value = merged.ageRating
+                if (!MdbListApi.missingCore(merged)) _ratingHint.value = null
                 // 还缺核心来源/分级就清 key，下次进页再补查，不锁死
                 if (MdbListApi.missingCore(merged) || merged.ageRating == null) {
                     mdbRatingsKey = null

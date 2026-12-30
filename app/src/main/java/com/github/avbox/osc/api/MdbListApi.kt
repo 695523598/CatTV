@@ -23,42 +23,111 @@ object MdbListApi {
 
     data class Rating(val label: String, val valueText: String)
 
-    /** ratings 为评分徽章数据，ageRating 为年龄分级（如 "18+"、"PG-13"），拿不到为 null。 */
-    data class Result(val ratings: List<Rating>, val ageRating: String?)
+    /** ratings 为评分徽章数据，ageRating 为年龄分级（如 "18+"、"PG-13"），拿不到为 null。
+     *  error 为失败分类（ERR_*），成功/有数据时为 null，供界面给明确提示而不是静默缺分。 */
+    data class Result(val ratings: List<Rating>, val ageRating: String?, val error: String? = null)
+
+    const val ERR_NO_KEY = "no_key"
+    const val ERR_INVALID_KEY = "invalid_key"
+    const val ERR_RATE_LIMIT = "rate_limit"
+    const val ERR_NOT_FOUND = "not_found"
+    const val ERR_NETWORK = "network"
+    const val ERR_HTTP = "http"
 
     private const val BASE_URL = "https://api.mdblist.com/tmdb"
 
     // 落盘缓存：开 VPN 查过一次后，不开 VPN 也能先显示缓存（7 天过期）
     private const val CACHE_PREFIX = "cache_mdblist_"
     private const val CACHE_TTL_MS = 7L * 24 * 60 * 60 * 1000
+    // 缓存新鲜期：6 小时内有缓存直接用、不再发请求。免费额度 1000 次/天，
+    // 首页轮播+详情反复查同一部片若每次都请求，额度很快烧光（官方允许本地缓存至 7 天）。
+    private const val CACHE_FRESH_MS = 6L * 60 * 60 * 1000
+    private const val LAST_ERROR_KEY = "mdblist_last_error"
+    private const val LAST_REMAINING_KEY = "mdblist_rate_remaining"
     private val gson = Gson()
 
     private data class CachedResult(val at: Long, val ratings: List<Rating>, val ageRating: String?)
 
+    private fun readCached(cacheKey: String): CachedResult? = try {
+        val raw = KV.get<String>(cacheKey) ?: return null
+        val cached = gson.fromJson(raw, CachedResult::class.java) ?: return null
+        if (System.currentTimeMillis() - cached.at > CACHE_TTL_MS) null else cached
+    } catch (e: Exception) {
+        AppLog.e("MdbListApi", e)
+        null
+    }
+
     /** 同步读落盘缓存（未过期才返回），给界面先显示、再后台刷新。 */
     fun cachedRatings(mediaType: String, tmdbId: Int): Result? {
         if (tmdbId <= 0) return null
-        return try {
-            val raw = KV.get<String>(CACHE_PREFIX + segment(mediaType) + "_" + tmdbId) ?: return null
-            val cached = gson.fromJson(raw, CachedResult::class.java) ?: return null
-            if (System.currentTimeMillis() - cached.at > CACHE_TTL_MS) null
-            else Result(cached.ratings.orEmpty(), cached.ageRating)
+        val cached = readCached(CACHE_PREFIX + segment(mediaType) + "_" + tmdbId) ?: return null
+        return Result(cached.ratings.orEmpty(), cached.ageRating)
+    }
+
+    /** 最近一次 MDBList 请求的失败分类与时间（设置页状态提示用），成功后清除。 */
+    fun lastError(): Pair<String, Long>? {
+        val raw = KV.get<String>(LAST_ERROR_KEY) ?: return null
+        val parts = raw.split("|")
+        val at = parts.getOrNull(1)?.toLongOrNull() ?: return null
+        return parts[0] to at
+    }
+
+    /** 最近一次响应头里的剩余额度（X-RateLimit-Remaining），没有为 null。 */
+    fun lastRemaining(): Int? = KV.get<String>(LAST_REMAINING_KEY)?.toIntOrNull()
+
+    private fun recordOutcome(error: String?, remaining: String?) {
+        try {
+            if (error == null) KV.put(LAST_ERROR_KEY, "")
+            else KV.put(LAST_ERROR_KEY, error + "|" + System.currentTimeMillis())
+            if (!remaining.isNullOrBlank()) KV.put(LAST_REMAINING_KEY, remaining)
         } catch (e: Exception) {
             AppLog.e("MdbListApi", e)
-            null
         }
+    }
+
+    private fun errorForCode(code: Int): String = when (code) {
+        401, 403 -> ERR_INVALID_KEY
+        429 -> ERR_RATE_LIMIT
+        404 -> ERR_NOT_FOUND
+        else -> ERR_HTTP
     }
 
     private fun segment(mediaType: String): String =
         if (mediaType == "tv" || mediaType == "show") "show" else "movie"
 
-    private fun storeCache(mediaType: String, tmdbId: Int, result: Result) {
+    private fun storeCache(cacheKey: String, result: Result) {
         try {
             val cached = CachedResult(System.currentTimeMillis(), result.ratings, result.ageRating)
-            KV.put(CACHE_PREFIX + segment(mediaType) + "_" + tmdbId, gson.toJson(cached))
+            KV.put(cacheKey, gson.toJson(cached))
         } catch (e: Exception) {
             AppLog.e("MdbListApi", e)
         }
+    }
+
+    /**
+     * 发一次 MDBList 请求。先带 append_to_response=parental 拿分级（官方现行用法）；
+     * 若服务端以 400/422 拒绝该参数，自动去掉 parental 重发一次，
+     * 保证分级参数出问题时 ratings 不被连带拖没。鉴权/超限类错误不重试（重试也没用）。
+     */
+    private suspend fun fetch(url: String, apiKey: String): Result {
+        var response = RatingHttp.getRaw(url) {
+            params("apikey", apiKey.trim())
+            params("append_to_response", "parental")
+        }
+        if (response.code == 400 || response.code == 422) {
+            AppLog.i("echo-mdblist parental rejected code=${response.code}, retry without")
+            response = RatingHttp.getRaw(url) { params("apikey", apiKey.trim()) }
+        }
+        val remaining = runCatching { response.headers["X-RateLimit-Remaining"] }.getOrNull()
+        if (response.code !in 200..299) {
+            val error = errorForCode(response.code)
+            AppLog.i("echo-mdblist http code=${response.code} error=$error")
+            recordOutcome(error, remaining)
+            return Result(emptyList(), null, error)
+        }
+        recordOutcome(null, remaining)
+        val text = String(response.body, Charsets.UTF_8)
+        return Result(parseRatings(text), parseAgeRating(text))
     }
 
     /**
@@ -66,54 +135,64 @@ object MdbListApi {
      * 内部转 MDBList 的 "movie"/"show"。失败/无数据返回空列表，不抛异常。
      */
     suspend fun ratings(apiKey: String, mediaType: String, tmdbId: Int): Result {
-        if (apiKey.isBlank() || tmdbId <= 0) return Result(emptyList(), null)
-        val segment = segment(mediaType)
+        if (tmdbId <= 0) return Result(emptyList(), null)
+        if (apiKey.isBlank()) return Result(emptyList(), null, ERR_NO_KEY)
+        val cacheKey = CACHE_PREFIX + segment(mediaType) + "_" + tmdbId
+        // 新鲜缓存直接用，省额度；过期才请求，失败再用旧缓存兜底显示
+        readCached(cacheKey)?.takeIf {
+            it.ratings.orEmpty().isNotEmpty() &&
+                System.currentTimeMillis() - it.at <= CACHE_FRESH_MS
+        }?.let { return Result(it.ratings.orEmpty(), it.ageRating) }
         return try {
-            // 走评分容错网络层：DoH 解析 + 15 秒超时 + 失败重试
-            val response = RatingHttp.getRaw("$BASE_URL/$segment/$tmdbId") {
-                params("apikey", apiKey.trim())
-                // 同一次请求顺带拿年龄分级，不多发请求
-                params("append_to_response", "parental")
+            val result = fetch("$BASE_URL/${segment(mediaType)}/$tmdbId", apiKey)
+            if (result.error != null) {
+                cachedRatings(mediaType, tmdbId) ?: result
+            } else {
+                if (result.ratings.isNotEmpty() || result.ageRating != null) {
+                    storeCache(cacheKey, result)
+                }
+                result
             }
-            val text = String(response.body, Charsets.UTF_8)
-            if (response.code !in 200..299) {
-                AppLog.i("echo-mdblist ratings http code=${response.code}")
-                // 请求失败先用落盘缓存兜底，没有缓存才返回空
-                return cachedRatings(mediaType, tmdbId) ?: Result(emptyList(), null)
-            }
-            val result = Result(parseRatings(text), parseAgeRating(text))
-            if (result.ratings.isNotEmpty() || result.ageRating != null) {
-                storeCache(mediaType, tmdbId, result)
-            }
-            result
         } catch (e: Exception) {
             AppLog.e("MdbListApi", e)
-            cachedRatings(mediaType, tmdbId) ?: Result(emptyList(), null)
+            recordOutcome(ERR_NETWORK, null)
+            cachedRatings(mediaType, tmdbId) ?: Result(emptyList(), null, ERR_NETWORK)
         }
     }
 
 
     /**
      * 按 IMDb id 兜底查评分（TMDB id 查不到时用）。
-     * 走 MDBList 旧接口 mdblist.com/api/?apikey=&i=tt...，返回结构与新接口
-     * 同为 ratings 数组，解析复用；接口不支持/查不到时静默返回空，不影响原链路。
+     * 走现行接口 api.mdblist.com/imdb/{movie|show}/{tt id}，返回结构与 TMDB 查询
+     * 同为 ratings 数组，解析复用；查不到时返回带 error 分类的空结果，不影响原链路。
      */
-    suspend fun ratingsByImdb(apiKey: String, imdbId: String): Result {
-        if (apiKey.isBlank() || !imdbId.startsWith("tt")) return Result(emptyList(), null)
+    suspend fun ratingsByImdb(apiKey: String, imdbId: String, mediaType: String = "movie"): Result {
+        if (!imdbId.startsWith("tt")) return Result(emptyList(), null)
+        if (apiKey.isBlank()) return Result(emptyList(), null, ERR_NO_KEY)
+        val cacheKey = CACHE_PREFIX + "imdb_" + segment(mediaType) + "_" + imdbId
+        readCached(cacheKey)?.takeIf {
+            it.ratings.orEmpty().isNotEmpty() &&
+                System.currentTimeMillis() - it.at <= CACHE_FRESH_MS
+        }?.let { return Result(it.ratings.orEmpty(), it.ageRating) }
         return try {
-            val response = RatingHttp.getRaw("https://mdblist.com/api/") {
-                params("apikey", apiKey.trim())
-                params("i", imdbId)
+            // 现行接口与 TMDB 查询同构：api.mdblist.com/imdb/{movie|show}/{tt id}
+            // （旧 mdblist.com/api/?i= 已非文档接口，兜底一直查不到，改走现行路径）
+            val result = fetch("https://api.mdblist.com/imdb/${segment(mediaType)}/$imdbId", apiKey)
+            if (result.error == null &&
+                (result.ratings.isNotEmpty() || result.ageRating != null)
+            ) {
+                storeCache(cacheKey, result)
             }
-            val text = String(response.body, Charsets.UTF_8)
-            if (response.code !in 200..299) {
-                AppLog.i("echo-mdblist imdb http code=${response.code}")
-                return Result(emptyList(), null)
+            if (result.error != null) {
+                readCached(cacheKey)?.let { Result(it.ratings.orEmpty(), it.ageRating) } ?: result
+            } else {
+                result
             }
-            Result(parseRatings(text), parseAgeRating(text))
         } catch (e: Exception) {
             AppLog.e("MdbListApi", e)
-            Result(emptyList(), null)
+            recordOutcome(ERR_NETWORK, null)
+            readCached(cacheKey)?.let { Result(it.ratings.orEmpty(), it.ageRating) }
+                ?: Result(emptyList(), null, ERR_NETWORK)
         }
     }
 
@@ -193,31 +272,35 @@ object MdbListApi {
     // MDBList 的 tmdb/trakt 实际回 0-100（如 79.0），折成 0-10 一位小数（7.9）
     private fun foldToTen(value: Double): Double = if (value > 10.0) value / 10.0 else value
 
-    // 烂番茄/爆米花可能是 0-100、0-10 或 0-1 小数，统一成百分比
-    private fun percentText(value: Double): String = when {
-        value <= 1.0 -> "${(value * 100).toInt()}%"
-        value <= 10.0 -> "${(value * 10).toInt()}%"
-        else -> "${value.toInt()}%"
-    }
+    // 烂番茄/爆米花官方归一化 0-100（8 就是 8%，不能按 0-10 折成 80%）；
+    // 仅 0-1 小数形态才放大，其余原样取整
+    private fun percentText(value: Double): String =
+        if (value <= 1.0) "${Math.round(value * 100)}%" else "${Math.round(value)}%"
 
-    // MC 正常 0-100；偶见 0-10 折算回百分制
-    private fun mcText(value: Double): String =
-        if (value <= 10.0) (value * 10).toInt().toString() else value.toInt().toString()
+    // MC 同样 0-100 原样显示，低分片 8 分不能折成 80
+    private fun mcText(value: Double): String = Math.round(value).toString()
 
     /** 全套核心来源标签，缺哪个就值得用 IMDb id 兜底补查一次。 */
     val CORE_LABELS = listOf("IMDb", "TMDB", "Trakt", "烂番茄", "爆米花", "MC")
 
+    // Trakt 已于 2026-09 切断 MDBList 数据源，Trakt 分大概率长期缺失；
+    // 若把 Trakt 算进「缺核心」，每部片都会多发一次 IMDb 兜底请求白烧额度。
+    // Trakt 有数据仍显示，只是不作为兜底/重试的触发条件。
+    private val REQUIRED_LABELS = listOf("IMDb", "TMDB", "烂番茄", "爆米花", "MC")
+
     fun missingCore(result: Result): Boolean =
-        CORE_LABELS.any { label -> result.ratings.none { it.label == label } }
+        REQUIRED_LABELS.any { label -> result.ratings.none { it.label == label } }
 
     /** 合并两次查询：primary 为准，secondary 只补 primary 缺的来源与分级。 */
     fun mergeResults(primary: Result, secondary: Result): Result {
         val byLabel = LinkedHashMap<String, Rating>()
         primary.ratings.forEach { byLabel[it.label] = it }
         secondary.ratings.forEach { byLabel.putIfAbsent(it.label, it) }
+        val ratings = byLabel.values.sortedBy { CORE_LABELS.indexOf(it.label) }
         return Result(
-            byLabel.values.sortedBy { CORE_LABELS.indexOf(it.label) },
+            ratings,
             primary.ageRating ?: secondary.ageRating,
+            if (ratings.isEmpty()) primary.error ?: secondary.error else null,
         )
     }
 

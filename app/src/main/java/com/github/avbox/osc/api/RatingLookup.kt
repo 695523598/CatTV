@@ -174,7 +174,7 @@ object RatingLookup {
                                     val imdbId = TmdbPoster.resolveImdbId(hit)
                                     if (imdbId == null) byTmdb
                                     else MdbListApi.mergeResults(
-                                        byTmdb, MdbListApi.ratingsByImdb(apiKey, imdbId),
+                                        byTmdb, MdbListApi.ratingsByImdb(apiKey, imdbId, hit.mediaType),
                                     )
                                 }
                                 result to hit.voteAverage

@@ -5,6 +5,7 @@ import android.content.res.Resources
 import android.util.TypedValue
 import androidx.annotation.DimenRes
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.platform.LocalContext
@@ -31,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.github.avbox.osc.R
 import com.github.avbox.osc.player.state.ParamsChoice
 import com.github.avbox.osc.player.state.PlayerActions
@@ -83,6 +85,16 @@ fun PlayerOverlay(
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             PlayerBottomBar(state, actions)
+        }
+        // 片头/片尾跳过倒计时胶囊：不随控制栏显隐，右下角避开底部控制栏与弹幕区。
+        if (state.skipCapsuleText.isNotEmpty()) {
+            SkipCountdownCapsule(
+                text = state.skipCapsuleText,
+                onCancel = state::cancelSkipCapsule,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = playerEdgePadding(), bottom = 84.dp),
+            )
         }
         PlayerSlideHint(state)
         PlayerSeekHint(state)
@@ -206,6 +218,33 @@ internal fun playerTextSize(@DimenRes id: Int): TextUnit {
 @Composable
 internal fun playerEdgePadding(): Dp =
     if (LocalConfiguration.current.screenWidthDp >= 600) 48.dp else 16.dp
+
+/**
+ * 跳过倒计时胶囊：半透明深色底、全圆角、白字，整颗可点=取消本次跳过。
+ * 用 detectTapGestures 消费点击，不被外层视频手势层吞掉；字号不大（13sp）。
+ */
+@Composable
+private fun SkipCountdownCapsule(
+    text: String,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(50)
+    Text(
+        text = text,
+        color = Color.White,
+        fontSize = 13.sp,
+        maxLines = 1,
+        fontWeight = FontWeight.Medium,
+        modifier = modifier
+            .pointerInput(onCancel) {
+                detectTapGestures(onTap = { onCancel() })
+            }
+            .background(Color.Black.copy(alpha = 0.55f), shape)
+            .border(1.dp, Color.White.copy(alpha = 0.35f), shape)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+    )
+}
 
 @Composable
 internal fun PlayerMenuButton(

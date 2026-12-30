@@ -285,6 +285,7 @@ fun PlayerTopBar(state: PlayerUiState, actions: PlayerActions) {
                             )
                         )
                 )
+                Column(Modifier.fillMaxWidth()) {
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -345,7 +346,7 @@ fun PlayerTopBar(state: PlayerUiState, actions: PlayerActions) {
                                 }
                             }
                             if (!state.previewMode) {
-                                PlayerTopBadgesAndGenres(state)
+                                PlayerTopGenres(state)
                             }
                         }
                     }
@@ -387,9 +388,19 @@ fun PlayerTopBar(state: PlayerUiState, actions: PlayerActions) {
                         }
                     }
                 }
+                }
+                // 媒体徽章排：播放页左上角整行左对齐（顶栏下方、贴左边距），
+                // 严格跟随控制栏显隐——控制栏隐藏徽章一起隐藏，点屏幕唤出控制栏徽章一起出现，
+                // 不另设计时器。预览模式不显示；无匹配徽章不占位。
+                if (state.controlsVisible && !state.previewMode) {
+                    PlayerTopMediaBadges(
+                        state = state,
+                        modifier = Modifier.padding(start = edge, end = edge, top = 2.dp, bottom = 6.dp),
+                    )
+                }
+                }
             }
         }
-    }
 }
 
 private fun batteryIcon(state: PlayerUiState): Int = when {
@@ -403,11 +414,12 @@ private fun batteryIcon(state: PlayerUiState): Int = when {
 }
 
 /**
- * 顶部第二/三行：媒体徽章排（复用媒体徽章包匹配，匹配文本=片名+集名+线路+
- * 备注+类型+分辨率，拿不到规格词就不显示，不造假）+ 类型胶囊（源自带 type）。
+ * 媒体徽章排（播放页左上角）：复用媒体徽章包匹配，匹配文本=片名+集名+线路+
+ * 备注+类型+分辨率，拿不到规格词就不显示，不造假。最多 6 个，FlowRow 自动换行，
+ * 徽章高 22dp 字不大。显隐由调用处严格绑 controlsVisible（与控制栏同进同出）。
  */
 @Composable
-private fun PlayerTopBadgesAndGenres(state: PlayerUiState) {
+private fun PlayerTopMediaBadges(state: PlayerUiState, modifier: Modifier = Modifier) {
     val vod = state.sessionVod
     val episodeName = vod?.let {
         it.seriesMap?.get(it.playFlag)?.getOrNull(it.playIndex)?.name
@@ -428,9 +440,15 @@ private fun PlayerTopBadgesAndGenres(state: PlayerUiState) {
         MediaBadgeRow(
             rules = badgeRules,
             badgeHeight = 22.dp,
-            modifier = Modifier.padding(top = 6.dp),
+            modifier = modifier,
         )
     }
+}
+
+/** 类型胶囊（源自带 type），仍在片名下方。 */
+@Composable
+private fun PlayerTopGenres(state: PlayerUiState) {
+    val vod = state.sessionVod
     val genres = remember(vod?.type) {
         vod?.type.orEmpty()
             .split(',', '，', '/', '、', '|', ' ')

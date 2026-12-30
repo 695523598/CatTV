@@ -33,6 +33,15 @@ interface PlaybackViewBridge {
 
     fun currentPosition(): Long
 
+    /** 跳到指定进度（毫秒），走 PlayerKernelView，Media3/MPV 两内核通用。 */
+    fun seekTo(positionMs: Long) {}
+
+    /** 显示片头/片尾跳过倒计时胶囊，点胶囊回调 onCancel（取消本次跳过）。 */
+    fun showSkipCountdownCapsule(text: String, onCancel: () -> Unit) {}
+
+    /** 隐藏跳过倒计时胶囊。 */
+    fun hideSkipCountdownCapsule() {}
+
     fun duration(): Long
 
     fun isPlaying(): Boolean

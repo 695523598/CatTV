@@ -74,6 +74,8 @@ object KVKeys {
     const val BUFFER_TIMES = "buffer_times"
     const val BUFFER_TIMES_DEFAULT = 3
     const val PRELOAD_NEXT_EPISODE = "preload_next_episode"
+    const val AUTO_SKIP_SEGMENTS = "auto_skip_segments"
+    const val AUTO_SKIP_SEGMENTS_DEFAULT = true
     const val ISO_LPCM = "player_iso_lpcm"
     const val ISO_LPCM_DEFAULT = true
     const val ISO_TRUEHD_CORE = "player_iso_truehd_core"
