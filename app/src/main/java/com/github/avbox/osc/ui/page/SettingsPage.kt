@@ -103,8 +103,6 @@ import com.github.avbox.osc.util.AppIconState
 import com.github.avbox.osc.util.DefaultConfig
 import com.github.avbox.osc.util.HistoryHelper
 import com.github.avbox.osc.util.HomeSettings
-import com.github.avbox.osc.util.KV
-import com.github.avbox.osc.util.KVKeys
 import com.github.avbox.osc.util.SearchSettingsState
 import com.github.avbox.osc.util.SpiderStorageNotice
 import com.github.avbox.osc.api.TmdbPoster
@@ -197,9 +195,6 @@ fun SettingsPage(
     val versionName = remember { DefaultConfig.appVersionName(context) ?: "" }
     var aboutSheet by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
-    var posterStyle by remember {
-        mutableStateOf(TmdbPosterStyle.of(KV.get(KVKeys.TMDB_POSTER_STYLE, 0)))
-    }
 
     // 设置项清单：标题 + 搜索关键词 + 彩色图标 + 行内容，搜索框按标题/关键词真过滤。
     val groups: List<Pair<Int, List<SettingsEntry>>> = listOf(
@@ -210,23 +205,10 @@ fun SettingsPage(
             entry(R.string.settings_entry_live, "直播 频道 live", Icons.Filled.LiveTv, Color(0xFFE5484D)) {
                 ColorSettingsRow(it) { ConfigManageActivity.start(context, "Live") }
             },
-            entry(R.string.settings_entry_tmdb, "tmdb 海报 刮削 评分 mdblist", Icons.Filled.Movie, Color(0xFF0FA3A3)) {
+            entry(R.string.settings_entry_tmdb, "tmdb 海报 刮削 评分 mdblist 海报展示样式", Icons.Filled.Movie, Color(0xFF0FA3A3)) {
                 ColorSettingsRow(it) { ConfigManageActivity.start(context, "Tmdb") }
             },
-            entry(R.string.tmdb_poster_style, "海报展示样式 随机 固定 轮播 tmdb", Icons.Filled.Movie, Color(0xFF0FA3A3)) {
-                SettingsOptionMenuRow(
-                    title = stringResource(R.string.tmdb_poster_style),
-                    valueText = stringResource(posterStyle.labelRes()),
-                    options = TmdbPosterStyle.entries.map { stringResource(it.labelRes()) },
-                    selectedIndex = posterStyle.ordinal,
-                    onSelect = { index ->
-                        val style = TmdbPosterStyle.of(index)
-                        posterStyle = style
-                        KV.put(KVKeys.TMDB_POSTER_STYLE, style.ordinal)
-                        TmdbPoster.notifyConfigChanged()
-                    },
-                )
-            },
+            // 海报展示样式只在 TMDB 页里面调，设置主页不再重复放一行
         ),
         R.string.settings_group_playback to listOf(
             entry(R.string.settings_entry_player, "播放器 内核 media3 mpv 解码 渲染 anime4k", Icons.Filled.PlayCircle, Color(0xFF22B573)) {

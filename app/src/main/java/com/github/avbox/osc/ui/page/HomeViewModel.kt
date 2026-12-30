@@ -261,6 +261,7 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
         if (_sources.value.isEmpty()) {
             // 没源（没缓存/配置还没拉到）：直接出空状态页，不转圈等看门狗；
             // 后台补拉成功发 Ready 会再走 loadHome 补齐
+            watchdogJob?.cancel()
             _pageLoading.value = false
             sortsLoaded.value = true
             _sortLoadFailed.value = false
@@ -388,6 +389,7 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
             _sorts.value = emptyList()
             _allSorts.value = emptyList()
             sortsLoaded.value = true
+            _pageLoading.value = false
             return
         }
         if (absXml?.sourceKey != null && absXml.sourceKey != key) {
@@ -409,6 +411,9 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
             _sorts.value = emptyList()
             _allSorts.value = emptyList()
             sortsLoaded.value = true
+            // 分类已判定失败：直接停全屏转圈出失败态，不只靠
+            // bootReady 组合条件解除（加源路径下状态交错时可能漏解除）
+            _pageLoading.value = false
             return
         }
 
@@ -449,6 +454,9 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
             _sorts.value = emptyList()
             _allSorts.value = emptyList()
             sortsLoaded.value = true
+            // 分类已判定失败：直接停全屏转圈出失败态，不只靠
+            // bootReady 组合条件解除（加源路径下状态交错时可能漏解除）
+            _pageLoading.value = false
             return
         }
         _sorts.value = visible

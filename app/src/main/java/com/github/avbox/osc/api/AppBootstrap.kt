@@ -1,6 +1,5 @@
 package com.github.avbox.osc.api
 
-import android.widget.Toast
 import com.github.catvod.Proxy
 import com.github.avbox.osc.api.ApiConfig
 import com.github.avbox.osc.api.ConfigRepository
@@ -52,7 +51,6 @@ object AppBootstrap {
     private var started = false
     // 后台补拉配置单飞：连点/重复触发不排队积压
     private val configFetchInFlight = AtomicBoolean(false)
-    @Volatile private var jarToastGeneration = -1L
 
     private fun installServerPorts() {
         ServerQueryPorts.ports = object : ServerQueryPort {
@@ -129,8 +127,15 @@ object AppBootstrap {
                         launchJarInBackground(readyGeneration)
                     }
                 } else if (err != "stale") {
-                    // 失败不弹窗：页面保持缓存/空状态，用户可从现有入口再试
+                    // 失败不弹窗：页面保持缓存/空状态，用户可从现有入口再试。
+                    // 源列表还空着时再发一次 Ready，让首页重新判定成空状态
+                    // 停转圈，不能停在加源前的 Loading 状态等退出重进。
                     AppLog.debugI("echo-boot: background config fetch failed: $err")
+                    if (bootGeneration.isLatest(generation) &&
+                        ApiConfig.get().getSourceBeanList().isEmpty()
+                    ) {
+                        _state.value = Boot.Ready(bootGeneration.next())
+                    }
                 }
             } finally {
                 configFetchInFlight.set(false)
@@ -142,14 +147,24 @@ object AppBootstrap {
     private fun launchJarInBackground(generation: Long) {
         if (ApiConfig.get().getSpider().isNullOrEmpty()) return
         scope.launch {
-            val err = withTimeoutOrNull(20_000) {
+            // jar 下载两路尝试（原 DNS IPv4 优先→系统 DNS 只要 IPv4），
+            // 单路 callTimeout 15 秒，等待期限要盖住两路，别先误报超时
+            val err = withTimeoutOrNull(35_000) {
                 listOf(awaitLoadJar())
             }?.first() ?: "spider jar load timeout"
             if (err.isNullOrEmpty()) {
                 ApiConfig.get().warmSearchSpiders()
-            } else if (bootGeneration.isLatest(generation) && jarToastGeneration != generation) {
-                jarToastGeneration = generation
-                toast(err)
+                // 首页源是蜘蛛源时，配置应用那次 loadHome 往往赶在 jar
+                // 下好之前跑、分类先失败；jar 到位后必须再发 Ready 触发
+                // loadHome 自动补齐，否则只能退出重进才出内容。
+                if (bootGeneration.isLatest(generation) &&
+                    ApiConfig.get().homeSourceBean().type == 3
+                ) {
+                    _state.value = Boot.Ready(bootGeneration.next())
+                }
+            } else {
+                // jar 没下好不弹窗、不飘提示，后台静默；下好自动补齐首页
+                AppLog.debugI("echo-boot: jar pending: $err")
             }
         }
     }
@@ -274,12 +289,9 @@ object AppBootstrap {
                         "jar load failed"
                     }
                     if (jarErr != null) {
-                        // jar 没到位不回滚配置、不堵首页，源到位后自动可用
+                        // jar 没到位不回滚配置、不堵首页、不弹窗，
+                        // 源到位后自动可用
                         AppLog.debugI("echo-config-refresh: jar pending: $jarErr")
-                        if (jarToastGeneration != generation) {
-                            jarToastGeneration = generation
-                            toast(jarErr)
-                        }
                     }
                 }
                 ApiConfig.get().warmSearchSpiders()
@@ -305,11 +317,4 @@ object AppBootstrap {
         return ApiConfig.get().loadJar(false, ApiConfig.get().getSpider())
     }
 
-    private fun toast(msg: String?) {
-        if (msg.isNullOrEmpty()) return
-        val context = com.github.avbox.osc.base.App.getInstance() ?: return
-        android.os.Handler(android.os.Looper.getMainLooper()).post {
-            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-        }
-    }
 }
