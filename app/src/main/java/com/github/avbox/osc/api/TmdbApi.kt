@@ -851,7 +851,7 @@ object TmdbApi {
         override suspend fun testApi(apiKey: String, apiBaseUrl: String): Boolean {
             val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/" + CONFIGURATION_PATH
             return try {
-                RatingHttp.get(url, fallbackUrl(url, apiBaseUrl), authInit(apiKey)).contains(IMAGES_FIELD)
+                RatingHttp.get(url, fallbackUrl(url, apiBaseUrl), init = authInit(apiKey)).contains(IMAGES_FIELD)
             } catch (e: SocketTimeoutException) {
                 AppLog.e("TmdbApi", e)
                 false
@@ -883,7 +883,7 @@ object TmdbApi {
 
         override suspend fun search(apiKey: String, apiBaseUrl: String, query: String): List<TmdbSearchHit> {
             val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/" + SEARCH_PATH
-            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), authInit(apiKey) {
+            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), init = authInit(apiKey) {
                 params("query", query)
                 params("language", searchLanguage())
                 params("include_adult", "false")
@@ -905,7 +905,7 @@ object TmdbApi {
             page: Int,
         ): List<TmdbSearchHit> {
             val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/trending/" + mediaType + "/week"
-            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), authInit(apiKey) {
+            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), init = authInit(apiKey) {
                 params("language", searchLanguage())
                 params("page", page.coerceAtLeast(1).toString())
             })
@@ -923,7 +923,7 @@ object TmdbApi {
             query: String,
         ): List<TmdbCompany> {
             val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/search/company"
-            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), authInit(apiKey) {
+            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), init = authInit(apiKey) {
                 params("query", query)
             })
             val text = String(response.body, Charsets.UTF_8)
@@ -953,7 +953,7 @@ object TmdbApi {
             page: Int,
         ): List<TmdbSearchHit> {
             val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/discover/" + mediaType
-            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), authInit(apiKey) {
+            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), init = authInit(apiKey) {
                 params("with_companies", companyId.toString())
                 params("sort_by", "popularity.desc")
                 params("include_adult", "false")
@@ -975,7 +975,7 @@ object TmdbApi {
             region: String,
         ): List<TmdbProvider> {
             val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/watch/providers/" + mediaType
-            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), authInit(apiKey) {
+            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), init = authInit(apiKey) {
                 params("watch_region", region)
                 params("language", searchLanguage())
             })
@@ -1007,7 +1007,7 @@ object TmdbApi {
             page: Int,
         ): List<TmdbSearchHit> {
             val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/discover/" + mediaType
-            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), authInit(apiKey) {
+            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), init = authInit(apiKey) {
                 params("with_watch_providers", providerId.toString())
                 params("watch_region", region)
                 params("sort_by", "popularity.desc")
@@ -1025,7 +1025,7 @@ object TmdbApi {
 
         override suspend fun images(apiKey: String, apiBaseUrl: String, mediaType: String, id: Int): List<String> {
             val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/" + mediaType + "/" + id + "/" + IMAGES_PATH
-            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), authInit(apiKey))
+            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), init = authInit(apiKey))
             val text = String(response.body, Charsets.UTF_8)
             if (response.code !in HTTP_SUCCESS_MIN..HTTP_SUCCESS_MAX) {
                 AppLog.i("echo-tmdb http path=images code=${response.code} body=${text.take(180)}")
@@ -1040,7 +1040,7 @@ object TmdbApi {
             val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/" + mediaType + "/" + id + "/" + IMAGES_PATH
             // 必须带 include_image_language，否则 TMDB 只回默认语言剧照，
             // 详情页轮播常常只剩一张（parseBackdropPaths 已按无字优先+评分排序）
-            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), authInit(apiKey) {
+            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), init = authInit(apiKey) {
                 params("include_image_language", "zh,en,null")
             })
             val text = String(response.body, Charsets.UTF_8)
@@ -1057,7 +1057,7 @@ object TmdbApi {
             val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/" + mediaType + "/" + id + "/" + IMAGES_PATH
             // 必须带 include_image_language，否则 TMDB 只回默认语言图片，
             // 中文 logo 没有时英文/无语言艺术字也拿不到（parseLogoPaths 已按 zh>en>null 排序）
-            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), authInit(apiKey) {
+            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), init = authInit(apiKey) {
                 params("include_image_language", "zh,en,null")
             })
             val text = String(response.body, Charsets.UTF_8)
@@ -1072,7 +1072,7 @@ object TmdbApi {
 
         override suspend fun detail(apiKey: String, apiBaseUrl: String, mediaType: String, id: Int): TmdbDetail? {
             val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/" + mediaType + "/" + id
-            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), authInit(apiKey) {
+            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), init = authInit(apiKey) {
                 params("language", searchLanguage())
                 params("append_to_response", CREDITS_KEY)
             })
@@ -1087,7 +1087,7 @@ object TmdbApi {
                 !searchLanguage().startsWith("en")
             ) {
                 try {
-                    val enResponse = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), authInit(apiKey) {
+                    val enResponse = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), init = authInit(apiKey) {
                         params("language", LANGUAGE_EN)
                     })
                     val enText = String(enResponse.body, Charsets.UTF_8)
@@ -1106,7 +1106,7 @@ object TmdbApi {
 
         override suspend fun person(apiKey: String, apiBaseUrl: String, id: Int): TmdbPerson? {
             val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/person/" + id
-            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), authInit(apiKey) {
+            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), init = authInit(apiKey) {
                 params("language", searchLanguage())
             })
             val text = String(response.body, Charsets.UTF_8)
@@ -1124,7 +1124,7 @@ object TmdbApi {
             id: Int,
         ): List<String> {
             val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/" + mediaType + "/" + id + "/" + ALTERNATIVE_TITLES_PATH
-            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), authInit(apiKey))
+            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), init = authInit(apiKey))
             val text = String(response.body, Charsets.UTF_8)
             if (response.code !in HTTP_SUCCESS_MIN..HTTP_SUCCESS_MAX) {
                 AppLog.i("echo-tmdb http path=alts code=${response.code} body=${text.take(180)}")
@@ -1135,7 +1135,7 @@ object TmdbApi {
 
         override suspend fun season(apiKey: String, apiBaseUrl: String, tvId: Int, seasonNumber: Int): List<TmdbEpisode> {
             val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/" + MEDIA_TV + "/" + tvId + "/season/" + seasonNumber
-            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), authInit(apiKey) {
+            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), init = authInit(apiKey) {
                 params("language", searchLanguage())
             })
             val text = String(response.body, Charsets.UTF_8)
@@ -1148,7 +1148,7 @@ object TmdbApi {
         override suspend fun imdbId(apiKey: String, apiBaseUrl: String, mediaType: String, id: Int): String? {
             // 电影详情顶层 imdb_id；剧集走 external_ids。append 一次拿全
             val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/" + mediaType + "/" + id
-            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), authInit(apiKey) {
+            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), init = authInit(apiKey) {
                 params("append_to_response", "external_ids")
             })
             val text = String(response.body, Charsets.UTF_8)

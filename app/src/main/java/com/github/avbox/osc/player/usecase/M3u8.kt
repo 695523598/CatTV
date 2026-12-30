@@ -475,9 +475,16 @@ object M3u8 {
 
     private fun getRegex(tsUrlPre: String): List<String> {
         val hostsRegex = VideoParseRuler.hostsRegex
+        // tsUrlPre 现在是完整 playlist URL。只拿它的 host 去匹配规则 key，
+        // 避免域名串恰好出现在 path/query 里时误命中别的站的广告规则；
+        // key 为父域名时子域名也算命中（如 key=example.com、host=cdn.example.com）。
+        val playlistHost = hostOf(tsUrlPre).substringBefore(':').lowercase()
+        if (playlistHost.isEmpty()) return ArrayList()
         var list = ArrayList<String>()
         for (host in hostsRegex.keys) {
-            if (!tsUrlPre.contains(host)) continue
+            val ruleHost = host.trim().lowercase()
+            if (ruleHost.isEmpty()) continue
+            if (playlistHost != ruleHost && !playlistHost.endsWith(".$ruleHost")) continue
             if (hostsRegex[host] == null) continue
             list = hostsRegex[host] ?: continue
             break
@@ -708,10 +715,23 @@ object M3u8 {
         return if (slash > 0) clean.substring(0, slash + 1) else ""
     }
 
+    // 已带 scheme 的地址（http/https/data/skd 等）是绝对地址，不再拿 base 去拼；
+    // 其余相对分片（seg.ts、../seg.ts、/seg.ts、//cdn/seg.ts）交给
+    // UriUtil.resolve 按完整 playlist URL 解析。
+    private fun hasScheme(line: String): Boolean {
+        val colon = line.indexOf(':')
+        if (colon <= 0) return false
+        for (i in 0 until colon) {
+            val c = line[i]
+            if (!(c.isLetterOrDigit() || c == '+' || c == '-' || c == '.')) return false
+        }
+        return line[0].isLetter()
+    }
+
     private fun toAbsoluteUrl(base: String, url: String?): String {
         if (url == null) return ""
         val line = url.trim { it <= ' ' }
-        if (line.length == 0 || line.startsWith("http://") || line.startsWith("https://")) return line
+        if (line.length == 0 || hasScheme(line)) return line
         return UriUtil.resolve(base, line)
     }
 
@@ -730,7 +750,10 @@ object M3u8 {
     private fun resolveUriLine(base: String, line: String): String {
         val matcher = REGEX_URI.matcher(line)
         val value = if (matcher.find()) matcher.group(1) else null
-        return if (value == null) line else line.replace(value, UriUtil.resolve(base, value))
+        if (value.isNullOrEmpty() || hasScheme(value)) return line
+        // #EXT-X-KEY / #EXT-X-MAP 的相对 URI 按 playlist 所在目录解析成绝对地址，
+        // 净化结果经本地代理喂播放器时相对路径会丢，KEY 必须在这里补全。
+        return line.replace(value, UriUtil.resolve(base, value))
     }
 
     private fun normalizeMediaPlaylist(content: String): String {
@@ -921,7 +944,7 @@ object M3u8 {
     private fun shouldResolve(line: String): Boolean {
         val item = line.trim { it <= ' ' }
         if (item.length == 0) return false
-        return (!item.startsWith("#") && !item.startsWith("http")) || hasUriAttribute(item)
+        return (!item.startsWith("#") && !hasScheme(item)) || hasUriAttribute(item)
     }
 
     private fun resolve(base: String, line: String): String {

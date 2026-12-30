@@ -21,19 +21,41 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.locks.ReentrantLock
 
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 
 class PythonLoader {
+    // 缓存 key = 站点 key + hash(api + ext):同 key 换 api/ext、同名 .py 不同源不再串源。
     private val spiders = ConcurrentHashMap<String, Spider>()
+    // 失败负缓存:cacheKey -> 失效时刻(ms)。坏源在窗口内直接返回 SpiderNull,
+    // 不再每次访问都全量下载+init;invalidate/clear/setConfig 时清空,可立即重试。
+    private val negativeUntil = ConcurrentHashMap<String, Long>()
+    // 按 cacheKey 分锁:一个慢 PY 源的 init 不再堵住其他 PY 源(原全局 creationLock)。
+    private val creationLocks = ConcurrentHashMap<String, ReentrantLock>()
+
+    private fun cacheKey(key: String, url: String?, ext: String?): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(((url ?: "") + "\n" + (ext ?: "")).toByteArray(Charsets.UTF_8))
+        val hash = digest.joinToString("") { "%02x".format(it) }.take(16)
+        return key + "#" + hash
+    }
+
+    private fun isNegative(cacheKey: String): Boolean {
+        val until = negativeUntil[cacheKey] ?: return false
+        if (System.currentTimeMillis() < until) return true
+        negativeUntil.remove(cacheKey, until)
+        return false
+    }
 
     @Volatile
     private var generation: Long = 0
@@ -42,6 +64,7 @@ class PythonLoader {
         generation++
         val stale = ArrayList(spiders.values)
         spiders.clear()
+        negativeUntil.clear()
         for (spider in stale) {
             SpiderReaper.retire(spider)
         }
@@ -62,6 +85,7 @@ class PythonLoader {
     fun clear() {
         val stale = ArrayList(spiders.values)
         spiders.clear()
+        negativeUntil.clear()
         siteMap.clear()
         for (spider in stale) {
             SpiderReaper.retire(spider)
@@ -80,12 +104,15 @@ class PythonLoader {
     fun setConfig(config: String) {
         try {
             siteMap.clear()
+            // 配置变了,坏源负缓存失效,允许按新配置立即重试
+            negativeUntil.clear()
             val configJo = JSONObject(config)
             val siteList = configJo.getJSONArray("sites")
             for (i in 0 until siteList.length()) {
                 val jo = siteList.getJSONObject(i)
-                val key = jo.optString("api")
-                siteMap[key] = jo
+                // 按 api+站点 key 索引:同 api 不同 ext/不同站点不再互相覆盖
+                val indexKey = jo.optString("api") + "#" + jo.optString("key")
+                siteMap[indexKey] = jo
             }
         } catch (e: JSONException) {
             AppLog.e("PythonLoader", e)
@@ -133,20 +160,16 @@ class PythonLoader {
     }
 
     fun getUrlByApi(api: String): String {
-        var key = ""
-        var url = ""
-        if (siteMap.containsKey(api)) {
-            val jo = siteMap.getValue(api)
-            key = jo.optString("key")
-            url = jo.optString("ext")
+        // 依赖按 api 名查找:同 api 有多个站点时,优先选尚未加载的那个
+        for (jo in siteMap.values) {
+            if (jo.optString("api") != api) continue
+            val key = jo.optString("key")
+            val url = jo.optString("ext")
+            if (key.isEmpty() || url.isEmpty()) continue
+            val loaded = spiders.keys.any { it == key || it.startsWith(key + "#") }
+            if (!loaded) return url
         }
-        if (!key.isEmpty() && !url.isEmpty()) {
-            return if (spiders.containsKey(key)) {
-                ""
-            } else {
-                url
-            }
-        }
+        // 全部已加载(或无此 api)时与旧行为一致:不重复下载依赖
         return ""
     }
 
@@ -156,11 +179,34 @@ class PythonLoader {
 
     fun getSpider(key: String, url: String?, ext: String?): Spider {
         if (app == null) throw Exception("set application first")
-        if (spiders.containsKey(key)) {
+        val cacheKey = cacheKey(key, url, ext)
+        spiders[cacheKey]?.let {
             PyLog.d("$key :缓存加载成功！")
-            return spiders.getValue(key)
+            return it
         }
+        if (isNegative(cacheKey)) return SpiderNull()
 
+        // 按 cacheKey 分锁 + lockInterruptibly:同源并发只 init 一次,后到者等锁后命中缓存;
+        // 不同源互不阻塞;调用方超时取消(cancel(true) 中断)时能退出排队,不占线程。
+        // 注:调用方 BoundedCall 默认 15 秒与 init 30 秒同预算的问题在调用方一侧,
+        // 本层能做的是:排队可中断、init 迟到完成仍入缓存(见 scheduleLateCache)、
+        // 失败负缓存避免反复全量重试。彻底分开计时需改各 Loader 的 BoundedCall 包裹范围。
+        val lock = creationLocks.computeIfAbsent(cacheKey) { ReentrantLock() }
+        try {
+            lock.lockInterruptibly()
+        } catch (e: InterruptedException) {
+            return SpiderNull()
+        }
+        try {
+            spiders[cacheKey]?.let { return it }
+            if (isNegative(cacheKey)) return SpiderNull()
+            return createSpider(key, cacheKey, url, ext)
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    private fun createSpider(key: String, cacheKey: String, url: String?, ext: String?): Spider {
         val startGeneration = generation
         val executor = Executors.newSingleThreadExecutor()
         var future: Future<*>? = null
@@ -180,33 +226,64 @@ class PythonLoader {
             future.get(30, TimeUnit.SECONDS)
 
             if (startGeneration != generation) return SpiderNull()
-            if (!spider.isLoadSuccess()) return SpiderNull()
-            spiders[key] = spider
+            if (!spider.isLoadSuccess()) {
+                // 失败不入正缓存,入负缓存 120 秒
+                negativeUntil[cacheKey] = System.currentTimeMillis() + NEGATIVE_CACHE_MS
+                return SpiderNull()
+            }
+            spiders[cacheKey] = spider
+            negativeUntil.remove(cacheKey)
             return spider
         } catch (e: TimeoutException) {
             PyLog.e("echo-init方法执行超时")
-            val pending = sp
-            val initFuture = future
+            // init 还在后台跑:先负缓存 60 秒防并发重复 init,迟到成功仍入正缓存并清负缓存
+            negativeUntil[cacheKey] = System.currentTimeMillis() + NEGATIVE_CACHE_TIMEOUT_MS
+            scheduleLateCache(executor, future, sp, cacheKey, startGeneration)
+            return SpiderNull()
+        } catch (e: InterruptedException) {
+            // 调用方超时取消(BoundedCall 15 秒 cancel)会中断这里的 future.get,
+            // init 本身还在 executor 线程上跑。原实现直接丢弃结果,下次访问从零再 init;
+            // 现在同样安排迟到入缓存,第二次访问即可命中。不入负缓存(init 可能成功)。
+            PyLog.e("echo-init:InterruptedException,等待迟到入缓存")
+            // 负缓存 60 秒防 init 未完成期间重复创建;迟到成功入正缓存并清掉它,
+            // 正缓存检查在负缓存之前,不会挡住已成功的实例
+            negativeUntil[cacheKey] = System.currentTimeMillis() + NEGATIVE_CACHE_TIMEOUT_MS
+            scheduleLateCache(executor, future, sp, cacheKey, startGeneration)
+            return SpiderNull()
+        } catch (e: ExecutionException) {
+            PyLog.e("echo-init:ExecutionException")
+            negativeUntil[cacheKey] = System.currentTimeMillis() + NEGATIVE_CACHE_MS
+            return SpiderNull()
+        } finally {
+            executor.shutdown()
+        }
+    }
+
+    private fun scheduleLateCache(
+        executor: java.util.concurrent.ExecutorService,
+        future: Future<*>?,
+        pending: PythonSpider?,
+        cacheKey: String,
+        startGeneration: Long
+    ) {
+        try {
             executor.submit {
                 try {
-                    requireNotNull(initFuture).get()
+                    requireNotNull(future).get()
                     val done = requireNotNull(pending)
                     if (done.isLoadSuccess() && startGeneration == generation) {
-                        spiders.putIfAbsent(key, done)
+                        spiders.putIfAbsent(cacheKey, done)
+                        negativeUntil.remove(cacheKey)
+                    } else if (startGeneration == generation) {
+                        negativeUntil[cacheKey] =
+                            System.currentTimeMillis() + NEGATIVE_CACHE_MS
                     }
                 } catch (th: Throwable) {
                     AppLog.e("PyLoader", "python spider init failed", th)
                 }
             }
-            return SpiderNull()
-        } catch (e: ExecutionException) {
-            PyLog.e("echo-init:ExecutionException|InterruptedException")
-            return SpiderNull()
-        } catch (e: InterruptedException) {
-            PyLog.e("echo-init:ExecutionException|InterruptedException")
-            return SpiderNull()
-        } finally {
-            executor.shutdown()
+        } catch (th: Throwable) {
+            AppLog.e("PyLoader", "schedule late cache failed", th)
         }
     }
 
@@ -304,6 +381,10 @@ class PythonLoader {
     }
 
     companion object {
+        // 坏源负缓存 120 秒;init 超时负缓存 60 秒(迟到成功会提前清掉)
+        private const val NEGATIVE_CACHE_MS = 120_000L
+        private const val NEGATIVE_CACHE_TIMEOUT_MS = 60_000L
+
         @Volatile
         private var sInstance: PythonLoader? = null
 

@@ -71,6 +71,7 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
         val videos: List<Movie.Video>,
         val nextPage: Int,
         val maxPage: Int,
+        val errorMsg: String? = null,
     ) {
         companion object {
             const val FIRST_PAGE = 1
@@ -475,15 +476,33 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
         }
         val videos = absXml?.movie?.videoList ?: emptyList()
         AppLog.i("echo--list-result: src=${loadingSourceKey} sort=$sortId pg=$page n=${videos.size}")
-        val maxPage = absXml?.movie?.pagecount ?: 0
+        var maxPage = absXml?.movie?.pagecount ?: 0
+        val errorMsg = absXml?.msg?.takeIf { it.isNotEmpty() }
+        if (videos.isEmpty() && page == Partition.FIRST_PAGE && errorMsg != null) {
+            _pageErrorEvents.tryEmit(errorMsg)
+        }
         _partitions.value = _partitions.value.map { p ->
             if (p.sort.id != sortId) {
                 p
             } else if (videos.isEmpty() && page == Partition.FIRST_PAGE) {
-                Partition(p.sort, PartitionState.Empty, emptyList(), Partition.FIRST_PAGE, maxPage)
+                Partition(p.sort, PartitionState.Empty, emptyList(), Partition.FIRST_PAGE, maxPage, errorMsg)
             } else {
-                val merged = if (page == 0) videos else p.videos + videos
-                Partition(p.sort, PartitionState.Ready, merged, page + 1, maxPage)
+                // 去重合并 + 翻页终止(空页/整页重复/不足一页/已达 total)
+                val base = if (page == 0 || page == Partition.FIRST_PAGE) emptyList() else p.videos
+                val seen = HashSet<String>()
+                val merged = ArrayList<Movie.Video>()
+                for (video in base + videos) {
+                    val key = video.id?.takeIf { it.isNotEmpty() }
+                        ?: ((video.name ?: "") + "|" + (video.pic ?: ""))
+                    if (seen.add(key)) merged.add(video)
+                }
+                val pageSize = absXml?.movie?.pagesize ?: 0
+                val total = absXml?.movie?.recordcount ?: 0
+                val exhausted = videos.isEmpty() || merged.size <= base.size ||
+                    (maxPage <= 0 && pageSize > 0 && videos.size < pageSize) ||
+                    (total > 0 && merged.size >= total)
+                val effectiveMax = if (exhausted && (maxPage <= 0 || maxPage > page)) page else maxPage
+                Partition(p.sort, PartitionState.Ready, merged, page + 1, effectiveMax)
             }
         }
         fillRecFromPartition()

@@ -85,41 +85,6 @@ object WebViewJs {
     @Throws(JSONException::class)
     @JvmStatic
     fun jsonParse(input: String, json: String): JSONObject? {
-        val jsonPlayData = JSONObject(json)
-        var url: String
-        if (jsonPlayData.has("data")) {
-            url = jsonPlayData.getJSONObject("data").getString("url")
-        } else {
-            url = jsonPlayData.getString("url")
-        }
-        if (url.startsWith("//")) {
-            url = "https:" + url
-        }
-        if (!url.startsWith("http")) {
-            return null
-        }
-        if (url == input) {
-            if (isVip(url) || !isVideoFormat(url)) {
-                return null
-            }
-        }
-        if (WebViewJs.isBlackVodUrl(input, url)) {
-            return null
-        }
-        var headers = JSONObject()
-        val ua = jsonPlayData.optString("user-agent", "")
-        if (ua.trim { it <= ' ' }.length > 0) {
-            headers.put("User-Agent", " " + ua)
-        }
-        val referer = jsonPlayData.optString("referer", "")
-        if (referer.trim { it <= ' ' }.length > 0) {
-            headers.put("Referer", " " + referer)
-        }
-
-        headers = WebViewJs.fixJsonVodHeader(headers, input, url)
-        val taskResult = JSONObject()
-        taskResult.put("header", headers)
-        taskResult.put("url", url)
-        return taskResult
+        return JsonParseUtil.parse(input, json, null)
     }
 }

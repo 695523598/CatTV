@@ -201,22 +201,17 @@ class AbsJson : Serializable {
             video.action = action
             video.last = vod_time
             video.id = vod_id
-            video.tid = try {
-                Integer.parseInt(type_id)
-            } catch (ex: NumberFormatException) {
-                0
-            }
+            video.tid = type_id?.trim()?.toDoubleOrNull()?.toInt() ?: 0
             video.name = vod_name
             video.en = vod_en
             video.type = type_name
-            video.pic = vod_pic
+            video.pic = vod_pic?.takeIf { it.isNotEmpty() } ?: vod_pic_thumb?.takeIf { it.isNotEmpty() } ?: vod_pic_slide
             video.lang = vod_lang
             video.area = vod_area
-            video.year = try {
-                Integer.parseInt(vod_year)
-            } catch (th: Throwable) {
-                0
-            }
+            // "2024-01" 这类非纯数字年份提取首个四位年份,不再归 0
+            video.year = vod_year?.let {
+                Regex("(19|20)\\d{2}").find(it)?.value?.toIntOrNull()
+            } ?: 0
             video.state = vod_state
             video.note = vod_remarks
             video.actor = vod_actor
@@ -224,22 +219,23 @@ class AbsJson : Serializable {
             val urlBean = Movie.Video.UrlBean()
             val playFrom = vod_play_from
             val playUrl = vod_play_url
-            if (playFrom != null && playUrl != null) {
-                val playFlags = playFrom.split(Regex("\\$\\$\\$"))
+            if (!playUrl.isNullOrEmpty()) {
+                val playFlags = playFrom?.split(Regex("\\$\\$\\$")) ?: emptyList()
                 val playUrls = playUrl.split(Regex("\\$\\$\\$"))
                 val infoList = ArrayList<Movie.Video.UrlBean.UrlInfo>()
-                val count = Math.min(playFlags.size, playUrls.size)
-                for (i in 0 until count) {
-                    if (playFlags[i].trim { it <= ' ' }.isEmpty() || playUrls[i].trim { it <= ' ' }.isEmpty()) continue
+                // 段数不一致不再静默丢多出的线路;空 flag 段用默认线路名保留
+                for (i in playUrls.indices) {
+                    if (playUrls[i].trim { it <= ' ' }.isEmpty()) continue
                     val urlInfo = Movie.Video.UrlBean.UrlInfo()
-                    urlInfo.flag = playFlags[i].trim { it <= ' ' }
+                    urlInfo.flag = playFlags.getOrNull(i)?.trim { it <= ' ' }
+                        ?.takeIf { it.isNotEmpty() } ?: ("线路" + (i + 1)) // i18n: keep(数据默认名)
                     urlInfo.urls = playUrls[i]
                     infoList.add(urlInfo)
                 }
                 urlBean.infoList = infoList
             }
             video.urlBean = urlBean
-            video.des = vod_content
+            video.des = vod_content?.takeIf { it.isNotEmpty() } ?: vod_blurb
             return video
         }
     }
@@ -249,23 +245,24 @@ class AbsJson : Serializable {
         val movie = Movie()
         movie.page = page
         movie.pagecount = pagecount
-        movie.pagesize = try {
-            Integer.parseInt(limit)
-        } catch (th: Throwable) {
-            0
-        }
+        movie.pagesize = limit?.trim()?.toDoubleOrNull()?.toInt() ?: 0
         movie.recordcount = total
         val videoList = ArrayList<Movie.Video>()
         for (vod in list.orEmpty()) {
             try {
                 videoList.add(vod.toXmlVideo())
             } catch (th: Throwable) {
-                movie.pagesize = 0
+                // 单条 vod 转换失败只跳过该条,不改 pagesize 不拖垮整页
             }
         }
         movie.videoList = videoList
         xml.movie = movie
-        xml.msg = msg
+        // code/msg 透传:服务端报错且无数据时,空态能显示原因而不是一片空白
+        xml.msg = when {
+            !msg.isNullOrEmpty() -> msg
+            code != 0 && code != 1 && videoList.isEmpty() -> "code=" + code
+            else -> msg
+        }
         return xml
     }
 }

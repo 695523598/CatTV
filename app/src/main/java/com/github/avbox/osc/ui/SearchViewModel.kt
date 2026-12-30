@@ -9,6 +9,8 @@ import com.github.avbox.osc.bean.AbsXml
 import com.github.avbox.osc.bean.Movie
 import com.github.avbox.osc.bean.TmdbPosterCache
 import com.github.avbox.osc.net.SearchSettings
+import com.github.avbox.osc.bean.SourceBean
+import com.github.avbox.osc.sourcedata.SearchFailureRegistry
 import com.github.avbox.osc.sourcedata.SourceViewModel
 import com.github.avbox.osc.util.KVKeys
 import com.github.avbox.osc.util.HistoryHelper
@@ -40,7 +42,12 @@ class SearchViewModel(initialTitle: String? = null) : ViewModel(), TmdbPosterCac
     override fun tmdbCachedPoster(name: String?, year: Int, altName: String?): String? =
         TmdbPoster.cachedPoster(name, year, altName)
 
-    enum class ResultState { Pending, Done }
+    // Timeout/Failed 是终态：超时源不再永远停在 Pending，
+    // 失败与「真没结果」（Done + 空列表）在 UI 上分开显示。
+    enum class ResultState { Pending, Done, Timeout, Failed }
+
+    // 失败原因（大白话文案在 UI 层按此映射，避免 Composable 直引 sourcedata）。
+    enum class FailureReason { NoSource, UnknownType, SpiderEmpty, SpiderError, ApiError, Generic }
 
     data class SourceResult(
         val sourceKey: String,
@@ -48,6 +55,7 @@ class SearchViewModel(initialTitle: String? = null) : ViewModel(), TmdbPosterCac
         val state: ResultState,
         val videos: List<Movie.Video>,
         val arrivedAt: Int = Int.MAX_VALUE,
+        val failureReason: FailureReason? = null,
     )
 
     private val _results = MutableStateFlow<List<SourceResult>>(emptyList())
@@ -230,9 +238,9 @@ class SearchViewModel(initialTitle: String? = null) : ViewModel(), TmdbPosterCac
             semaphorePermits = configured
             semaphore = Semaphore(configured)
         }
+        SearchFailureRegistry.clearToken(token.toString())
         token = SEARCH_SEQ.incrementAndGet()
         val myToken = token
-        val tokenStr = myToken.toString()
         _searchedTitle.value = t
         _exactMatch.value = SearchSettingsState.exactMatch
         HistoryHelper.setSearchHistory(t)
@@ -268,24 +276,89 @@ class SearchViewModel(initialTitle: String? = null) : ViewModel(), TmdbPosterCac
         scope.launch {
             coroutineScope {
                 sources.map { bean ->
-                    async {
-                        semaphore.withPermit {
-                            if (myToken != token) return@async
-                            val done = kotlinx.coroutines.CompletableDeferred<Unit>()
-                            pendingSources[bean.key.orEmpty()] = done
-                            try {
-                                withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
-                                    searchCaller.getSearch(bean.key, t, tokenStr)
-                                    done.await()
-                                }
-                            } finally {
-                                pendingSources.remove(bean.key, done)
-                            }
-                        }
-                    }
+                    async { runSource(bean, t, myToken) }
                 }.awaitAll()
             }
-            if (myToken == token) _running.value = false
+            if (myToken == token) {
+                // 兜底：本轮结束时仍 Pending 的一律落 Timeout 终态，不留假「搜索中」。
+                markStillPendingAsTimeout(sources.map { it.key.orEmpty() }.toSet())
+                _running.value = false
+            }
+        }
+    }
+
+    /** 只重试本轮超时/失败的源，其余结果保持不动。 */
+    fun retryFailed() {
+        if (_running.value) return
+        val title = _searchedTitle.value
+        if (title.isEmpty()) return
+        val myToken = token
+        val targets = _results.value
+            .filter { it.state == ResultState.Timeout || it.state == ResultState.Failed }
+            .mapNotNull { ApiConfig.get().getSource(it.sourceKey) }
+        if (targets.isEmpty()) return
+        val targetKeys = targets.map { it.key.orEmpty() }.toSet()
+        _results.value = _results.value.map {
+            if (it.sourceKey in targetKeys) {
+                it.copy(state = ResultState.Pending, videos = emptyList(), failureReason = null)
+            } else {
+                it
+            }
+        }
+        _running.value = true
+        scope.launch {
+            coroutineScope {
+                targets.map { bean ->
+                    async { runSource(bean, title, myToken) }
+                }.awaitAll()
+            }
+            if (myToken == token) {
+                markStillPendingAsTimeout(targetKeys)
+                _running.value = false
+            }
+        }
+    }
+
+    private suspend fun runSource(bean: SourceBean, title: String, myToken: Int) {
+        semaphore.withPermit {
+            if (myToken != token) return@withPermit
+            val key = bean.key.orEmpty()
+            val done = kotlinx.coroutines.CompletableDeferred<Unit>()
+            pendingSources[key] = done
+            try {
+                val finished = withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
+                    searchCaller.getSearch(bean.key, title, myToken.toString())
+                    done.await()
+                    true
+                }
+                if (finished == null && myToken == token) {
+                    // 超时落终态；底层 JS/CMS 可能还在跑，迟到结果在
+                    // onSearchResult 里只允许把终态升级为有结果的 Done。
+                    updateState(key, ResultState.Timeout, null)
+                }
+            } finally {
+                pendingSources.remove(key, done)
+            }
+        }
+    }
+
+    private fun markStillPendingAsTimeout(keys: Set<String>) {
+        _results.value = _results.value.map {
+            if (it.sourceKey in keys && it.state == ResultState.Pending) {
+                it.copy(state = ResultState.Timeout)
+            } else {
+                it
+            }
+        }
+    }
+
+    private fun updateState(sourceKey: String, state: ResultState, failureReason: FailureReason?) {
+        _results.value = _results.value.map {
+            if (it.sourceKey == sourceKey && it.state == ResultState.Pending) {
+                it.copy(state = state, failureReason = failureReason)
+            } else {
+                it
+            }
         }
     }
 
@@ -296,18 +369,35 @@ class SearchViewModel(initialTitle: String? = null) : ViewModel(), TmdbPosterCac
         val sourceKey = data.sourceKey ?: return
         if (_results.value.none { it.sourceKey == sourceKey }) return
         pendingSources.remove(sourceKey)?.complete(Unit)
+        val failureReason = when (SearchFailureRegistry.consume(data.searchToken, sourceKey)) {
+            SearchFailureRegistry.REASON_NO_SOURCE -> FailureReason.NoSource
+            SearchFailureRegistry.REASON_UNKNOWN_TYPE -> FailureReason.UnknownType
+            SearchFailureRegistry.REASON_SPIDER_EMPTY -> FailureReason.SpiderEmpty
+            SearchFailureRegistry.REASON_SPIDER_ERROR -> FailureReason.SpiderError
+            SearchFailureRegistry.REASON_API_ERROR -> FailureReason.ApiError
+            null -> null
+            else -> FailureReason.Generic
+        }
         val videos = data.movie?.videoList.orEmpty()
             .filter { !_exactMatch.value || SearchSettings.isExactMatch(it.name, _searchedTitle.value) }
             .sortedByDescending { it.name?.trim() == _searchedTitle.value }
-        updateResult(sourceKey, videos)
+        updateResult(sourceKey, videos, failureReason)
     }
 
-    private fun updateResult(sourceKey: String, videos: List<Movie.Video>) {
+    private fun updateResult(sourceKey: String, videos: List<Movie.Video>, failureReason: FailureReason?) {
         _results.value = _results.value.map {
-            if (it.sourceKey == sourceKey) {
-                SourceResult(sourceKey, it.sourceName, ResultState.Done, videos, ++arriveSeq)
-            } else {
+            if (it.sourceKey != sourceKey) {
                 it
+            } else if (videos.isNotEmpty()) {
+                // 迟到但真有结果：允许从 Timeout/Failed 终态升级。
+                SourceResult(sourceKey, it.sourceName, ResultState.Done, videos, ++arriveSeq)
+            } else if (it.state == ResultState.Timeout || it.state == ResultState.Failed) {
+                // 已落终态的空迟到结果不覆盖终态原因。
+                it
+            } else if (failureReason != null) {
+                it.copy(state = ResultState.Failed, videos = emptyList(), failureReason = failureReason)
+            } else {
+                SourceResult(sourceKey, it.sourceName, ResultState.Done, videos, ++arriveSeq)
             }
         }
     }

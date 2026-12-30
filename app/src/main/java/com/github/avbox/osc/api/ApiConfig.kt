@@ -16,6 +16,7 @@ import com.github.avbox.osc.bean.ProxyRule
 import com.github.avbox.osc.bean.SourceBean
 import com.github.avbox.osc.io.FileUtils
 import com.github.avbox.osc.net.HttpClients
+import com.github.avbox.osc.net.SuperParse
 import com.github.avbox.osc.net.SearchHelper
 import com.github.avbox.osc.util.AES
 import com.github.avbox.osc.util.AdBlocker
@@ -155,6 +156,8 @@ class ApiConfig private constructor() {
         clearSpiderCache()
         proxyEntry.setCurrentPlaySourceKey("")
         configLogo = ""
+        defaultParseBean = null
+        SuperParse.invalidate()
         sourceBeanList = LinkedHashMap()
         liveChannelGroupList = ArrayList()
         parseBeanList = ArrayList()
@@ -226,83 +229,128 @@ class ApiConfig private constructor() {
             AppLog.debugI("echo-switch: drop stale config")
             return
         }
-        resetConfigData()
-        VideoParseRuler.clearRule()
         AppLog.i("echo-apiurl:" + apiUrl)
-        val infoJson = gson.fromJson(jsonStr, JsonObject::class.java)
-        configLogo = DefaultConfig.safeJsonString(infoJson, "logo", "")
-        spiderLoader.spider = DefaultConfig.safeJsonString(infoJson, "spider", "")
-        spiderLoader.jarCache = DefaultConfig.safeJsonString(infoJson, "jarCache", "true")
-        danmaku = DefaultConfig.safeJsonString(infoJson, "danmaku", "")
+        // 先把整份 config 解析成局部结果,成功后才 reset 应用;
+        // 解析失败抛给调用方报错,旧配置原样保留,不留半成品
+        val normalized = ConfigParser.fixContentPath(
+            apiUrl,
+            ConfigParser.normalizeConfigText(jsonStr),
+            java.util.function.Supplier { localFileBase() }
+        )
+        val infoJson = gson.fromJson(normalized, JsonObject::class.java)
+            ?: throw IllegalStateException("config json empty")
         val sites = ConfigParser.parseSites(infoJson)
+        if (infoJson.has("sites") && sites.isEmpty()) {
+            throw IllegalStateException("config sites all invalid")
+        }
         val siteMap = LinkedHashMap<String?, SourceBean>()
         for (sb in sites) {
-            siteMap[sb.key] = sb
-        }
-        sourceBeanList = siteMap
-        val firstSite = firstVisibleSite(sites)
-        if (sourceBeanList.size > 0) {
-            val home = KV.get(KVKeys.HOME_API, "")
-            val sh = getSource(home)
-            if (sh == null) {
-                assert(firstSite != null)
-                setSourceBean(requireNotNull(firstSite) { "first site missing" })
+            if (siteMap.containsKey(sb.key)) {
+                AppLog.i("echo-duplicate-site-key=" + sb.key + ", keep first")
             } else {
-                setSourceBean(sh)
+                siteMap[sb.key] = sb
             }
         }
-        vipParseFlags = DefaultConfig.safeJsonStringList(infoJson, "flags")
+        val flags = DefaultConfig.safeJsonStringList(infoJson, "flags")
         val parses = ArrayList<ParseBean>()
         val parsedParses = ConfigApplier.parseParseBeans(infoJson)
         if (!parsedParses.isEmpty()) {
             parses.addAll(parsedParses)
             addSuperParse(parses)
         }
+        val logo = DefaultConfig.safeJsonString(infoJson, "logo", "")
+        val spider = DefaultConfig.safeJsonString(infoJson, "spider", "")
+        val jarCache = DefaultConfig.safeJsonString(infoJson, "jarCache", "true")
+        val danmakuValue = DefaultConfig.safeJsonString(infoJson, "danmaku", "")
+
+        resetConfigData()
+        VideoParseRuler.clearRule()
+        configLogo = logo
+        spiderLoader.spider = spider
+        spiderLoader.jarCache = jarCache
+        danmaku = danmakuValue
+        sourceBeanList = siteMap
+        val firstSite = firstVisibleSite(sites)
+        if (sourceBeanList.size > 0 && firstSite != null) {
+            val home = KV.get(KVKeys.HOME_API, "")
+            val sh = getSource(home)
+            setSourceBean(sh ?: firstSite)
+        }
+        vipParseFlags = flags
         parseBeanList = parses
         if (parses.size > 0) {
             val defaultParse = KV.get(KVKeys.DEFAULT_PARSE, "")
+            var matched: ParseBean? = null
             if (!TextUtils.isEmpty(defaultParse)) {
                 for (pb in parses) {
-                    if (pb.name == defaultParse) {
-                        setDefaultParse(pb)
-                    }
+                    if (pb.name == defaultParse) matched = pb
                 }
             }
-            if (defaultParseBean == null) {
-                setDefaultParse(parses[0])
-            }
+            setDefaultParse(matched ?: parses[0])
         }
 
+        // 以下各段独立隔离:一段坏不拖垮已生效的站点/解析
         val live_api_url = KV.get(KVKeys.LIVE_API_URL, "")
         if (live_api_url.isEmpty() || apiUrl == live_api_url) {
-            AppLog.i("echo-load-config_live")
-            initLiveSettings()
-            if (infoJson.has("lives")) {
-                val lives_groups = infoJson.get("lives").asJsonArray
-                var live_group_index = liveGroupIndex
-                if (live_group_index > lives_groups.size() - 1) live_group_index = 0
-                KV.put(KVKeys.LIVE_GROUP_LIST, lives_groups)
-                try {
-                    liveSettingGroups[5].liveSettingItems = ConfigParser.parseLiveSettingItems(lives_groups)
-                } catch (e: Exception) {
-                    AppLog.e("ApiConfig", e)
+            try {
+                AppLog.i("echo-load-config_live")
+                initLiveSettings()
+                val livesEl = infoJson.get("lives")
+                if (livesEl != null && livesEl.isJsonArray && livesEl.asJsonArray.size() > 0) {
+                    val lives_groups = livesEl.asJsonArray
+                    var live_group_index = liveGroupIndex
+                    if (live_group_index < 0 || live_group_index > lives_groups.size() - 1) {
+                        live_group_index = 0
+                    }
+                    KV.put(KVKeys.LIVE_GROUP_LIST, lives_groups)
+                    try {
+                        liveSettingGroups[5].liveSettingItems =
+                            ConfigParser.parseLiveSettingItems(lives_groups)
+                    } catch (e: Exception) {
+                        AppLog.e("ApiConfig", e)
+                    }
+                    val livesOBJ = lives_groups.get(live_group_index)
+                    if (livesOBJ != null && livesOBJ.isJsonObject) {
+                        loadLiveApi(livesOBJ.asJsonObject)
+                    }
                 }
-
-                val livesOBJ = lives_groups.get(live_group_index).asJsonObject
-                loadLiveApi(livesOBJ)
+            } catch (th: Throwable) {
+                AppLog.e("ApiConfig", th)
             }
         }
 
-        vodHosts = if (infoJson.has("hosts")) ConfigParser.parseHosts(infoJson.getAsJsonArray("hosts")) else null
+        try {
+            val hostsEl = infoJson.get("hosts")
+            vodHosts = if (hostsEl != null && hostsEl.isJsonArray) {
+                ConfigParser.parseHosts(hostsEl.asJsonArray)
+            } else null
+        } catch (th: Throwable) {
+            AppLog.e("ApiConfig", th)
+            vodHosts = null
+        }
         HttpClients.refreshHosts()
 
-        loadProxyRules(infoJson)
-
-        ConfigApplier.applyHostRules(infoJson)
-
-        ConfigApplier.applyDoh(infoJson)
+        try {
+            loadProxyRules(infoJson)
+        } catch (th: Throwable) {
+            AppLog.e("ApiConfig", th)
+        }
+        try {
+            ConfigApplier.applyHostRules(infoJson)
+        } catch (th: Throwable) {
+            AppLog.e("ApiConfig", th)
+        }
+        try {
+            ConfigApplier.applyDoh(infoJson)
+        } catch (th: Throwable) {
+            AppLog.e("ApiConfig", th)
+        }
         AppLog.i("echo-api-config-----------load")
-        ConfigApplier.applyAds(infoJson)
+        try {
+            ConfigApplier.applyAds(infoJson)
+        } catch (th: Throwable) {
+            AppLog.e("ApiConfig", th)
+        }
     }
 
     private fun loadDefaultConfig() {
@@ -333,7 +381,7 @@ class ApiConfig private constructor() {
     }
 
     fun parseLiveConfigContent(apiUrl: String, content: String) {
-        val jsonContent = ConfigParser.trimJsonObject(content)
+        val jsonContent = ConfigParser.normalizeConfigText(content)
         if (!TextUtils.isEmpty(jsonContent)) {
             try {
                 val infoJson = gson.fromJson(jsonContent, JsonObject::class.java)
@@ -372,23 +420,29 @@ class ApiConfig private constructor() {
         val infoJson = gson.fromJson(jsonStr, JsonObject::class.java)
         spiderLoader.liveSpider = DefaultConfig.safeJsonString(infoJson, "spider", "")
         initLiveSettings()
-        if (infoJson.has("lives")) {
-            val lives_groups = infoJson.get("lives").asJsonArray
-
+        val livesEl = infoJson.get("lives")
+        if (livesEl != null && livesEl.isJsonArray && livesEl.asJsonArray.size() > 0) {
+            val lives_groups = livesEl.asJsonArray
             var live_group_index = liveGroupIndex
-            if (live_group_index > lives_groups.size() - 1) live_group_index = 0
+            if (live_group_index < 0 || live_group_index > lives_groups.size() - 1) {
+                live_group_index = 0
+            }
             KV.put(KVKeys.LIVE_GROUP_LIST, lives_groups)
             try {
                 liveSettingGroups[5].liveSettingItems = ConfigParser.parseLiveSettingItems(lives_groups)
             } catch (e: Exception) {
                 AppLog.e("ApiConfig", e)
             }
-
-            val livesOBJ = lives_groups.get(live_group_index).asJsonObject
-            loadLiveApi(livesOBJ)
+            val livesOBJ = lives_groups.get(live_group_index)
+            if (livesOBJ != null && livesOBJ.isJsonObject) {
+                loadLiveApi(livesOBJ.asJsonObject)
+            }
         }
 
-        liveHosts = if (infoJson.has("hosts")) ConfigParser.parseHosts(infoJson.getAsJsonArray("hosts")) else null
+        val hostsEl = infoJson.get("hosts")
+        liveHosts = if (hostsEl != null && hostsEl.isJsonArray) {
+            ConfigParser.parseHosts(hostsEl.asJsonArray)
+        } else null
         HttpClients.refreshHosts()
         AppLog.i("echo-api-live-config-----------load")
     }
@@ -935,17 +989,25 @@ class ApiConfig private constructor() {
             var content = json
             try {
                 if (AES.isJson(content)) return content
+                // 带 BOM/前后缀/尾逗号的明文 config 先归一化识别,避免被误当加密 config 截断
+                val normalized = ConfigParser.normalizeConfigText(content)
+                if (normalized.startsWith("{") &&
+                    (normalized.contains("\"sites\"") || normalized.contains("\"lives\"") ||
+                        normalized.contains("\"urls\""))
+                ) {
+                    return normalized
+                }
                 val pattern = RegexUtils.getPattern("[A-Za-z0-9]{8}\\*\\*")
                 val matcher = pattern.matcher(content)
                 if (matcher.find()) {
                     content = content.substring(content.indexOf(matcher.group()) + 10)
-                    content = String(Base64.decode(content, Base64.DEFAULT), Charset.defaultCharset())
+                    content = String(Base64.decode(content, Base64.DEFAULT), Charsets.UTF_8)
                 }
                 content = content.trim { it <= ' ' }
                 if (content.startsWith("2423")) {
                     content = content.replace(Regex("\\s+"), "")
                     val data = content.substring(content.indexOf("2324") + 4, content.length - 26)
-                    content = String(AES.toBytes(content), Charset.defaultCharset()).lowercase(Locale.getDefault())
+                    content = String(AES.toBytes(content), Charsets.UTF_8).lowercase(Locale.getDefault())
                     val key = AES.rightPadding(content.substring(content.indexOf("\$#") + 2, content.indexOf("#\$")), "0", 16)
                     val iv = AES.rightPadding(content.substring(content.length - 13), "0", 16)
                     out = AES.CBC(data, key, iv)

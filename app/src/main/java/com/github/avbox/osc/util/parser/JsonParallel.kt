@@ -13,6 +13,7 @@ import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 
 import okhttp3.Headers
 import okhttp3.OkHttpClient
@@ -24,7 +25,11 @@ object JsonParallel {
     private var currentTask: Task? = null
 
     private class Task {
-        val client = OkHttpClient()
+        val client: OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(12, TimeUnit.SECONDS)
+            .build()
         val executorService: ExecutorService = Executors.newFixedThreadPool(5)
         val futures: MutableList<Future<JSONObject?>> = ArrayList()
 
@@ -63,17 +68,24 @@ object JsonParallel {
                             val realUrl = reqHeaders["url"]
                             reqHeaders.remove("url")
                             val headers = Headers.Builder().apply { reqHeaders.forEach { (name, value) -> add(name, value) } }.build()
+                            // 与单选 type1 统一编码口径:接口以 = 结尾时目标地址做 URL 编码,
+                            // 否则地址含 & 会被截断;路径式接口保持原样拼接
+                            val target = if (realUrl != null && realUrl.endsWith("=")) {
+                                java.net.URLEncoder.encode(url, "UTF-8")
+                            } else url
                             val request = Request.Builder()
-                                .url(realUrl + url)
+                                .url(realUrl + target)
                                 .headers(headers)
                                 .tag("ParseTag")
                                 .build()
 
                             val call = task.client.newCall(request)
-                            val response = call.execute()
-                            val json = response.body.string()
+                            val json = call.execute().use { response ->
+                                if (response.isSuccessful) response.body.string() else ""
+                            }
 
-                            val taskResult = if (json.isEmpty()) null else WebViewJs.jsonParse(url, json)
+                            val taskResult = if (json.isEmpty()) null
+                                else JsonParseUtil.parse(url, json, realUrl)
                             taskResult?.put("jxFrom", jxName)
                             taskResult
                         } catch (th: Throwable) {
@@ -83,8 +95,11 @@ object JsonParallel {
                 }
 
                 var pTaskResult: JSONObject? = null
+                val deadline = System.currentTimeMillis() + 15000
                 for (i in 0 until task.futures.size) {
-                    val completed = completionService.take()
+                    val remaining = deadline - System.currentTimeMillis()
+                    if (remaining <= 0) break
+                    val completed = completionService.poll(remaining, TimeUnit.MILLISECONDS) ?: break
                     try {
                         pTaskResult = completed.get()
                         if (pTaskResult != null) {

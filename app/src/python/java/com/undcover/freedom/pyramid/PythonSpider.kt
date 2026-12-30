@@ -58,7 +58,8 @@ class PythonSpider : Spider {
         Log.i("PyLoader", "echo-init path: " + path)
         val file = File(path)
         if (file.exists()) {
-            val spider = pyApp.callAttr("loadFromDisk", path)
+            // 传站点唯一键:同文件不同站点/ext 加载成不同模块,不串模块全局状态
+            val spider = pyApp.callAttr("loadFromDisk", path, name + "|" + (url ?: "") + "|" + extInfo)
             pySpider = spider
             try {
                 spider.put("siteKey", name)
@@ -204,7 +205,7 @@ class PythonSpider : Spider {
         if (pySpider == null) return "{}"
         if (PyLog.isNetworkLogEnabled()) PyLog.nw("homeContent-$name", paramLog(filter))
         val po = requireNotNull(app).callAttr("homeContent", pySpider, filter)
-        val rsp = po.toString()
+        val rsp = po?.toString() ?: "{}"
         PyLog.nw("homeContent-$name", rsp)
         return rsp
     }
@@ -212,7 +213,7 @@ class PythonSpider : Spider {
     override fun homeVideoContent(): String {
         PyLog.nw("homeVideoContent-$name", "")
         val po = requireNotNull(app).callAttr("homeVideoContent", pySpider)
-        val rsp = po.toString()
+        val rsp = po?.toString() ?: "{}"
         PyLog.nw("homeVideoContent-$name", rsp)
         return rsp
     }
@@ -220,7 +221,7 @@ class PythonSpider : Spider {
     override fun categoryContent(tid: String?, pg: String, filter: Boolean, extend: HashMap<String, String>?): String {
         if (PyLog.isNetworkLogEnabled()) PyLog.nw("categoryContent-$name", paramLog(tid, pg, filter, map2json(extend).toString()))
         val po = requireNotNull(app).callAttr("categoryContent", pySpider, tid, pg, filter, map2json(extend).toString())
-        val rsp = po.toString()
+        val rsp = po?.toString() ?: "{}"
         PyLog.nw("categoryContent-$name", rsp)
         return rsp
     }
@@ -228,7 +229,7 @@ class PythonSpider : Spider {
     override fun detailContent(ids: List<String>?): String {
         if (PyLog.isNetworkLogEnabled()) PyLog.nw("detailContent-$name", paramLog(list2json(ids).toString()))
         val po = requireNotNull(app).callAttr("detailContent", pySpider, list2json(ids).toString())
-        val rsp = po.toString()
+        val rsp = po?.toString() ?: "{}"
         PyLog.nw("detailContent-$name", rsp)
         return rsp
     }
@@ -236,7 +237,7 @@ class PythonSpider : Spider {
     override fun searchContent(key: String?, quick: Boolean): String {
         if (PyLog.isNetworkLogEnabled()) PyLog.nw("searchContent-$name", paramLog(key, quick))
         val po = requireNotNull(app).callAttr("searchContent", pySpider, key, quick)
-        val rsp = po.toString()
+        val rsp = po?.toString() ?: "{}"
         PyLog.nw("searchContent-$name", rsp)
         return rsp
     }
@@ -244,7 +245,7 @@ class PythonSpider : Spider {
     override fun playerContent(flag: String?, id: String, vipFlags: List<String>?): String {
         if (PyLog.isNetworkLogEnabled()) PyLog.nw("playerContent-$name", paramLog(flag, id, list2json(vipFlags).toString()))
         val po = requireNotNull(app).callAttr("playerContent", pySpider, flag, id, list2json(vipFlags).toString())
-        val rsp = replaceLocalUrl(po.toString())
+        val rsp = replaceLocalUrl(po?.toString() ?: "{}")
         PyLog.nw("playerContent-$name", rsp)
         return rsp
     }
@@ -252,7 +253,7 @@ class PythonSpider : Spider {
     override fun liveContent(url: String?): String {
         PyLog.nw("liveContent-$name", "")
         val po = requireNotNull(app).callAttr("liveContent", pySpider, url)
-        val rsp = po.toString()
+        val rsp = po?.toString() ?: ""
         PyLog.nw("liveContent-$name", rsp)
         return rsp
     }

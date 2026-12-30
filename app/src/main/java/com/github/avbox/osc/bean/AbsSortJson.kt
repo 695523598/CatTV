@@ -36,7 +36,11 @@ class AbsSortJson : Serializable {
             val movie = Movie()
             val videos = ArrayList<Movie.Video>()
             for (vod in vods) {
-                videos.add(vod.toXmlVideo())
+                try {
+                    videos.add(vod.toXmlVideo())
+                } catch (th: Throwable) {
+                    // 单条坏 vod 只跳过该条
+                }
             }
             movie.videoList = videos
             absSortXml.list = movie

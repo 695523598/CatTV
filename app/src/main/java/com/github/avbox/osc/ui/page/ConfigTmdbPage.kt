@@ -168,7 +168,10 @@ fun ConfigTmdbScreen(
                 MdbListApi.ERR_INVALID_KEY -> "MDBList 上次请求：key 无效，请检查下面填的 key"
                 MdbListApi.ERR_RATE_LIMIT -> "MDBList 上次请求：今日额度已用完，北京时间早上 8 点重置"
                 MdbListApi.ERR_NOT_FOUND -> "MDBList 上次请求：没查到那部片（key 本身没问题）"
-                MdbListApi.ERR_PROXY -> "MDBList 上次请求：连不上代理或代理返回错误，检查下面填的代理地址"
+                MdbListApi.ERR_PROXY -> "MDBList 上次请求：代理返回错误，检查下面填的代理地址"
+                MdbListApi.ERR_PROXY_DNS -> "MDBList 上次请求：代理域名解析失败，检查代理地址或切换 VPN"
+                MdbListApi.ERR_PROXY_TIMEOUT -> "MDBList 上次请求：连接代理超时，切换 VPN 或换个网络再试"
+                MdbListApi.ERR_PROXY_RESET -> "MDBList 上次请求：连接代理被重置，多半代理域名被当前网络拦了，切换 VPN 或换代理"
                 MdbListApi.ERR_DNS -> "MDBList 上次请求：域名解析失败（DNS 问题），切换 VPN 或换个网络再试"
                 MdbListApi.ERR_TIMEOUT -> "MDBList 上次请求：连接超时，切换 VPN 或换个网络再试（直连不通可填代理）"
                 MdbListApi.ERR_RESET -> "MDBList 上次请求：连接被重置，多半被网络拦了，切换 VPN 或填代理"
@@ -288,7 +291,13 @@ fun ConfigTmdbScreen(
                                             "MDBList 今日额度已用完，北京时间早上 8 点重置"
                                         MdbListApi.ERR_NO_KEY -> "先填 MDBList key 再测试"
                                         MdbListApi.ERR_PROXY ->
-                                            "连不上代理或代理返回错误，检查代理地址（key 没问题）"
+                                            "代理返回错误，检查代理地址（key 没问题）"
+                                        MdbListApi.ERR_PROXY_DNS ->
+                                            "代理域名解析失败（key 没问题）：检查代理地址，或切换 VPN 再试"
+                                        MdbListApi.ERR_PROXY_TIMEOUT ->
+                                            "连接代理超时（key 没问题）：切换 VPN 或换个网络再试"
+                                        MdbListApi.ERR_PROXY_RESET ->
+                                            "连接代理被重置（key 没问题）：多半代理域名被当前网络拦了，切换 VPN 或换代理"
                                         MdbListApi.ERR_HTTP ->
                                             "MDBList 返回错误，稍后再试"
                                         MdbListApi.ERR_DNS ->

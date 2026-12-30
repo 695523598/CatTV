@@ -343,7 +343,10 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
                         "MDBList 今日额度已用完，完整评分明天恢复（北京时间早上 8 点重置）"
                     result.error == MdbListApi.ERR_NOT_FOUND ->
                         "MDBList 里没这部片的完整评分，先显示 TMDB+豆瓣"
-                    result.error == MdbListApi.ERR_PROXY ->
+                    result.error == MdbListApi.ERR_PROXY ||
+                        result.error == MdbListApi.ERR_PROXY_DNS ||
+                        result.error == MdbListApi.ERR_PROXY_TIMEOUT ||
+                        result.error == MdbListApi.ERR_PROXY_RESET ->
                         "MDBList 代理连不上或返回错误，完整评分暂时出不来（配置管理 → TMDB 检查代理地址）"
                     result.error == MdbListApi.ERR_NETWORK ||
                         result.error == MdbListApi.ERR_DNS ||

@@ -36,6 +36,7 @@ import com.github.avbox.osc.util.LanguageManager
 import com.github.avbox.osc.util.VideoParseRuler
 import com.github.avbox.osc.util.net.Http
 import com.github.avbox.osc.net.SuperParse
+import com.github.avbox.osc.util.parser.JsonParseUtil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -168,40 +169,7 @@ class PlayUrlResolver(private val host: Host) {
 
     @Throws(JSONException::class)
     fun jsonParse(input: String?, json: String): JSONObject? {
-        val jsonPlayData = JSONObject(json)
-        val playData = jsonPlayData.optJSONObject("data") ?: jsonPlayData
-        var url = playData.optString("url", jsonPlayData.optString("url", ""))
-        if (url.startsWith("//")) {
-            url = "http:$url"
-        }
-        var parse = false
-        if (url.startsWith("video://")) {
-            url = url.substring(8)
-            parse = true
-        }
-        url = DefaultConfig.checkReplaceProxy(url)
-        if (!url.startsWith("http") && !url.startsWith("data:application")) {
-            return null
-        }
-        parse = parse || playData.optInt("parse", jsonPlayData.optInt("parse", 0)) == 1
-        val headers = JSONObject()
-        val headerMap = PlaybackController.extractHeaders(jsonPlayData)
-        val dataHeaderMap = PlaybackController.extractHeaders(playData)
-        if (headerMap != null) PlaybackController.putHeaders(headers, headerMap)
-        if (dataHeaderMap != null) PlaybackController.putHeaders(headers, dataHeaderMap)
-        val ua = playData.optString("user-agent", jsonPlayData.optString("user-agent", ""))
-        if (ua.trim { it <= ' ' }.isNotEmpty()) {
-            headers.put("User-Agent", " $ua")
-        }
-        val referer = playData.optString("referer", jsonPlayData.optString("referer", ""))
-        if (referer.trim { it <= ' ' }.isNotEmpty()) {
-            headers.put("Referer", " $referer")
-        }
-        val taskResult = JSONObject()
-        taskResult.put("header", headers)
-        taskResult.put("url", url)
-        taskResult.put("parse", if (parse) 1 else 0)
-        return taskResult
+        return JsonParseUtil.parse(input, json, null)
     }
 
     fun stopParse() {
@@ -272,55 +240,79 @@ class PlayUrlResolver(private val host: Host) {
             loadWebView(pb.url + webUrl)
         } else if (pb.type == 1) {
             host.view()?.showTip(str(R.string.player_resolving_url), true, false)
-            val reqHeaders = LinkedHashMap<String, String>()
-            try {
-                val jsonObject = JSONObject(pb.ext)
-                val headerMap = PlaybackController.extractHeaders(jsonObject)
-                if (headerMap != null) {
-                    for (key in headerMap.keys) {
-                        val value = headerMap[key] ?: continue
-                        if (!HeaderGuard.isSendable(key, value)) {
-                            AppLog.i("echo-ext-header-skip:$key")
-                            continue
-                        }
-                        reqHeaders[key] = value
-                    }
-                }
-            } catch (e: Throwable) {
-                AppLog.e("PlayUrlResolver", e)
-            }
-            val view = host.view()
             val web = webUrl
-            val requestUrl = pb.url + (if (view == null) web else view.encodeUrl(requireNotNull(web)))
-            jsonJob = requestScope.launch {
-                val json = try {
-                    Http.get(requestUrl) {
-                        for ((key, value) in reqHeaders) headers(key, value)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    errorWithRetry(str(R.string.player_parse_error), false)
-                    return@launch
+            // 失败顺延:当前解析失败(请求错/返回无 url)自动试下一个 type1,最多共 3 个再报错
+            val candidates = ArrayList<ParseBean>()
+            candidates.add(pb)
+            for (other in ApiConfig.get().parseBeanList) {
+                if (candidates.size >= 3) break
+                if (other.type == 1 && other.url != null && other.url != pb.url &&
+                    candidates.none { it.url == other.url }
+                ) {
+                    candidates.add(other)
                 }
-                if (!isParseResultCurrent(gen)) return@launch
-                try {
-                    val rs = requireNotNull(withContext(Dispatchers.IO) { jsonParse(webUrl, json) })
-                    val headers = PlaybackController.extractHeaders(rs)
-                    if (rs.optInt("parse", 0) == 1) {
-                        host.setWebHeaderMap(headers)
-                        if (headers != null) {
-                            host.setWebUserAgent(PlaybackController.headerValue(headers, "user-agent"))
-                            host.webUserAgent()?.let { host.setWebUserAgent(it.trim { it <= ' ' }) }
+            }
+            jsonJob = requestScope.launch {
+                var lastError: Throwable? = null
+                for ((attempt, candidate) in candidates.withIndex()) {
+                    if (!isParseResultCurrent(gen)) return@launch
+                    val reqHeaders = LinkedHashMap<String, String>()
+                    try {
+                        val jsonObject = JSONObject(candidate.ext ?: "")
+                        val headerMap = PlaybackController.extractHeaders(jsonObject)
+                        if (headerMap != null) {
+                            for (key in headerMap.keys) {
+                                val value = headerMap[key] ?: continue
+                                if (!HeaderGuard.isSendable(key, value)) {
+                                    AppLog.i("echo-ext-header-skip:$key")
+                                    continue
+                                }
+                                reqHeaders[key] = value
+                            }
                         }
-                        loadWebView(DefaultConfig.checkReplaceProxy(rs.getString("url")))
-                    } else {
-                        if (host.view() != null) host.playUrl(gen, rs.getString("url"), headers)
+                    } catch (e: Throwable) {
+                        AppLog.d("PlayUrlResolver", "parse ext header skip: " + e.message)
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    AppLog.e("PlayUrlResolver", e)
+                    val view = host.view()
+                    val requestUrl = candidate.url +
+                        (if (view == null) web else view.encodeUrl(requireNotNull(web)))
+                    val json = try {
+                        Http.get(requestUrl) {
+                            for ((key, value) in reqHeaders) headers(key, value)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        lastError = e
+                        AppLog.i("echo-json-parse-fail attempt=" + attempt + " name=" + candidate.name)
+                        continue
+                    }
+                    if (!isParseResultCurrent(gen)) return@launch
+                    try {
+                        val rs = withContext(Dispatchers.IO) {
+                            JsonParseUtil.parse(webUrl, json, candidate.url)
+                        } ?: throw IllegalStateException("json parse no url: " + candidate.name)
+                        val headers = PlaybackController.extractHeaders(rs)
+                        if (rs.optInt("parse", 0) == 1) {
+                            host.setWebHeaderMap(headers)
+                            if (headers != null) {
+                                host.setWebUserAgent(PlaybackController.headerValue(headers, "user-agent"))
+                                host.webUserAgent()?.let { host.setWebUserAgent(it.trim { it <= ' ' }) }
+                            }
+                            loadWebView(DefaultConfig.checkReplaceProxy(rs.getString("url")))
+                        } else {
+                            if (host.view() != null) host.playUrl(gen, rs.getString("url"), headers)
+                        }
+                        return@launch
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        lastError = e
+                        AppLog.i("echo-json-parse-fail attempt=" + attempt + " name=" + candidate.name)
+                    }
+                }
+                if (isParseResultCurrent(gen)) {
+                    if (lastError != null) AppLog.e("PlayUrlResolver", lastError)
                     errorWithRetry(str(R.string.player_parse_error), false)
                 }
             }
@@ -362,6 +354,10 @@ class PlayUrlResolver(private val host: Host) {
             }
         } else if (pb.type == 3) {
             parseMix(pb, false, gen)
+        } else {
+            // 未知解析 type 不再静默无反应,明确提示并留日志
+            AppLog.i("echo-unsupported-parse-type=" + pb.type + " name=" + pb.name)
+            errorWithRetry(str(R.string.player_parse_error) + " (type=" + pb.type + ")", false)
         }
     }
 
@@ -393,15 +389,28 @@ class PlayUrlResolver(private val host: Host) {
             }
         }
         val finalExtendName = extendName
-        val parseTargets = SuperParse.buildTargets(jxs, parseFlag + "123")
+        val parseTargets = SuperParse.buildTargets(jxs, parseFlag ?: "")
         pool.execute {
             if (!isParseResultCurrent(gen)) return@execute
             if (isSuper) {
-                val rs = SuperParse.parse(jxs, parseFlag + "123", requireNotNull(webUrl), parseTargets)
+                val rs = SuperParse.parse(jxs, parseFlag ?: "", requireNotNull(webUrl), parseTargets)
                 if (!rs.has("url") || rs.optString("url").isEmpty()) {
-                    val bridge = host.view()
-                    if (isParseResultCurrent(gen) && bridge != null) {
-                        bridge.runOnUi { bridge.showTip(str(R.string.player_parse_error), false, true) }
+                    if (parseTargets.jsonJx.isNotEmpty()) {
+                        // parses 全是 type1(无网页解析)时直接并行 JSON 解析,不再必然失败
+                        val res = SuperParse.doJsonJx(parseTargets.jsonJx, requireNotNull(webUrl))
+                        if (res.has("url") && res.optString("url").isNotEmpty()) {
+                            rsJsonJX(gen, res, false)
+                        } else {
+                            val bridge = host.view()
+                            if (isParseResultCurrent(gen) && bridge != null) {
+                                bridge.runOnUi { bridge.showTip(str(R.string.player_parse_error), false, true) }
+                            }
+                        }
+                    } else {
+                        val bridge = host.view()
+                        if (isParseResultCurrent(gen) && bridge != null) {
+                            bridge.runOnUi { bridge.showTip(str(R.string.player_parse_error), false, true) }
+                        }
                     }
                 } else {
                     if (rs.has("parse") && rs.optInt("parse", 0) == 1) {

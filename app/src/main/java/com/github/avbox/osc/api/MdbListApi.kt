@@ -59,22 +59,30 @@ object MdbListApi {
     const val ERR_NOT_FOUND = "not_found"
     const val ERR_NETWORK = "network"
     const val ERR_HTTP = "http"
-    /** 填了代理但连不上代理/代理返回错误（与直连连不上、key 无效区分提示）。 */
+    /** 填了代理但代理返回 5xx/407（代理本身的问题，与 key 无效区分提示）。 */
     const val ERR_PROXY = "proxy"
+    /** 走代理的网络失败细分：代理域名解析失败/连接超时/连接被重置，
+     *  界面分别提示，方便定位是代理域名被拦还是地址填错。 */
+    const val ERR_PROXY_DNS = "proxy_dns"
+    const val ERR_PROXY_TIMEOUT = "proxy_timeout"
+    const val ERR_PROXY_RESET = "proxy_reset"
     /** 直连失败细分（RatingHttp.classify）：DNS 解析失败/连接超时/连接被重置，
      *  界面分别给大白话建议；负缓存/熔断待遇同 ERR_NETWORK。 */
     const val ERR_DNS = "dns"
     const val ERR_TIMEOUT = "timeout"
     const val ERR_RESET = "reset"
 
-    /** 异常归类：走代理统一 ERR_PROXY，直连按失败类型细分。 */
-    private fun networkError(e: Exception): String =
-        if (usingProxy()) ERR_PROXY else when (RatingHttp.classify(e)) {
-            RatingHttp.FailureKind.DNS -> ERR_DNS
-            RatingHttp.FailureKind.TIMEOUT -> ERR_TIMEOUT
-            RatingHttp.FailureKind.RESET, RatingHttp.FailureKind.TLS -> ERR_RESET
-            RatingHttp.FailureKind.OTHER -> ERR_NETWORK
+    /** 异常归类：直连与走代理都按失败类型细分（代理版带 proxy_ 前缀）。 */
+    private fun networkError(e: Exception): String {
+        val proxy = usingProxy()
+        return when (RatingHttp.classify(e)) {
+            RatingHttp.FailureKind.DNS -> if (proxy) ERR_PROXY_DNS else ERR_DNS
+            RatingHttp.FailureKind.TIMEOUT -> if (proxy) ERR_PROXY_TIMEOUT else ERR_TIMEOUT
+            RatingHttp.FailureKind.RESET, RatingHttp.FailureKind.TLS ->
+                if (proxy) ERR_PROXY_RESET else ERR_RESET
+            RatingHttp.FailureKind.OTHER -> if (proxy) ERR_PROXY else ERR_NETWORK
         }
+    }
 
 
     // 落盘缓存：开 VPN 查过一次后，不开 VPN 也能先显示缓存（7 天过期）
@@ -306,7 +314,8 @@ object MdbListApi {
         ERR_NOT_FOUND -> now + NEGATIVE_NOT_FOUND_MS
         ERR_RATE_LIMIT -> nextUtcMidnight(now)
         ERR_INVALID_KEY -> Long.MAX_VALUE
-        ERR_NETWORK, ERR_PROXY, ERR_DNS, ERR_TIMEOUT, ERR_RESET -> now + NEGATIVE_NETWORK_MS
+        ERR_NETWORK, ERR_PROXY, ERR_PROXY_DNS, ERR_PROXY_TIMEOUT, ERR_PROXY_RESET,
+            ERR_DNS, ERR_TIMEOUT, ERR_RESET -> now + NEGATIVE_NETWORK_MS
         else -> now + NEGATIVE_HTTP_MS
     }
 
@@ -363,7 +372,8 @@ object MdbListApi {
         return when (error) {
             ERR_INVALID_KEY -> error
             ERR_RATE_LIMIT -> if (now < nextUtcMidnight(at)) error else null
-            ERR_NETWORK, ERR_HTTP, ERR_PROXY, ERR_DNS, ERR_TIMEOUT, ERR_RESET ->
+            ERR_NETWORK, ERR_HTTP, ERR_PROXY, ERR_PROXY_DNS, ERR_PROXY_TIMEOUT, ERR_PROXY_RESET,
+                ERR_DNS, ERR_TIMEOUT, ERR_RESET ->
                 if (now - at < CIRCUIT_NETWORK_MS) error else null
             else -> null
         }
@@ -375,13 +385,19 @@ object MdbListApi {
      * 保证分级参数出问题时 ratings 不被连带拖没。鉴权/超限类错误不重试（重试也没用）。
      */
     private suspend fun fetch(url: String, apiKey: String): Result {
-        var response = RatingHttp.getRaw(url) {
+        // 走代理优先纯系统 DNS（与浏览器一致、吃 VPN 路由），失败 RatingHttp 换 DoH 路重试；
+        // 直连保持 DoH 优先绕本地污染。实测朋友浏览器能开 workers.dev 代理、App 连不上，
+        // 就是旧版代理域名两路都退化系统 DNS 且直连路混 DoH 地址绕 VPN 的问题。
+        val preferSystemDns = usingProxy()
+        var response = RatingHttp.getRaw(url, preferSystemDns = preferSystemDns) {
             params("apikey", apiKey.trim())
             params("append_to_response", "parental")
         }
         if (response.code == 400 || response.code == 422) {
             AppLog.i("echo-mdblist parental rejected code=${response.code}, retry without")
-            response = RatingHttp.getRaw(url) { params("apikey", apiKey.trim()) }
+            response = RatingHttp.getRaw(url, preferSystemDns = preferSystemDns) {
+                params("apikey", apiKey.trim())
+            }
         }
         val remaining = runCatching { response.headers["X-RateLimit-Remaining"] }.getOrNull()
         if (response.code !in 200..299) {

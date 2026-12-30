@@ -150,8 +150,12 @@ class M3u8PurifyUseCase(context: Context, private val callback: Callback) {
     }
 
     private fun getBasePath(url: String): String {
-        val parts = RegexUtils.getPattern("/").split(url)
-        return parts[0] + "/"
+        // UriUtil.resolve 需要的是 playlist 文档本身的完整 URL：
+        // 相对分片 seg.ts、../seg.ts、/seg.ts 与 #EXT-X-KEY 的相对 URI
+        // 都会按它所在目录正确解析。旧实现按 "/" 切分只取 parts[0]，
+        // 对 https://host/path/list.m3u8 拼出 "https:/"，相对分片/KEY
+        // 全部解析错、按域名广告规则也永远匹配不到 host。
+        return url
     }
 
     private fun resolveForwardUrl(baseUrl: String, line: String): String {

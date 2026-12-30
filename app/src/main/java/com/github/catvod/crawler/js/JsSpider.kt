@@ -52,6 +52,34 @@ class JsSpider : Spider {
     private var emptyModuleBytecode: ByteArray? = null
     private val destroyed = AtomicBoolean(false)
 
+    // 超时毒化标记：单线程 executor 被一次超时调用占住后，后续调用只会
+    // 在队列里逐个超时。毒化后新调用直接快速失败，JsLoader 下次取源时
+    // 把本实例摘除并重建新上下文，不再让坏源全功能假死到切配置为止。
+    private val poisoned = AtomicBoolean(false)
+
+    // 初始化超时时执行线程可能仍在跑 JS，此时并发 destroy ctx 有原生层风险，
+    // 构造失败清理要跳过 ctx.destroy（宁可泄漏一个上下文也不崩进程）。
+    @Volatile
+    private var initTimedOut = false
+
+    /**
+     * 本实例是否还能用：模块无效/求值失败（jsObject 为空）、已销毁或
+     * 已毒化的空壳不算可用，JsLoader 不应把它们放进正缓存。
+     * 新增只读属性，不改动任何已有签名（catvod 字节码守恒红线）。
+     */
+    val isUsable: Boolean
+        get() = jsObject != null && !destroyed.get() && !poisoned.get()
+
+    private fun poison(reason: String) {
+        if (!poisoned.compareAndSet(false, true)) return
+        AppLog.i("echo-js-spider-poisoned api=" + api + " reason=" + reason)
+        try {
+            cancelByTag()
+        } catch (ignored: Throwable) {
+            AppLog.d("JsSpider", "cancel http after poison failed")
+        }
+    }
+
     @Throws(Exception::class)
     constructor(key: String, api: String, cls: Class<*>?) {
         this.key = "J" + MD5.encode(key)
@@ -63,7 +91,7 @@ class JsSpider : Spider {
         } catch (th: Throwable) {
             destroyed.set(true)
             try {
-                ctx?.destroy()
+                if (!initTimedOut) ctx?.destroy()
             } catch (ignored: Throwable) {
                 AppLog.d("JsSpider", "cleanup ctx after init failure failed")
             }
@@ -137,11 +165,16 @@ class JsSpider : Spider {
     }
 
     private fun <T> submitAndWait(task: Callable<T>): T? {
+        if (destroyed.get() || poisoned.get()) return null
         try {
             return executor.submit(task).get(CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
             AppLog.i("echo-js-submitAndWait-interrupted")
+            return null
+        } catch (e: TimeoutException) {
+            // 连参数转换都排不上队，说明单线程已被前一次调用占死。
+            poison("submitAndWait-timeout")
             return null
         } catch (e: Exception) {
             AppLog.i("echo-js-submitAndWait-failed " + e)
@@ -151,15 +184,27 @@ class JsSpider : Spider {
 
     private fun call(func: String, vararg args: Any?): Any? {
         val target = jsObject ?: return null
-        if (destroyed.get()) return null
+        if (destroyed.get() || poisoned.get()) return null
+        // 统一 deadline：排队执行与等 Promise 共用同一份预算。
+        // 旧实现两段各等 120s，单次调用最坏阻塞调用方约 240s。
+        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CALL_TIMEOUT_MS)
         try {
             val pending = executor.submit(Callable { Async.run(target, func, args) })
-            val result = pending.get(CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            return result.get(CALL_TIMEOUT_MS)
+            val result = pending.get(remainingMs(deadlineNanos), TimeUnit.MILLISECONDS)
+            return result.get(remainingMs(deadlineNanos))
+        } catch (e: TimeoutException) {
+            poison("call-timeout:" + func)
+            return null
         } catch (e: Exception) {
             AppLog.i("Executor 提交或等待失败 " + e)
             return null
         }
+    }
+
+    private fun remainingMs(deadlineNanos: Long): Long {
+        val remaining = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+        if (remaining <= 0) throw TimeoutException("js call deadline exceeded")
+        return remaining
     }
 
     private fun cfg(ext: String?): JSObject {
@@ -309,9 +354,11 @@ class JsSpider : Spider {
 
             val loaded = FileUtils.loadModule(api)
             if (isInvalidModuleContent(loaded)) {
-                return@Callable null
+                // 模块下载为空/404/HTML 错误页：抛错让创建失败，
+                // 不再造一个 jsObject 为空的空壳进正缓存永远返回空。
+                throw IllegalStateException("js module invalid or empty: " + api)
             }
-            var content: String = loaded ?: return@Callable null
+            var content: String = loaded ?: throw IllegalStateException("js module missing: " + api)
 
             if (content.startsWith("//bb")) {
                 cat = true
@@ -321,7 +368,7 @@ class JsSpider : Spider {
                     requireNotNull(ctx) { "js context not ready" }.evaluateModule(String.format(SPIDER_STRING_CODE, key + ".js") + "globalThis." + key + " = globalThis.__JS_SPIDER__;", "tv_box_root.js")
                 } catch (th: Throwable) {
                     AppLog.i("echo-bytecode-execute-error " + api + ", msg=" + th.message)
-                    return@Callable null
+                    throw IllegalStateException("js bytecode execute failed: " + api, th)
                 }
             } else {
                 if (content.contains("__JS_SPIDER__")) {
@@ -337,22 +384,29 @@ class JsSpider : Spider {
                     requireNotNull(ctx) { "js context not ready" }.evaluateModule(String.format(SPIDER_STRING_CODE, api) + "globalThis." + key + " = globalThis.__JS_SPIDER__;", "tv_box_root.js")
                 } catch (th: Throwable) {
                     AppLog.i("echo-evaluateModule-error " + api + ", msg=" + th.message)
-                    return@Callable null
+                    throw IllegalStateException("js module evaluate failed: " + api, th)
                 }
             }
             jsObject = get(requireNotNull(ctx) { "js context not ready" }.globalObject, key) as JSObject?
+            if (jsObject == null) {
+                throw IllegalStateException("js spider object missing (no default export): " + api)
+            }
             jsObject?.hold()
             return@Callable null
         })
         try {
-            init.get(CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            init.get(INIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         } catch (e: ExecutionException) {
             val cause = e.cause
             if (cause is Exception) throw cause
             throw Exception(cause)
         } catch (e: TimeoutException) {
             AppLog.i("echo-js-init-timeout " + api)
+            initTimedOut = true
             init.cancel(true)
+            // 初始化超时同样算创建失败：不缓存半成品空壳，
+            // 由 JsLoader 负缓存一段时间后允许重试重建。
+            throw IllegalStateException("js init timeout: " + api, e)
         }
     }
 
@@ -557,11 +611,15 @@ class JsSpider : Spider {
 
     private fun callConverted(func: String, converter: (Any?) -> Any?, vararg args: Any?): Any? {
         val target = jsObject ?: return null
-        if (destroyed.get()) return null
+        if (destroyed.get() || poisoned.get()) return null
+        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CALL_TIMEOUT_MS)
         return try {
             val pending = executor.submit(Callable { Async.run(target, func, args, converter) })
-            val result = pending.get(CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            result.get(CALL_TIMEOUT_MS)
+            val result = pending.get(remainingMs(deadlineNanos), TimeUnit.MILLISECONDS)
+            result.get(remainingMs(deadlineNanos))
+        } catch (e: TimeoutException) {
+            poison("call-timeout:" + func)
+            null
         } catch (e: Exception) {
             AppLog.i("echo-js-call-failed " + e)
             null
@@ -699,7 +757,14 @@ class JsSpider : Spider {
                     "export const encrypt = empty;\n" +
                     "export const decrypt = empty;"
 
-        private const val CALL_TIMEOUT_MS: Long = 120_000
+        // 单次 JS 调用统一 deadline。各调用方等待上限：详情/列表/播放/分类
+        // 为源 timeout（5–60s、默认 15s），聚合搜索 30s；60s 已覆盖最宽
+        // 调用方，再久的结果也没人接收，只会占住单线程队列。
+        private const val CALL_TIMEOUT_MS: Long = 60_000
+
+        // 初始化含模块下载与求值，慢网络下需要更宽预算；超时即创建失败
+        // 走负缓存，不进正缓存。创建仍在 JsLoader 全局锁内串行（见报告留待项）。
+        private const val INIT_TIMEOUT_MS: Long = 120_000
 
         private const val SPIDER_STRING_CODE: String = "import * as spider from '%s'\n\n" +
                 "if (!globalThis.__JS_SPIDER__) {\n" +

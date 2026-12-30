@@ -160,6 +160,16 @@
     <string name="search_hot_empty">暂无热搜数据</string>
     <string name="search_no_exact_result">未找到与「%1$s」完全一致的结果</string>
     <string name="search_no_result">「%1$s」暂无搜索结果</string>
+    <string name="search_source_summary">%1$d 个源搜完（%2$d 个没结果），%3$d 个超时已跳过，%4$d 个打不开</string>
+    <string name="search_source_failed_names">打不开的源：%1$s</string>
+    <string name="search_source_timeout_names">太慢已跳过的源：%1$s</string>
+    <string name="search_retry_failed">重试超时/失败的源</string>
+    <string name="search_fail_no_source">这个源在当前配置里找不到了</string>
+    <string name="search_fail_unknown_type">这个源的类型不支持搜索</string>
+    <string name="search_fail_spider_empty">这个源没返回内容，可能已失效</string>
+    <string name="search_fail_spider_error">这个源运行出错，可能已失效</string>
+    <string name="search_fail_api_error">这个源连不上或返回异常</string>
+    <string name="search_fail_generic">这个源搜索失败</string>
 
     <string name="cast_title">投屏到设备</string>
     <string name="cast_hint">确认电视/盒子已安装AVBox或已打开DLNA投屏\n电视/盒子与手机连接在同一Wi-Fi下</string>

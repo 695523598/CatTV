@@ -20,10 +20,7 @@ import com.github.avbox.osc.util.MD5
 import com.github.avbox.osc.util.PermissionHelper
 import com.github.avbox.osc.util.PySourcePack
 
-import java.io.BufferedReader
 import java.io.File
-import java.io.FileInputStream
-import java.io.InputStreamReader
 import java.util.ArrayList
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
@@ -528,7 +525,10 @@ class ConfigLoader(private val owner: ApiConfig) {
                 } else if (response.body == null) {
                     error = "empty body"
                 } else {
-                    result = requireNotNull(ApiConfig.FindResult(response.body.string(), configKey)) { "find result failed" }
+                    val bodyBytes = response.body.bytes()
+                    val declaredCharset = response.body.contentType()?.charset()?.name()
+                    val bodyText = ConfigParser.decodeConfigBytes(bodyBytes, declaredCharset)
+                    result = requireNotNull(ApiConfig.FindResult(bodyText, configKey)) { "find result failed" }
                     val packedPy = PySourcePack.packUrl(apiUrl, result)
                     if (packedPy != null) result = packedPy
                     if (apiUrl.startsWith("clan")) {
@@ -554,15 +554,8 @@ class ConfigLoader(private val owner: ApiConfig) {
     }
 
     private fun readConfigFile(f: File): String {
-        BufferedReader(InputStreamReader(FileInputStream(f), "UTF-8")).use { bReader ->
-            val sb = StringBuilder()
-            var s: String? = bReader.readLine()
-            while (s != null) {
-                sb.append(s + "\n")
-                s = bReader.readLine()
-            }
-            return sb.toString()
-        }
+        // 缓存回读同样走 UTF-8/GBK 探测,不再硬编码 UTF-8 把 GBK config 读成乱码
+        return ConfigParser.decodeConfigBytes(f.readBytes(), null)
     }
 
     private companion object {

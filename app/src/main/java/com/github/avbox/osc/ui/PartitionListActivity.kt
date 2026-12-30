@@ -268,7 +268,7 @@ private fun PartitionListScreen(mode: String, videosJson: String?, onBack: () ->
 
             ui.state == PartitionListViewModel.State.Empty -> LoadStateBox(
                 state = LoadState.Empty,
-                emptyText = stringResource(R.string.common_empty_content),
+                emptyText = ui.errorMsg ?: stringResource(R.string.common_empty_content),
                 errorText = "",
                 retryText = "",
                 modifier = Modifier

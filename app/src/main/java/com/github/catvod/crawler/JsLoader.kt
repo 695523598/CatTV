@@ -32,6 +32,7 @@ class JsLoader {
         clearGeneration.incrementAndGet()
         val stale = ArrayList(spiders.values)
         spiders.clear()
+        failures.clear()
         classes.clear()
         recentKey = ""
         for (spider in stale) {
@@ -136,18 +137,60 @@ class JsLoader {
         return null
     }
 
+    // 负缓存键带 api/ext/jar 指纹：同 key 换了源地址/参数不被旧失败误伤。
+    private fun failureKey(key: String, api: String?, ext: String?, jar: String?): String {
+        val fingerprint = MD5.string2MD5(api.orEmpty() + "\n" + ext.orEmpty() + "\n" + jar.orEmpty())
+        return key + "|" + fingerprint
+    }
+
+    private fun negativeCached(failureKey: String): Boolean {
+        val until = failures[failureKey] ?: return false
+        if (System.currentTimeMillis() < until) return true
+        failures.remove(failureKey, until)
+        return false
+    }
+
+    // 缓存里的实例若已毒化/空壳，摘除退役并返回 null 让调用方重建；
+    // 这是超时隔离的自愈入口（下一次访问该源即换新上下文）。
+    private fun usableCached(key: String): Spider? {
+        val cached = spiders[key] ?: return null
+        if (cached is JsSpider && !cached.isUsable) {
+            if (spiders.remove(key, cached)) {
+                Log.i("JSLoader", "echo-getSpider evict unusable " + key)
+                try {
+                    cached.cancelByTag()
+                } catch (ignored: Throwable) {
+                    AppLog.d("JsLoader", "cancel unusable spider failed")
+                }
+                SpiderReaper.retire(cached)
+            }
+            return null
+        }
+        return cached
+    }
+
     fun getSpider(key: String?, api: String?, ext: String?, jar: String?): Spider {
         recentKey = requireNotNull(key) { "site key is null" }
-        spiders[key]?.let {
+        usableCached(key)?.let {
             Log.i("JSLoader", "echo-getSpider cached " + key)
             return it
         }
+        val failKey = failureKey(key, api, ext, jar)
+        if (negativeCached(failKey)) {
+            // 刚失败过的源短时间内直接快速失败，不再反复全量下载+初始化
+            // 拖住全局创建锁；TTL 过后自动允许重试。
+            Log.i("JSLoader", "echo-getSpider negative-cached " + key)
+            return SpiderNull()
+        }
         val generation = clearGeneration.get()
         synchronized(creationLock) {
-            val cached = spiders[key]
+            val cached = usableCached(key)
             if (cached != null) {
                 Log.i("JSLoader", "echo-getSpider cached " + key)
                 return cached
+            }
+            if (negativeCached(failKey)) {
+                return SpiderNull()
             }
             var classLoader: Class<*>? = null
             if (!jar.isNullOrEmpty()) {
@@ -164,14 +207,25 @@ class JsLoader {
                 sp = created
                 created.siteKey = key
                 created.init(AppContextHolder.context(), ext)
+                if (!created.isUsable) {
+                    // init 阶段超时毒化等：空壳不进正缓存，走负缓存后重试重建。
+                    AppLog.i("echo-getSpider-unusable-after-init " + key)
+                    failures[failKey] = System.currentTimeMillis() + FAILURE_TTL_MS
+                    destroyLater(created)
+                    return SpiderNull()
+                }
                 if (generation == clearGeneration.get()) {
+                    failures.remove(failKey)
                     spiders[key] = created
                     return created
                 }
                 destroyLater(created)
                 return SpiderNull()
             } catch (th: Throwable) {
+                // 模块无效/求值失败/初始化超时都在这里：记负缓存，
+                // TTL 内快速失败，避免坏源被反复全量重试。
                 AppLog.i("echo-getSpider-error " + th.message)
+                failures[failKey] = System.currentTimeMillis() + FAILURE_TTL_MS
                 sp?.let { destroyLater(it) }
             }
             return SpiderNull()
@@ -205,6 +259,11 @@ class JsLoader {
 
         private val spiders = ConcurrentHashMap<String, Spider>()
         private val classes = ConcurrentHashMap<String, Class<*>>()
+
+        // 失败负缓存：failureKey -> 到期时间戳。60s 足够挡住聚合搜索/
+        // 预热对坏源的反复全量重试，又不至于网络恢复后久等。
+        private val failures = ConcurrentHashMap<String, Long>()
+        private const val FAILURE_TTL_MS: Long = 60_000
 
         @JvmStatic
         fun destroy() {

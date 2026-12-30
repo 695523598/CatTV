@@ -651,6 +651,7 @@ fun HomePage(
                                     PartitionSection(
                                         title = section.name,
                                         state = partition.state,
+                                        errorMsg = partition.errorMsg,
                                         // 该分区喂大海报时跳过已上墙张数防重复
                                         videos = if (immersiveHero &&
                                             heroSource == section.id
@@ -1327,6 +1328,7 @@ private fun handleCardClick(vm: HomeViewModel, video: Movie.Video, context: andr
 private fun PartitionSection(
     title: String,
     state: HomeViewModel.PartitionState,
+    errorMsg: String? = null,
     videos: List<Movie.Video>,
     onLoadMore: () -> Unit,
     onCardClick: (Movie.Video) -> Unit,
@@ -1417,7 +1419,7 @@ private fun PartitionSection(
             }
 
             HomeViewModel.PartitionState.Empty -> Text(
-                text = stringResource(R.string.common_empty_content),
+                text = errorMsg ?: stringResource(R.string.common_empty_content),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp),

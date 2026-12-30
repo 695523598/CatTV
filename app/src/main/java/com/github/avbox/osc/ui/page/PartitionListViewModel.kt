@@ -43,6 +43,7 @@ class PartitionListViewModel : ViewModel(), TmdbPosterCache {
         val videos: List<Movie.Video> = emptyList(),
         val nextPage: Int = FIRST_PAGE,
         val maxPage: Int = 0,
+        val errorMsg: String? = null,
     ) {
         val hasMore: Boolean get() = !(maxPage > 0 && nextPage > maxPage)
     }
@@ -209,11 +210,32 @@ class PartitionListViewModel : ViewModel(), TmdbPosterCache {
 
     private fun applyResult(page: Int, abs: AbsXml?) {
         val videos = abs?.movie?.videoList ?: emptyList()
-        val maxPage = abs?.movie?.pagecount ?: 0
+        var maxPage = abs?.movie?.pagecount ?: 0
         val cur = _ui.value
-        _ui.value = when {
-            videos.isEmpty() && page == FIRST_PAGE -> UiState(State.Empty, emptyList(), FIRST_PAGE, maxPage)
-            else -> UiState(State.Ready, if (page == 0) videos else cur.videos + videos, page + 1, maxPage)
+        if (videos.isEmpty() && page == FIRST_PAGE) {
+            _ui.value = UiState(
+                State.Empty, emptyList(), FIRST_PAGE, maxPage,
+                abs?.msg?.takeIf { it.isNotEmpty() }
+            )
+            return
         }
+        // 去重合并:服务端忽略 pg 返回重复页时不再无限堆叠
+        val seen = HashSet<String>()
+        val merged = ArrayList<Movie.Video>()
+        val base = if (page == 0 || page == FIRST_PAGE) emptyList() else cur.videos
+        for (video in base + videos) {
+            val key = video.id?.takeIf { it.isNotEmpty() }
+                ?: ((video.name ?: "") + "|" + (video.pic ?: ""))
+            if (seen.add(key)) merged.add(video)
+        }
+        val addedNew = merged.size > base.size
+        // 翻页终止:空页/整页重复/pagecount 缺失但不足一页/已达 total,任一即停
+        val pageSize = abs?.movie?.pagesize ?: 0
+        val total = abs?.movie?.recordcount ?: 0
+        val exhausted = videos.isEmpty() || !addedNew ||
+            (maxPage <= 0 && pageSize > 0 && videos.size < pageSize) ||
+            (total > 0 && merged.size >= total)
+        if (exhausted && (maxPage <= 0 || maxPage > page)) maxPage = page
+        _ui.value = UiState(State.Ready, merged, page + 1, maxPage)
     }
 }

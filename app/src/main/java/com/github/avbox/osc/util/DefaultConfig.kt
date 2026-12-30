@@ -86,13 +86,13 @@ object DefaultConfig {
     @JvmStatic
     fun safeJsonString(obj: JsonObject, key: String, defaultVal: String): String {
         try {
-            if (obj.has(key)) {
-                return if (obj.get(key).isJsonObject || obj.get(key).isJsonArray)
-                    obj.get(key).toString().trim { it <= ' ' }
-                else
-                    obj.getAsJsonPrimitive(key).asString.trim { it <= ' ' }
-            } else
-                return defaultVal
+            if (!obj.has(key)) return defaultVal
+            val el = obj.get(key)
+            if (el == null || el.isJsonNull) return defaultVal
+            return if (el.isJsonObject || el.isJsonArray)
+                el.toString().trim { it <= ' ' }
+            else
+                el.asJsonPrimitive.asString.trim { it <= ' ' }
         } catch (th: Throwable) {
             AppLog.d("DefaultConfig", "json key '" + key + "' not a plain string, use default")
         }
@@ -102,10 +102,17 @@ object DefaultConfig {
     @JvmStatic
     fun safeJsonInt(obj: JsonObject, key: String, defaultVal: Int): Int {
         try {
-            if (obj.has(key))
-                return obj.getAsJsonPrimitive(key).asInt
-            else
-                return defaultVal
+            if (!obj.has(key)) return defaultVal
+            val el = obj.get(key)
+            if (el == null || el.isJsonNull || !el.isJsonPrimitive) return defaultVal
+            val prim = el.asJsonPrimitive
+            // 布尔开关(searchable:false 等)不能走 asInt,否则抛错回退默认值等于读反
+            if (prim.isBoolean) return if (prim.asBoolean) 1 else 0
+            if (prim.isNumber) return prim.asDouble.toInt()
+            val text = prim.asString.trim { it <= ' ' }
+            if (text.equals("true", ignoreCase = true)) return 1
+            if (text.equals("false", ignoreCase = true)) return 0
+            return text.toDoubleOrNull()?.toInt() ?: defaultVal
         } catch (th: Throwable) {
             AppLog.d("DefaultConfig", "json key '" + key + "' not a number, use default")
         }
@@ -117,12 +124,15 @@ object DefaultConfig {
         val result = ArrayList<String>()
         try {
             if (obj.has(key)) {
-                if (obj.get(key).isJsonObject) {
-                    result.add(obj.get(key).asString)
-                } else {
-                    for (opt in obj.getAsJsonArray(key)) {
-                        result.add(opt.asString)
+                val el = obj.get(key)
+                when {
+                    el == null || el.isJsonNull -> Unit
+                    el.isJsonArray -> for (opt in el.asJsonArray) {
+                        // 单条异型只跳过该条,不丢整表
+                        if (opt != null && opt.isJsonPrimitive) result.add(opt.asString)
                     }
+                    el.isJsonPrimitive -> result.add(el.asString)
+                    else -> Unit
                 }
             }
         } catch (th: Throwable) {

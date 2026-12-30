@@ -43,7 +43,10 @@ import kotlin.coroutines.resumeWithException
  *
  * 只换解析方式，不关证书校验：TLS 仍按域名校验（SNI/证书都走原域名），
  * 不硬编码目标 IP。超时放宽到 15 秒；连接类失败（DNS/连接超时/被重置/TLS 握手）
- * 先清该域名 DNS 缓存、换一种 DNS 顺序（DoH 优先↔系统优先）再试 1 次，
+ * 先清该域名 DNS 缓存、换另一路 DNS 再试 1 次：直连评分域名 DoH 优先→纯系统 DNS
+ * （系统路吃 VPN 的 fake-ip 路由，与浏览器一致）；走用户代理（如 workers.dev）则
+ * 纯系统 DNS 优先→DoH 优先（代理域名不在评分域名表里，旧版两路都退化成系统 DNS，
+ * 等于没换路；且 DoH 拿到的真实 IP 可能绕过 VPN 直连被重置，所以代理先走系统路）。
  * 读超时不重试（请求可能已到服务端，避免重复烧 MDBList 额度）。并支持域名兜底
  * （如 api.tmdb.org 失败再试 api.themoviedb.org）。全程异步，不阻塞界面。
  */
@@ -64,8 +67,9 @@ object RatingHttp {
 
     fun isRatingHost(hostname: String): Boolean = hostname.lowercase() in RATING_HOSTS
 
-    /** DNS 顺序策略：首试 DoH 优先，连接失败换系统优先再试（反之亦然的入口预留）。 */
-    enum class DnsStrategy { DOH_FIRST, SYSTEM_FIRST }
+    /** DNS 策略：DOH_FIRST=国内 DoH 解析排前合并系统结果；SYSTEM_ONLY=纯系统 DNS
+     *  （与浏览器一致、吃 VPN 路由，不混入 DoH 真实 IP 免得绕过 VPN）。 */
+    enum class DnsStrategy { DOH_FIRST, SYSTEM_ONLY }
 
     /** 连接失败分类，界面大白话提示用（DNS 解析失败/超时/被重置/TLS/其他）。 */
     enum class FailureKind { DNS, TIMEOUT, RESET, TLS, OTHER }
@@ -105,7 +109,7 @@ object RatingHttp {
             clients[strategy]?.let { return it }
             val base = HttpClients.defaultClient
             val builder = if (base != null) base.newBuilder() else OkHttpClient.Builder()
-            builder.dns(dnsByStrategy.computeIfAbsent(strategy) { RatingDns(it) })
+            builder.dns(dnsByStrategy.computeIfAbsent(strategy) { RatingDns(it, dohForAllHosts = true) })
             builder.connectTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
             builder.readTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
             builder.writeTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -144,13 +148,14 @@ object RatingHttp {
     suspend fun getRaw(
         url: String,
         fallbackUrl: String? = null,
+        preferSystemDns: Boolean = false,
         init: HttpRequest.() -> Unit = {},
     ): HttpRawResponse {
         val urls = listOfNotNull(url, fallbackUrl?.takeIf { it != url })
         var lastError: Exception? = null
         for ((index, candidate) in urls.withIndex()) {
             try {
-                return executeWithRetry(HttpRequest(candidate).apply(init).build())
+                return executeWithRetry(HttpRequest(candidate).apply(init).build(), preferSystemDns)
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 lastError = e
@@ -168,19 +173,24 @@ object RatingHttp {
         init: HttpRequest.() -> Unit = {},
     ): String = String(getRaw(url, fallbackUrl, init).body, Charsets.UTF_8)
 
-    private suspend fun executeWithRetry(request: Request): HttpRawResponse {
+    private suspend fun executeWithRetry(request: Request, preferSystemDns: Boolean): HttpRawResponse {
+        // 直连评分域名：DoH 优先（绕本地污染），失败换纯系统 DNS（吃 VPN 路由）。
+        // 走用户代理：纯系统 DNS 优先（与浏览器一致），失败换 DoH 拿另一组地址再试。
+        val first = if (preferSystemDns) DnsStrategy.SYSTEM_ONLY else DnsStrategy.DOH_FIRST
+        val second = if (preferSystemDns) DnsStrategy.DOH_FIRST else DnsStrategy.SYSTEM_ONLY
         try {
-            return execute(request, DnsStrategy.DOH_FIRST)
+            return execute(request, first)
         } catch (e: IOException) {
             if (!isAlternateRetryable(e)) throw e
             // 首试连接类失败：多半是这一路 DNS 给的地址不通（污染/被墙/缓存了坏地址）。
-            // 清缓存换系统 DNS 优先再试一次；请求还没连上服务端，不重复烧额度。
+            // 清缓存换另一路 DNS 再试一次；请求还没连上服务端，不重复烧额度。
             AppLog.i(
-                "echo-rating alternate dns host=${request.url.host} kind=${classify(e)} msg=${e.message}",
+                "echo-rating alternate dns host=${request.url.host} kind=${classify(e)} " +
+                    "from=$first to=$second msg=${e.message}",
             )
             invalidateDns(request.url.host)
             delay(RETRY_DELAY_MS)
-            return execute(request, DnsStrategy.SYSTEM_FIRST)
+            return execute(request, second)
         }
     }
 
@@ -220,7 +230,12 @@ object RatingHttp {
  * 非评分域名直接走系统 DNS，不影响源站/播放等其他请求。
  * 解析结果缓存 10 分钟，避免每次请求都查 DoH。
  */
-class RatingDns(private val strategy: RatingHttp.DnsStrategy) : Dns {
+class RatingDns(
+    private val strategy: RatingHttp.DnsStrategy,
+    /** true 时非评分域名（用户代理的 workers.dev 等）也走 DoH 合并解析，
+     *  换路重试才能拿到与系统 DNS 不同的一组地址；图片容错旧入口保持只管评分域名。 */
+    private val dohForAllHosts: Boolean = false,
+) : Dns {
 
     fun invalidate(hostname: String) {
         cache.remove(hostname.lowercase())
@@ -233,7 +248,11 @@ class RatingDns(private val strategy: RatingHttp.DnsStrategy) : Dns {
 
     @Throws(UnknownHostException::class)
     override fun lookup(hostname: String): List<InetAddress> {
-        if (!RatingHttp.isRatingHost(hostname)) return Dns.SYSTEM.lookup(hostname)
+        // 纯系统路：与浏览器一致，VPN 的 fake-ip 路由靠系统 DNS，不能混 DoH 真实 IP
+        if (strategy == RatingHttp.DnsStrategy.SYSTEM_ONLY) return Dns.SYSTEM.lookup(hostname)
+        if (!dohForAllHosts && !RatingHttp.isRatingHost(hostname)) {
+            return Dns.SYSTEM.lookup(hostname)
+        }
         val host = hostname.lowercase()
         cache[host]?.takeIf { System.currentTimeMillis() - it.at < CACHE_TTL_MS }
             ?.let { return it.addresses }
@@ -253,19 +272,11 @@ class RatingDns(private val strategy: RatingHttp.DnsStrategy) : Dns {
             try {
                 merged.addAll(Dns.SYSTEM.lookup(hostname))
             } catch (e: Exception) {
-                if (merged.isEmpty() && strategy == RatingHttp.DnsStrategy.SYSTEM_FIRST) {
-                    // 系统优先且系统解析直接失败时继续试 DoH，不在这里抛
-                } else if (merged.isEmpty()) {
-                    throw UnknownHostException(hostname)
-                }
+                if (merged.isEmpty()) throw UnknownHostException(hostname)
             }
         }
-        // 两路结果都合并、只换顺序：OkHttp 会逐个地址试连，排前面的是首选路
-        if (strategy == RatingHttp.DnsStrategy.DOH_FIRST) {
-            addDoh(); addSystem()
-        } else {
-            addSystem(); addDoh()
-        }
+        // DoH 结果排前、系统结果合并兜底：OkHttp 逐个地址试连
+        addDoh(); addSystem()
         if (merged.isEmpty()) throw UnknownHostException(hostname)
         val result = merged.toList()
         cache[host] = Entry(result, System.currentTimeMillis())
