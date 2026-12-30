@@ -2,7 +2,11 @@ package com.github.avbox.osc.util.net
 
 import com.github.avbox.osc.net.HttpClients
 import com.github.avbox.osc.util.AppLog
+import java.io.EOFException
 import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.net.InetAddress
 import java.net.UnknownHostException
 import java.security.KeyStore
@@ -24,6 +28,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.dnsoverhttps.DnsOverHttps
 import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLHandshakeException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -37,7 +42,9 @@ import kotlin.coroutines.resumeWithException
  * 任一路通就能连。DoH 本身不可用时自动回退系统 DNS，不比原来差。
  *
  * 只换解析方式，不关证书校验：TLS 仍按域名校验（SNI/证书都走原域名），
- * 不硬编码目标 IP。超时放宽到 15 秒，失败自动重试 1 次，并支持域名兜底
+ * 不硬编码目标 IP。超时放宽到 15 秒；连接类失败（DNS/连接超时/被重置/TLS 握手）
+ * 先清该域名 DNS 缓存、换一种 DNS 顺序（DoH 优先↔系统优先）再试 1 次，
+ * 读超时不重试（请求可能已到服务端，避免重复烧 MDBList 额度）。并支持域名兜底
  * （如 api.tmdb.org 失败再试 api.themoviedb.org）。全程异步，不阻塞界面。
  */
 object RatingHttp {
@@ -57,21 +64,48 @@ object RatingHttp {
 
     fun isRatingHost(hostname: String): Boolean = hostname.lowercase() in RATING_HOSTS
 
-    @Volatile
-    private var client: OkHttpClient? = null
+    /** DNS 顺序策略：首试 DoH 优先，连接失败换系统优先再试（反之亦然的入口预留）。 */
+    enum class DnsStrategy { DOH_FIRST, SYSTEM_FIRST }
+
+    /** 连接失败分类，界面大白话提示用（DNS 解析失败/超时/被重置/TLS/其他）。 */
+    enum class FailureKind { DNS, TIMEOUT, RESET, TLS, OTHER }
+
+    fun classify(error: Throwable): FailureKind {
+        var e: Throwable? = error
+        while (e != null) {
+            when (e) {
+                is UnknownHostException -> return FailureKind.DNS
+                is SocketTimeoutException -> return FailureKind.TIMEOUT
+                is ConnectException -> return FailureKind.RESET
+                is SSLHandshakeException -> return FailureKind.TLS
+                is EOFException -> return FailureKind.RESET
+                is SocketException -> {
+                    val msg = e.message.orEmpty().lowercase()
+                    if ("reset" in msg || "broken pipe" in msg || "closed" in msg) {
+                        return FailureKind.RESET
+                    }
+                }
+            }
+            e = e.cause
+        }
+        return FailureKind.OTHER
+    }
+
+    private val clients = ConcurrentHashMap<DnsStrategy, OkHttpClient>()
+    private val dnsByStrategy = ConcurrentHashMap<DnsStrategy, RatingDns>()
 
     /**
      * 评分专用 OkHttp：派生自默认客户端（保留代理选择器等设置），
      * 换上容错 DNS、15 秒超时，并恢复系统默认证书校验
      * （默认客户端是信任所有证书，评分请求不沿用那个）。
      */
-    fun client(): OkHttpClient {
-        client?.let { return it }
+    fun client(strategy: DnsStrategy = DnsStrategy.DOH_FIRST): OkHttpClient {
+        clients[strategy]?.let { return it }
         synchronized(this) {
-            client?.let { return it }
+            clients[strategy]?.let { return it }
             val base = HttpClients.defaultClient
             val builder = if (base != null) base.newBuilder() else OkHttpClient.Builder()
-            builder.dns(RatingDns)
+            builder.dns(dnsByStrategy.computeIfAbsent(strategy) { RatingDns(it) })
             builder.connectTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
             builder.readTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
             builder.writeTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -86,9 +120,14 @@ object RatingHttp {
                 AppLog.e("RatingHttp", e)
             }
             val built = builder.build()
-            client = built
+            clients[strategy] = built
             return built
         }
+    }
+
+    /** 清掉某域名两种策略的 DNS 缓存，连接失败换路重试前调用。 */
+    fun invalidateDns(hostname: String) {
+        dnsByStrategy.values.forEach { it.invalidate(hostname) }
     }
 
     private fun defaultTrustManager(): X509TrustManager {
@@ -130,34 +169,49 @@ object RatingHttp {
     ): String = String(getRaw(url, fallbackUrl, init).body, Charsets.UTF_8)
 
     private suspend fun executeWithRetry(request: Request): HttpRawResponse {
-        var lastError: IOException? = null
-        repeat(2) { attempt ->
-            try {
-                return execute(request)
-            } catch (e: IOException) {
-                lastError = e
-                if (attempt == 0) delay(RETRY_DELAY_MS)
+        try {
+            return execute(request, DnsStrategy.DOH_FIRST)
+        } catch (e: IOException) {
+            if (!isAlternateRetryable(e)) throw e
+            // 首试连接类失败：多半是这一路 DNS 给的地址不通（污染/被墙/缓存了坏地址）。
+            // 清缓存换系统 DNS 优先再试一次；请求还没连上服务端，不重复烧额度。
+            AppLog.i(
+                "echo-rating alternate dns host=${request.url.host} kind=${classify(e)} msg=${e.message}",
+            )
+            invalidateDns(request.url.host)
+            delay(RETRY_DELAY_MS)
+            return execute(request, DnsStrategy.SYSTEM_FIRST)
+        }
+    }
+
+    /**
+     * 值得换 DNS 顺序重试的失败：DNS 解析失败、连接超时、连接被重置/拒绝、TLS 握手失败。
+     * 读超时不重试——请求可能已被服务端处理（如 MDBList 已扣额度），重试会重复烧。
+     */
+    private fun isAlternateRetryable(e: IOException): Boolean = when (classify(e)) {
+        FailureKind.DNS, FailureKind.RESET, FailureKind.TLS -> true
+        FailureKind.TIMEOUT ->
+            e.message.orEmpty().lowercase().contains("connect")
+        FailureKind.OTHER -> false
+    }
+
+    private suspend fun execute(request: Request, strategy: DnsStrategy): HttpRawResponse =
+        withContext(Dispatchers.IO) {
+            val call = client(strategy).newCall(request)
+            val response = suspendCancellableCoroutine<Response> { cont ->
+                cont.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        cont.resumeWithException(e)
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        cont.resume(response)
+                    }
+                })
             }
+            response.use { HttpRawResponse(it.body.bytes(), it.headers, it.code) }
         }
-        throw lastError ?: IOException("rating http failed")
-    }
-
-    private suspend fun execute(request: Request): HttpRawResponse = withContext(Dispatchers.IO) {
-        val call = client().newCall(request)
-        val response = suspendCancellableCoroutine<Response> { cont ->
-            cont.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    cont.resumeWithException(e)
-                }
-
-                override fun onResponse(call: Call, response: Response) {
-                    cont.resume(response)
-                }
-            })
-        }
-        response.use { HttpRawResponse(it.body.bytes(), it.headers, it.code) }
-    }
 }
 
 /**
@@ -166,48 +220,62 @@ object RatingHttp {
  * 非评分域名直接走系统 DNS，不影响源站/播放等其他请求。
  * 解析结果缓存 10 分钟，避免每次请求都查 DoH。
  */
-object RatingDns : Dns {
+class RatingDns(private val strategy: RatingHttp.DnsStrategy) : Dns {
 
-    private const val CACHE_TTL_MS = 10 * 60 * 1000L
+    fun invalidate(hostname: String) {
+        cache.remove(hostname.lowercase())
+    }
 
     private data class Entry(val addresses: List<InetAddress>, val at: Long)
 
     private val cache = ConcurrentHashMap<String, Entry>()
 
-    @Volatile
-    private var dohResolvers: List<DnsOverHttps>? = null
 
     @Throws(UnknownHostException::class)
     override fun lookup(hostname: String): List<InetAddress> {
         if (!RatingHttp.isRatingHost(hostname)) return Dns.SYSTEM.lookup(hostname)
-        cache[hostname]?.takeIf { System.currentTimeMillis() - it.at < CACHE_TTL_MS }
+        val host = hostname.lowercase()
+        cache[host]?.takeIf { System.currentTimeMillis() - it.at < CACHE_TTL_MS }
             ?.let { return it.addresses }
         val merged = LinkedHashSet<InetAddress>()
-        // DoH 优先：绕开本地 DNS 污染拿到的错误地址
-        for (resolver in resolvers()) {
-            try {
-                merged.addAll(resolver.lookup(hostname))
-                if (merged.isNotEmpty()) break
-            } catch (e: Exception) {
-                AppLog.i("echo-rating doh fail host=$hostname msg=${e.message}")
+        fun addDoh() {
+            // DoH：绕开本地 DNS 污染拿到的错误地址（阿里、腾讯任一成功即可）
+            for (resolver in resolvers()) {
+                try {
+                    merged.addAll(resolver.lookup(hostname))
+                    if (merged.isNotEmpty()) break
+                } catch (e: Exception) {
+                    AppLog.i("echo-rating doh fail host=$hostname msg=${e.message}")
+                }
             }
         }
-        // 系统 DNS 合并兜底（DoH 不可用时至少和原来一样）
-        try {
-            merged.addAll(Dns.SYSTEM.lookup(hostname))
-        } catch (e: Exception) {
-            if (merged.isEmpty()) throw UnknownHostException(hostname)
+        fun addSystem() {
+            try {
+                merged.addAll(Dns.SYSTEM.lookup(hostname))
+            } catch (e: Exception) {
+                if (merged.isEmpty() && strategy == RatingHttp.DnsStrategy.SYSTEM_FIRST) {
+                    // 系统优先且系统解析直接失败时继续试 DoH，不在这里抛
+                } else if (merged.isEmpty()) {
+                    throw UnknownHostException(hostname)
+                }
+            }
+        }
+        // 两路结果都合并、只换顺序：OkHttp 会逐个地址试连，排前面的是首选路
+        if (strategy == RatingHttp.DnsStrategy.DOH_FIRST) {
+            addDoh(); addSystem()
+        } else {
+            addSystem(); addDoh()
         }
         if (merged.isEmpty()) throw UnknownHostException(hostname)
         val result = merged.toList()
-        cache[hostname] = Entry(result, System.currentTimeMillis())
+        cache[host] = Entry(result, System.currentTimeMillis())
         return result
     }
 
     private fun resolvers(): List<DnsOverHttps> {
-        dohResolvers?.let { return it }
-        synchronized(this) {
-            dohResolvers?.let { return it }
+        sharedResolvers?.let { return it }
+        synchronized(RatingDns::class.java) {
+            sharedResolvers?.let { return it }
             // DoH 客户端自己用系统 DNS + bootstrap IP 连 DoH 服务器，
             // 这样本地 DNS 连 dns.alidns.com 都解析不了时也能连上
             val dohClient = OkHttpClient.Builder()
@@ -218,7 +286,7 @@ object RatingDns : Dns {
                 doh(dohClient, "https://dns.alidns.com/dns-query", "223.5.5.5", "223.6.6.6"),
                 doh(dohClient, "https://doh.pub/dns-query", "1.12.12.12", "120.53.53.53"),
             )
-            dohResolvers = built
+            sharedResolvers = built
             return built
         }
     }
@@ -229,4 +297,18 @@ object RatingDns : Dns {
             .url(url.toHttpUrl())
             .bootstrapDnsHosts(bootstrapIps.map { InetAddress.getByName(it) })
             .build()
+
+    companion object : Dns {
+        private const val CACHE_TTL_MS = 10 * 60 * 1000L
+
+        @Volatile
+        private var sharedResolvers: List<DnsOverHttps>? = null
+
+        // 兼容旧调用 RatingDns.lookup(...)（VodImages 图片容错 DNS）：走 DoH 优先实例
+        private val defaultInstance by lazy { RatingDns(RatingHttp.DnsStrategy.DOH_FIRST) }
+
+        @Throws(UnknownHostException::class)
+        override fun lookup(hostname: String): List<InetAddress> =
+            defaultInstance.lookup(hostname)
+    }
 }

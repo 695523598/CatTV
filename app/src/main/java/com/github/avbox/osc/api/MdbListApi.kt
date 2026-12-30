@@ -2,6 +2,7 @@ package com.github.avbox.osc.api
 
 import com.github.avbox.osc.util.AppLog
 import com.github.avbox.osc.util.KV
+import com.github.avbox.osc.util.KVKeys
 import com.github.avbox.osc.util.net.RatingHttp
 import com.google.gson.Gson
 import com.google.gson.JsonObject
@@ -36,6 +37,13 @@ import kotlinx.coroutines.sync.withPermit
  * 全局并发上限 2。负缓存与状态都绑 key 哈希，换 key 自动清掉重查。
  * 注意：只有豆瓣+TMDB 保底不算 MDBList 有数据，不会被这里误判完整锁死；
  * 上层 60 秒重试语义保留，但重试时会被负缓存/熔断挡住不真发请求。
+ *
+ * 代理：用户可在配置管理 → TMDB 填 MDBList 代理地址（选填，未填直连
+ * api.mdblist.com），所有请求把基地址换成所填代理，路径与 apikey 不变；
+ * 代码不内置任何公共代理。负缓存/熔断/状态绑 key+代理，换代理自动清状态重查。
+ * 代理会看到 apikey，设置页已提示只填自己信得过的代理。
+ * 无代理直连走 RatingHttp：国内 DoH（阿里/腾讯）+系统 DNS 合并解析，
+ * 连接类失败清 DNS 缓存换顺序重试一次；失败细分 DNS/超时/被重置给界面提示。
  */
 object MdbListApi {
 
@@ -51,8 +59,23 @@ object MdbListApi {
     const val ERR_NOT_FOUND = "not_found"
     const val ERR_NETWORK = "network"
     const val ERR_HTTP = "http"
+    /** 填了代理但连不上代理/代理返回错误（与直连连不上、key 无效区分提示）。 */
+    const val ERR_PROXY = "proxy"
+    /** 直连失败细分（RatingHttp.classify）：DNS 解析失败/连接超时/连接被重置，
+     *  界面分别给大白话建议；负缓存/熔断待遇同 ERR_NETWORK。 */
+    const val ERR_DNS = "dns"
+    const val ERR_TIMEOUT = "timeout"
+    const val ERR_RESET = "reset"
 
-    private const val BASE_URL = "https://api.mdblist.com/tmdb"
+    /** 异常归类：走代理统一 ERR_PROXY，直连按失败类型细分。 */
+    private fun networkError(e: Exception): String =
+        if (usingProxy()) ERR_PROXY else when (RatingHttp.classify(e)) {
+            RatingHttp.FailureKind.DNS -> ERR_DNS
+            RatingHttp.FailureKind.TIMEOUT -> ERR_TIMEOUT
+            RatingHttp.FailureKind.RESET, RatingHttp.FailureKind.TLS -> ERR_RESET
+            RatingHttp.FailureKind.OTHER -> ERR_NETWORK
+        }
+
 
     // 落盘缓存：开 VPN 查过一次后，不开 VPN 也能先显示缓存（7 天过期）
     private const val CACHE_PREFIX = "cache_mdblist_"
@@ -82,12 +105,58 @@ object MdbListApi {
 
     private data class CachedResult(val at: Long, val ratings: List<Rating>, val ageRating: String?)
 
-    /** key 只存哈希用于绑状态/负缓存，原文不落盘、不进日志。 */
+    /**
+     * 状态绑定哈希 = key + 当前代理基地址：换 key 或换代理都视为新配置，
+     * 旧负缓存/熔断/额度状态自动失效。key 原文不落盘、不进日志。
+     */
     private fun keyHash(apiKey: String): String {
         val digest = MessageDigest.getInstance("SHA-256")
-            .digest(apiKey.trim().toByteArray(Charsets.UTF_8))
+            .digest((apiKey.trim() + "|" + proxyBase()).toByteArray(Charsets.UTF_8))
         return digest.take(8).joinToString("") { "%02x".format(it) }
     }
+
+    /**
+     * 规范化用户填的代理基地址：去空白与尾斜杠、缺 scheme 自动补 https://、
+     * 误粘了 /tmdb 或 /imdb 结尾的完整接口地址时剥掉，免得路径拼成双份。
+     * 空串回空串（表示直连默认）。
+     */
+    fun normalizeProxyBase(raw: String): String {
+        var value = raw.trim().trimEnd('/')
+        if (value.isEmpty()) return ""
+        if (!value.startsWith("http://", true) && !value.startsWith("https://", true)) {
+            value = "https://$value"
+        }
+        for (suffix in listOf("/tmdb", "/imdb")) {
+            if (value.endsWith(suffix, true)) {
+                value = value.dropLast(suffix.length).trimEnd('/')
+                break
+            }
+        }
+        return value
+    }
+
+    /** 代理地址是否像个能用的基地址（有 scheme 且主机名非空），设置页校验用。 */
+    fun isValidProxyBase(raw: String): Boolean {
+        val value = normalizeProxyBase(raw)
+        if (value.isEmpty()) return true
+        val host = value.substringAfter("://").substringBefore('/').substringBefore(':')
+        return host.isNotBlank() && !host.contains(' ') &&
+            (host.contains('.') || host == "localhost")
+    }
+
+    /** 当前生效基地址：填了代理用代理，没填直连 api.mdblist.com。 */
+    fun proxyBase(): String =
+        normalizeProxyBase(KV.get(KVKeys.MDBLIST_API_BASE, ""))
+            .ifEmpty { KVKeys.MDBLIST_API_BASE_DEFAULT }
+
+    /** 是否在走用户填的代理（错误提示区分「连不上代理」用）。 */
+    fun usingProxy(): Boolean = proxyBase() != KVKeys.MDBLIST_API_BASE_DEFAULT
+
+    /**
+     * 代理地址变化后清掉旧配置的负缓存与状态（错误/额度），新代理立刻能查。
+     * 实际清理走 noteApiKeyChanged 的哈希比对（哈希含代理），这里只是语义入口。
+     */
+    fun noteProxyChanged(apiKey: String) = noteApiKeyChanged(apiKey)
 
     /**
      * key 变化时清掉旧 key 的负缓存与状态（错误/额度），新 key 立刻能重查，
@@ -237,7 +306,7 @@ object MdbListApi {
         ERR_NOT_FOUND -> now + NEGATIVE_NOT_FOUND_MS
         ERR_RATE_LIMIT -> nextUtcMidnight(now)
         ERR_INVALID_KEY -> Long.MAX_VALUE
-        ERR_NETWORK -> now + NEGATIVE_NETWORK_MS
+        ERR_NETWORK, ERR_PROXY, ERR_DNS, ERR_TIMEOUT, ERR_RESET -> now + NEGATIVE_NETWORK_MS
         else -> now + NEGATIVE_HTTP_MS
     }
 
@@ -294,7 +363,8 @@ object MdbListApi {
         return when (error) {
             ERR_INVALID_KEY -> error
             ERR_RATE_LIMIT -> if (now < nextUtcMidnight(at)) error else null
-            ERR_NETWORK, ERR_HTTP -> if (now - at < CIRCUIT_NETWORK_MS) error else null
+            ERR_NETWORK, ERR_HTTP, ERR_PROXY, ERR_DNS, ERR_TIMEOUT, ERR_RESET ->
+                if (now - at < CIRCUIT_NETWORK_MS) error else null
             else -> null
         }
     }
@@ -315,7 +385,13 @@ object MdbListApi {
         }
         val remaining = runCatching { response.headers["X-RateLimit-Remaining"] }.getOrNull()
         if (response.code !in 200..299) {
-            val error = errorForCode(response.code)
+            // 走代理时 5xx/407 多半是代理本身的问题，与 key 无效/额度分开提示；
+            // 401/403/429/404 仍按 MDBList 语义（代理透传的真实结果）
+            val error = if (usingProxy() && (response.code >= 500 || response.code == 407)) {
+                ERR_PROXY
+            } else {
+                errorForCode(response.code)
+            }
             AppLog.i("echo-mdblist http code=${response.code} error=$error")
             recordOutcome(error, remaining, apiKey)
             return Result(emptyList(), null, error)
@@ -363,9 +439,10 @@ object MdbListApi {
             throw e
         } catch (e: Exception) {
             AppLog.e("MdbListApi", e)
-            recordOutcome(ERR_NETWORK, null, apiKey)
-            writeNegative(cacheKey, ERR_NETWORK, apiKey)
-            fallback ?: Result(emptyList(), null, ERR_NETWORK)
+            val error = networkError(e)
+            recordOutcome(error, null, apiKey)
+            writeNegative(cacheKey, error, apiKey)
+            fallback ?: Result(emptyList(), null, error)
         }
     }
 
@@ -400,7 +477,7 @@ object MdbListApi {
         val fallback = cachedRatings(mediaType, tmdbId)
         precheck(cacheKey, apiKey, fallback)?.let { return it }
         return deduped("tmdb|" + segment(mediaType) + "|" + tmdbId + "|" + keyHash(apiKey)) {
-            fetchAndStore(cacheKey, "$BASE_URL/${segment(mediaType)}/$tmdbId", apiKey, fallback)
+            fetchAndStore(cacheKey, "${proxyBase()}/tmdb/${segment(mediaType)}/$tmdbId", apiKey, fallback)
         }
     }
 
@@ -421,7 +498,7 @@ object MdbListApi {
         return deduped("imdb|" + segment(mediaType) + "|" + imdbId + "|" + keyHash(apiKey)) {
             fetchAndStore(
                 cacheKey,
-                "https://api.mdblist.com/imdb/${segment(mediaType)}/$imdbId",
+                "${proxyBase()}/imdb/${segment(mediaType)}/$imdbId",
                 apiKey,
                 fallback,
             )
@@ -437,7 +514,7 @@ object MdbListApi {
         if (apiKey.isBlank()) return Result(emptyList(), null, ERR_NO_KEY)
         noteApiKeyChanged(apiKey)
         return try {
-            val result = semaphore.withPermit { fetch("$BASE_URL/movie/550", apiKey) }
+            val result = semaphore.withPermit { fetch("${proxyBase()}/tmdb/movie/550", apiKey) }
             if (result.error == null) {
                 synchronized(keyStateLock) {
                     try {
@@ -452,8 +529,9 @@ object MdbListApi {
             throw e
         } catch (e: Exception) {
             AppLog.e("MdbListApi", e)
-            recordOutcome(ERR_NETWORK, null, apiKey)
-            Result(emptyList(), null, ERR_NETWORK)
+            val error = networkError(e)
+            recordOutcome(error, null, apiKey)
+            Result(emptyList(), null, error)
         }
     }
 

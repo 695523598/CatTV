@@ -187,6 +187,8 @@ object KVKeys {
     const val TMDB_API_BASE_DEFAULT = "https://api.tmdb.org"
     const val TMDB_IMAGE_BASE_DEFAULT = "https://images.tmdb.org/t/p"
     const val MDBLIST_API_KEY = "mdblist_api_key"
+    const val MDBLIST_API_BASE = "mdblist_api_base"
+    const val MDBLIST_API_BASE_DEFAULT = "https://api.mdblist.com"
     const val PLAYER_BUTTON_LAYOUT = "player_button_layout"
     const val OPEN_EFFECT = "open_effect"
     const val OPEN_EFFECT_DURATION_MS = "open_effect_duration_ms"

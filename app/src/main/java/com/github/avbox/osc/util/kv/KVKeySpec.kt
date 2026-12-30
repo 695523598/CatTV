@@ -193,6 +193,7 @@ class KVKeySpec : KVDecoder.TypeRegistry {
             // 未注册时带默认值读靠 KVDecoder 兜底、无默认值读（如 APP_ICON_ALIAS）必回 null。
             register(KVKeys.LIVE_API_LINE_SOURCE, "")
             register(KVKeys.MDBLIST_API_KEY, "")
+            register(KVKeys.MDBLIST_API_BASE, "")
             register(KVKeys.PLAYER_BUTTON_LAYOUT, "")
             register(KVKeys.OPEN_EFFECT, "")
             register(KVKeys.APP_ICON_ALIAS, "")
