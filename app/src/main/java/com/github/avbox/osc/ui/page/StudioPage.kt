@@ -1981,7 +1981,7 @@ internal fun prefetchHomeExtraSections(sectionIds: Set<String>) {
     if (!tmdbReady() || sectionIds.isEmpty()) return
     StudioCache.prefetch {
         coroutineScope {
-            val jobs = mutableListOf<Deferred<Unit>>()
+            val jobs = mutableListOf<Deferred<*>>()
             if (HomeSettings.HomeExtraSection.Hot.key in sectionIds) {
                 jobs += async { runCatching { loadHomeHotMovies() } }
                 jobs += async { runCatching { loadHomeHotAll() } }
