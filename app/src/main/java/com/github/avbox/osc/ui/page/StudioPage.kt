@@ -69,6 +69,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.request.crossfade
 import com.github.avbox.osc.R
 import com.github.avbox.osc.api.TmdbApi
 import com.github.avbox.osc.bean.Movie
@@ -867,7 +868,7 @@ data class TmdbHomeListRequest(
     val region: String = "CN",
 )
 
-private data class HomePlatformSpec(
+internal data class HomePlatformSpec(
     val displayName: String,
     val logoText: String,
     val aliases: List<String>,
@@ -875,7 +876,7 @@ private data class HomePlatformSpec(
     val colorEnd: Long,
 )
 
-private data class HomePlatform(
+internal data class HomePlatform(
     val spec: HomePlatformSpec,
     val provider: TmdbApi.TmdbProvider,
     val region: String,
@@ -1429,7 +1430,7 @@ private fun HomeStudioCard(studio: Studio, ready: Boolean, onClick: () -> Unit) 
                 // 背景图后到淡入，不再渐变底上硬闪换图
                 model = ImageRequest.Builder(context)
                     .data(TmdbImages.backdropUrl(backdrop))
-                    .crossfade(300)
+                    .crossfade(true)
                     .build(),
                 contentDescription = studio.nameCn,
                 contentScale = ContentScale.Crop,
