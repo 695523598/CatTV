@@ -460,6 +460,48 @@ object HomeSettings {
 
     val immersiveHeroFlow: StateFlow<Boolean> = mutableImmersiveHero
 
+    /**
+     * 大海报来源：rec 推荐（默认，与此前一致）/ hot 热门榜单 / platform 播出平台 /
+     * studio 影视与动画厂牌 / platform_hot 平台热榜 / sort:<分区id> 源站分区。
+     * 所选来源无数据时首页自动回退推荐，不空白。
+     */
+    var heroSource: String
+        get() = KV.get(KVKeys.HOME_HERO_SOURCE, "").ifBlank { "rec" }
+        set(value) {
+            KV.put(KVKeys.HOME_HERO_SOURCE, value)
+            mutableHeroSource.value = value
+        }
+
+    private val mutableHeroSource = MutableStateFlow(heroSource)
+
+    val heroSourceFlow: StateFlow<String> = mutableHeroSource
+
+    /** 大海报轮播张数 3-10，默认 5（与此前固定张数一致）。 */
+    var heroCount: Int
+        get() = KV.get(KVKeys.HOME_HERO_COUNT, 0).let { if (it in 3..10) it else 5 }
+        set(value) {
+            val clamped = value.coerceIn(3, 10)
+            KV.put(KVKeys.HOME_HERO_COUNT, clamped)
+            mutableHeroCount.value = clamped
+        }
+
+    private val mutableHeroCount = MutableStateFlow(heroCount)
+
+    val heroCountFlow: StateFlow<Int> = mutableHeroCount
+
+    /** 大海报自动轮播间隔秒数，0 关闭自动轮播，默认 5 秒。 */
+    var heroIntervalSec: Int
+        get() = KV.get(KVKeys.HOME_HERO_INTERVAL, -1).let { if (it in 0..30) it else 5 }
+        set(value) {
+            val clamped = value.coerceIn(0, 30)
+            KV.put(KVKeys.HOME_HERO_INTERVAL, clamped)
+            mutableHeroIntervalSec.value = clamped
+        }
+
+    private val mutableHeroIntervalSec = MutableStateFlow(heroIntervalSec)
+
+    val heroIntervalSecFlow: StateFlow<Int> = mutableHeroIntervalSec
+
     private const val KEY_DUAL_AMBIENCE = "home_dual_ambience"
     private const val KEY_ART_TITLE = "home_art_title"
 

@@ -50,10 +50,19 @@ object RatingLookup {
 
     /** TMDB 详情/搜索自带 vote_average（0-10）转 TMDB 徽章；无分返回 null。详情页共用。 */
     fun tmdbBadge(voteAverage: Double?): MdbListApi.Rating? {
-        val value = voteAverage?.takeIf { it > 0.0 } ?: return null
-        val folded = if (value > 10.0) value / 10.0 else value
+        val value = voteAverage?.takeIf { it > 0.0 && !it.isNaN() } ?: return null
+        val folded = (if (value > 10.0) value / 10.0 else value).coerceIn(0.0, 10.0)
         return MdbListApi.Rating("TMDB", String.format(Locale.US, "%.1f", folded))
     }
+
+    /** 结果是否齐全到可以长期缓存（首页缓存用）：徽章含豆瓣与 MDBList 来源、
+     *  有分级、有 logo、有简介。不完整的结果不入首页缓存，下次停稳还能补。 */
+    fun isCompleteForCache(result: Result): Boolean =
+        result.badges.any { it.label == "豆瓣" } &&
+            result.badges.any { it.label != "豆瓣" && !(result.tmdbFallback && it.label == "TMDB") } &&
+            !result.ageRating.isNullOrEmpty() &&
+            !result.logoPath.isNullOrEmpty() &&
+            !result.overview.isNullOrBlank()
 
     // 独立作用域跑请求：轮播滑走取消了调用方，请求仍能完成并写缓存
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -66,19 +75,32 @@ object RatingLookup {
     private fun cacheKey(name: String, altName: String?, year: Int, apiKey: String): String =
         "$name|${altName.orEmpty()}|$year|${apiKey.hashCode()}"
 
-    // 落盘缓存（7 天）：开 VPN 查过一次后，不开 VPN 打开也先显示缓存再后台刷新
-    private const val PERSIST_PREFIX = "cache_rating_lookup_"
+    // 落盘缓存（7 天）：开 VPN 查过一次后，不开 VPN 打开也先显示缓存再后台刷新。
+    // v2 前缀作废旧缓存；存原 key 校验，32 位 hashCode 撞键时认出不是这部片不串片。
+    private const val PERSIST_PREFIX = "cache_rating_lookup_v2_"
     private const val PERSIST_TTL_MS = 7L * 24 * 60 * 60 * 1000
     private const val REFRESH_AFTER_MS = 6L * 60 * 60 * 1000
     private val gson = Gson()
 
-    private data class Persisted(val at: Long, val result: Result)
+    private data class Persisted(val at: Long, val result: Result, val key: String? = null)
 
     private fun readPersisted(key: String): Persisted? {
         return try {
-            val raw = KV.get<String>(PERSIST_PREFIX + key.hashCode()) ?: return null
+            val persistKey = PERSIST_PREFIX + key.hashCode()
+            val raw = KV.get<String>(persistKey) ?: return null
             val persisted = gson.fromJson(raw, Persisted::class.java) ?: return null
-            if (System.currentTimeMillis() - persisted.at > PERSIST_TTL_MS) null else persisted
+            if (persisted.key != null && persisted.key != key) {
+                null // hashCode 撞键：是别的片的缓存，不用也不删（删了伤对方）
+            } else if (System.currentTimeMillis() - persisted.at > PERSIST_TTL_MS) {
+                try {
+                    KV.delete(persistKey)
+                } catch (e: Exception) {
+                    AppLog.e("RatingLookup", e)
+                }
+                null
+            } else {
+                persisted
+            }
         } catch (e: Exception) {
             AppLog.e("RatingLookup", e)
             null
@@ -96,7 +118,7 @@ object RatingLookup {
         try {
             KV.put(
                 PERSIST_PREFIX + key.hashCode(),
-                gson.toJson(Persisted(System.currentTimeMillis(), result)),
+                gson.toJson(Persisted(System.currentTimeMillis(), result, key)),
             )
         } catch (e: Exception) {
             AppLog.e("RatingLookup", e)
@@ -110,8 +132,8 @@ object RatingLookup {
         val key = cacheKey(name, altName, year, apiKey)
         val hit = cache[key]
         if (hit != null) {
-            // 缺 logo/简介且已过重试间隔时当未缓存，触发重新查询
-            return if (isIncomplete(hit, apiKey) && retryDue(key)) null else hit
+            // 不完整且已过对应来源的重试间隔时当未缓存，触发重新查询补缺
+            return if (isIncomplete(hit, apiKey) && retryDue(key, hit, apiKey)) null else hit
         }
         // 内存没有就读落盘缓存，先显示上次查到的
         return readPersisted(key)?.takeIf { persistable(it.result, apiKey) }
@@ -123,26 +145,40 @@ object RatingLookup {
         if (name.isNullOrBlank()) return empty
         val apiKey = KV.get(KVKeys.MDBLIST_API_KEY, "").trim()
         val key = cacheKey(name, altName, year, apiKey)
-        cache[key]?.takeIf { !(isIncomplete(it, apiKey) && retryDue(key)) }?.let { return it }
+        cache[key]?.takeIf { !(isIncomplete(it, apiKey) && retryDue(key, it, apiKey)) }
+            ?.let { return it }
         // 有落盘缓存先返回显示，超过 6 小时在后台刷新一份新的
         readPersisted(key)?.takeIf { persistable(it.result, apiKey) }?.let { persisted ->
             cache[key] = persisted.result
             if (System.currentTimeMillis() - persisted.at > REFRESH_AFTER_MS) {
-                inFlight.computeIfAbsent(key) {
+                val refreshing = inFlight.computeIfAbsent(key) {
                     scope.async { fetch(name, altName, year, apiKey, key) }
                 }
+                // 后台刷新完成必须移除 inFlight，否则本进程再不真刷新（泄漏）
+                refreshing.invokeOnCompletion { inFlight.remove(key, refreshing) }
             }
             return persisted.result
         }
         val deferred = inFlight.computeIfAbsent(key) {
             scope.async { fetch(name, altName, year, apiKey, key) }
         }
-        return try {
-            deferred.await()
-        } finally {
-            inFlight.remove(key, deferred)
-        }
+        deferred.invokeOnCompletion { inFlight.remove(key, deferred) }
+        return deferred.await()
     }
+
+    /** 按来源拆重试间隔：MDBList 核心缺失 60 秒（受其负缓存/熔断约束不真烧额度），
+     *  只缺豆瓣 5 分钟，只缺分级/logo/简介拉长到 6 小时，不再整包 60 秒重跑。 */
+    private fun retryIntervalMs(result: Result, apiKey: String): Long {
+        val mdbMissing = apiKey.isNotEmpty() && result.badges.none {
+            it.label != "豆瓣" && !(result.tmdbFallback && it.label == "TMDB")
+        }
+        if (mdbMissing) return INCOMPLETE_RETRY_MS
+        if (result.badges.none { it.label == "豆瓣" }) return DOUBAN_RETRY_MS
+        return SLOW_RETRY_MS
+    }
+
+    private const val DOUBAN_RETRY_MS = 5L * 60 * 1000
+    private const val SLOW_RETRY_MS = 6L * 60 * 60 * 1000
 
     private suspend fun fetch(
         name: String,
@@ -151,13 +187,33 @@ object RatingLookup {
         apiKey: String,
         key: String,
     ): Result {
+        // 按来源补缺：上次结果不完整来重试时，已齐的来源直接复用不再发请求，
+        // 只补缺的那路（MDBList 齐了只补豆瓣、豆瓣有了只补 MDBList 等）。
+        // 上次已完整时这是 6 小时后台刷新，整包重查拿新数据，不复用。
+        val previous = cache[key]?.takeIf { isIncomplete(it, apiKey) }
+        val prevMdbRatings = previous?.badges
+            ?.filter { it.label != "豆瓣" && !(previous.tmdbFallback && it.label == "TMDB") }
+            .orEmpty()
+        val prevMdbComplete = previous != null && apiKey.isNotEmpty() &&
+            prevMdbRatings.isNotEmpty() &&
+            !MdbListApi.missingCore(MdbListApi.Result(prevMdbRatings, previous.ageRating)) &&
+            previous.ageRating != null
+        val prevDouban = previous?.badges?.firstOrNull { it.label == "豆瓣" }?.valueText
+        val prevLogo = previous?.logoPath?.takeIf { it.isNotEmpty() }
+        val prevOverview = previous?.overview?.takeIf { it.isNotBlank() }
         // 超时放宽到 25 秒配合容错网络层重试；全程异步，不阻塞首页看门狗
         val result = withTimeoutOrNull(25_000) {
             coroutineScope {
                 // MDBList 与豆瓣各自独立，任一失败不影响另一个
                 // MDBList 结果 + 命中条目自带 vote_average（保底徽章用，不多发请求）
                 val mdbDeferred = async {
-                    if (apiKey.isEmpty()) {
+                    if (prevMdbComplete) {
+                        Triple(
+                            MdbListApi.Result(prevMdbRatings, previous?.ageRating),
+                            null,
+                            previous?.mediaType,
+                        )
+                    } else if (apiKey.isEmpty()) {
                         Triple(MdbListApi.Result(emptyList(), null), null, null)
                     } else {
                         try {
@@ -189,7 +245,7 @@ object RatingLookup {
                 }
                 val doubanDeferred = async {
                     try {
-                        DoubanApi.rating(name, altName, year)
+                        prevDouban ?: DoubanApi.rating(name, altName, year)
                     } catch (e: Exception) {
                         AppLog.e("RatingLookup", e)
                         null
@@ -199,7 +255,8 @@ object RatingLookup {
                 // TMDB 没开时返回空），与评分同节奏并行查，不阻塞首页加载
                 val logoDeferred = async {
                     try {
-                        TmdbPoster.resolveLogo(name, year, altName).takeIf { it.isNotEmpty() }
+                        prevLogo ?: TmdbPoster.resolveLogo(name, year, altName)
+                            .takeIf { it.isNotEmpty() }
                     } catch (e: Exception) {
                         AppLog.e("RatingLookup", e)
                         null
@@ -218,12 +275,14 @@ object RatingLookup {
                 val douban = doubanDeferred.await()
                 val logoPath = logoDeferred.await()
                 val detail = detailDeferred.await()
-                val overview = detail?.overview?.takeIf { it.isNotBlank() }
+                val overview = detail?.overview?.takeIf { it.isNotBlank() } ?: prevOverview
                 // MDBList 查不到/无 TMDB 项时，用 TMDB 详情分保底出 TMDB 徽章
                 // （2026 新片 MDBList 常无数据、豆瓣也可能没有，至少有这一枚）；
                 // MDBList 有 TMDB 时以 MDBList 为准，不重复。
                 val fallbackBadge = if (mdb.ratings.none { it.label == "TMDB" }) {
                     tmdbBadge(detail?.rating ?: hitVote)
+                        ?: previous?.takeIf { it.tmdbFallback }?.badges
+                            ?.firstOrNull { it.label == "TMDB" }
                 } else {
                     null
                 }
@@ -234,7 +293,14 @@ object RatingLookup {
                     douban?.let { add(MdbListApi.Rating("豆瓣", it)) }
                     addAll(mdb.ratings.filter { it.label != "IMDb" && it.label != "TMDB" })
                 }
-                Result(badges, mdb.ageRating, logoPath, overview, fallbackBadge != null, hitMediaType)
+                Result(
+                    badges,
+                    mdb.ageRating ?: previous?.ageRating,
+                    logoPath,
+                    overview,
+                    fallbackBadge != null,
+                    hitMediaType ?: previous?.mediaType,
+                )
             }
         }
         // 超时不缓存，下次停稳还能重试；正常完成（含查不到）才写缓存
@@ -268,9 +334,9 @@ object RatingLookup {
                 it.label != "豆瓣" && !(result.tmdbFallback && it.label == "TMDB")
             })
 
-    private fun retryDue(key: String): Boolean {
+    private fun retryDue(key: String, result: Result, apiKey: String): Boolean {
         val at = incompleteAt[key] ?: return true
-        return System.currentTimeMillis() - at > INCOMPLETE_RETRY_MS
+        return System.currentTimeMillis() - at > retryIntervalMs(result, apiKey)
     }
 
     private const val INCOMPLETE_RETRY_MS = 60_000L

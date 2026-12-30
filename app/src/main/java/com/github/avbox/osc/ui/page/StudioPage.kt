@@ -64,20 +64,34 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.widget.Toast
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import com.github.avbox.osc.R
 import com.github.avbox.osc.api.TmdbApi
+import com.github.avbox.osc.bean.Movie
+import com.github.avbox.osc.bean.TMDB_SOURCE_KEY
 import com.github.avbox.osc.bean.TmdbSearchHit
+import com.github.avbox.osc.ui.ConfigManageActivity
 import com.github.avbox.osc.ui.components.AppTopBarScaffold
 import com.github.avbox.osc.ui.components.SearchField
 import com.github.avbox.osc.util.HomeSettings
 import com.github.avbox.osc.util.KV
 import com.github.avbox.osc.util.KVKeys
 import com.github.avbox.osc.util.TmdbImages
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 /** 厂牌（出品公司/平台）条目。公司 ID 不内置，运行时用 TMDB search/company 现查。 */
 data class Studio(
@@ -123,24 +137,139 @@ internal val STUDIOS = listOf(
     Studio("三立电视", "三立电视", "台湾电视剧", setOf("台湾", "华语"), "Sanlih E-Television", 0xFF2F6690, 0xFF102A3D),
 )
 
-/** 厂牌页内存缓存（6 小时），避免来回切页反复发 TMDB 请求。 */
+/**
+ * 厂牌/首页分区内存缓存（6 小时），避免来回切页反复发 TMDB 请求。
+ * 同步 + LRU 上限（多协程并发读写）；同 key 请求 in-flight 合并，
+ * 首页四分区/大海报/厂牌页共用一次请求，不再并发双发。
+ */
 internal object StudioCache {
     private const val TTL_MS = 6L * 60 * 60 * 1000
-    private val companyIds = mutableMapOf<String, Pair<Int, Long>>()
-    private val lists = mutableMapOf<String, Pair<List<TmdbSearchHit>, Long>>()
+    private const val PLATFORMS_TTL_MS = 30L * 60 * 1000
+    private const val PLATFORMS_NEGATIVE_MS = 5L * 60 * 1000
+    private const val MAX_LISTS = 96
+    private const val MAX_COMPANIES = 64
 
-    fun companyId(query: String): Int? =
+    /** TMDB discover/trending 全局并发上限，避免四分区 burst 抢带宽。 */
+    val requestSemaphore = Semaphore(4)
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val companyIds =
+        object : LinkedHashMap<String, Pair<Int, Long>>(16, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, Pair<Int, Long>>?,
+            ): Boolean = size > MAX_COMPANIES
+        }
+    private val lists =
+        object : LinkedHashMap<String, Pair<List<TmdbSearchHit>, Long>>(16, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, Pair<List<TmdbSearchHit>, Long>>?,
+            ): Boolean = size > MAX_LISTS
+        }
+    private val providers = mutableMapOf<String, Pair<List<TmdbApi.TmdbProvider>, Long>>()
+    private val inFlight = mutableMapOf<String, Deferred<List<TmdbSearchHit>>>()
+
+    private var platformsCache: Pair<List<HomePlatform>, Long>? = null
+    private var platformsFailedAt = 0L
+    private var platformsInFlight: Deferred<List<HomePlatform>>? = null
+
+    fun companyId(query: String): Int? = synchronized(companyIds) {
         companyIds[query]?.takeIf { System.currentTimeMillis() - it.second < TTL_MS }?.first
-
-    fun putCompanyId(query: String, id: Int) {
-        companyIds[query] = id to System.currentTimeMillis()
     }
 
-    fun list(key: String): List<TmdbSearchHit>? =
+    fun putCompanyId(query: String, id: Int) {
+        synchronized(companyIds) { companyIds[query] = id to System.currentTimeMillis() }
+    }
+
+    fun list(key: String): List<TmdbSearchHit>? = synchronized(lists) {
         lists[key]?.takeIf { System.currentTimeMillis() - it.second < TTL_MS }?.first
+    }
 
     fun putList(key: String, value: List<TmdbSearchHit>) {
-        lists[key] = value to System.currentTimeMillis()
+        synchronized(lists) { lists[key] = value to System.currentTimeMillis() }
+    }
+
+    /** watch provider 官方列表缓存 6 小时（此前每次 loadHomePlatforms 都重查 CN+US）。 */
+    fun providers(region: String): List<TmdbApi.TmdbProvider>? = synchronized(providers) {
+        providers[region]?.takeIf { System.currentTimeMillis() - it.second < TTL_MS }?.first
+    }
+
+    fun putProviders(region: String, value: List<TmdbApi.TmdbProvider>) {
+        synchronized(providers) { providers[region] = value to System.currentTimeMillis() }
+    }
+
+    /**
+     * 带缓存 + in-flight 合并的列表加载：同 key 并发只发一次请求，
+     * 非空结果写 6 小时缓存；失败抛给调用方区分「失败/无数据」，不写缓存。
+     * forceRefresh 时跳过缓存读（重试按钮用），仍与 in-flight 合并。
+     */
+    suspend fun loadList(
+        key: String,
+        forceRefresh: Boolean = false,
+        loader: suspend () -> List<TmdbSearchHit>,
+    ): List<TmdbSearchHit> {
+        if (!forceRefresh) list(key)?.let { return it }
+        val deferred = synchronized(inFlight) {
+            inFlight[key] ?: scope.async {
+                loader().also { if (it.isNotEmpty()) putList(key, it) }
+            }.also { inFlight[key] = it }
+        }
+        try {
+            return deferred.await()
+        } finally {
+            synchronized(inFlight) {
+                if (inFlight[key] === deferred && deferred.isCompleted) inFlight.remove(key)
+            }
+        }
+    }
+
+    /**
+     * 播出平台全量数据单例合并：播出平台/平台热榜/大海报 platform 来源共用一次；
+     * 结果缓存 30 分钟，失败负缓存 5 分钟（断网回首页不反复重试），
+     * forceRefresh（重试按钮）绕过负缓存。
+     */
+    suspend fun loadPlatforms(
+        forceRefresh: Boolean,
+        loader: suspend () -> List<HomePlatform>,
+    ): List<HomePlatform> {
+        val deferred = synchronized(this) {
+            val now = System.currentTimeMillis()
+            val cached = platformsCache
+            if (!forceRefresh && cached != null && now - cached.second < PLATFORMS_TTL_MS) {
+                return cached.first
+            }
+            if (!forceRefresh && platformsFailedAt > 0L &&
+                now - platformsFailedAt < PLATFORMS_NEGATIVE_MS
+            ) {
+                throw IllegalStateException("home platforms load failed recently")
+            }
+            platformsInFlight ?: scope.async {
+                try {
+                    loader().also {
+                        synchronized(this@StudioCache) {
+                            platformsCache = it to System.currentTimeMillis()
+                            platformsFailedAt = 0L
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    synchronized(this@StudioCache) {
+                        platformsFailedAt = System.currentTimeMillis()
+                    }
+                    throw e
+                }
+            }.also { platformsInFlight = it }
+        }
+        try {
+            return deferred.await()
+        } finally {
+            synchronized(this) {
+                if (platformsInFlight === deferred && deferred.isCompleted) {
+                    platformsInFlight = null
+                }
+            }
+        }
     }
 }
 
@@ -153,11 +282,30 @@ internal fun tmdbReady(): Boolean = try {
 internal fun tmdbKey(): String = KV.get(KVKeys.TMDB_API_KEY, "").trim()
 internal fun tmdbBase(): String = KV.get(KVKeys.TMDB_API_BASE, "")
 
-/** 厂牌作品一页（公司 ID 现查+缓存，电影+剧集 discover 合并），厂牌页与首页大卡共用。 */
+/**
+ * TMDB 就绪状态：页面每次回到前台（切回 tab/从配置管理返回）重读，
+ * 填完 key 回来分区立刻出现。此前 remember 一次性缓存，填 key 回来
+ * 仍显示无 key，要杀进程才恢复。Pager 页生命周期由 MainScreen 按
+ * targetPage 给 RESUMED/STARTED，切回目标页即触发 ON_RESUME。
+ */
+@Composable
+internal fun rememberTmdbReady(): Boolean {
+    var ready by remember { mutableStateOf(tmdbReady()) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { ready = tmdbReady() }
+    return ready
+}
+
+/**
+ * 厂牌作品一页（公司 ID 现查+缓存，电影+剧集 discover 合并），厂牌页与首页大卡共用。
+ * 电影+剧集双路都失败时抛错，让调用方区分「加载失败重试」与「暂无作品」；
+ * 单路失败用另一路结果。
+ */
 internal suspend fun loadStudioWorksPage(studio: Studio, targetPage: Int): List<TmdbSearchHit> {
     val client = TmdbApi.DefaultTmdbClient()
     val companyId = StudioCache.companyId(studio.companyQuery) ?: run {
-        val companies = client.searchCompany(tmdbKey(), tmdbBase(), studio.companyQuery)
+        val companies = StudioCache.requestSemaphore.withPermit {
+            client.searchCompany(tmdbKey(), tmdbBase(), studio.companyQuery)
+        }
         val exact = companies.firstOrNull {
             it.name.equals(studio.companyQuery, ignoreCase = true)
         } ?: companies.firstOrNull()
@@ -168,15 +316,25 @@ internal suspend fun loadStudioWorksPage(studio: Studio, targetPage: Int): List<
     return coroutineScope {
         val movies = async {
             runCatching {
-                client.discoverByCompany(tmdbKey(), tmdbBase(), "movie", companyId, targetPage)
-            }.getOrDefault(emptyList())
+                StudioCache.requestSemaphore.withPermit {
+                    client.discoverByCompany(tmdbKey(), tmdbBase(), "movie", companyId, targetPage)
+                }
+            }
         }
         val tv = async {
             runCatching {
-                client.discoverByCompany(tmdbKey(), tmdbBase(), "tv", companyId, targetPage)
-            }.getOrDefault(emptyList())
+                StudioCache.requestSemaphore.withPermit {
+                    client.discoverByCompany(tmdbKey(), tmdbBase(), "tv", companyId, targetPage)
+                }
+            }
         }
-        (movies.await() + tv.await())
+        val movieResult = movies.await()
+        val tvResult = tv.await()
+        if (movieResult.isFailure && tvResult.isFailure) {
+            throw movieResult.exceptionOrNull()
+                ?: IllegalStateException("discover by company failed")
+        }
+        (movieResult.getOrDefault(emptyList()) + tvResult.getOrDefault(emptyList()))
             .distinctBy { it.mediaType + "_" + it.id }
             .sortedByDescending { it.popularity }
     }
@@ -197,7 +355,11 @@ fun StudioPage(
     var selected by remember { mutableStateOf<Studio?>(null) }
     var hotMovies by remember { mutableStateOf<List<TmdbSearchHit>>(emptyList()) }
     var hotTv by remember { mutableStateOf<List<TmdbSearchHit>>(emptyList()) }
-    val ready = remember { tmdbReady() }
+    // 填完 key 回来重读就绪状态，不再 remember 一次性缓存到杀进程
+    val ready = rememberTmdbReady()
+    // 厂牌页首次真正可见才加载热门榜：Pager 预组合（STARTED）时不发请求
+    var pageResumed by remember { mutableStateOf(false) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { pageResumed = true }
 
     // 首页厂牌大卡点进来：直接打开该厂牌作品列表
     LaunchedEffect(externalStudio) {
@@ -206,29 +368,35 @@ fun StudioPage(
             onExternalConsumed()
         }
     }
+    // 作品列表层系统返回键先回厂牌网格（此前无 handler，落到全局再按一次退出）
+    BackHandler(enabled = selected != null) { selected = null }
     // 全屏打开（导航里没有厂牌页时）且停在厂牌列表层，返回键关闭
     if (onClose != null && selected == null) {
         BackHandler { onClose() }
     }
 
-    LaunchedEffect(ready) {
-        if (!ready) return@LaunchedEffect
+    LaunchedEffect(ready, pageResumed) {
+        if (!ready || !pageResumed) return@LaunchedEffect
         val client = TmdbApi.DefaultTmdbClient()
-        StudioCache.list("trending_movie")?.let { hotMovies = it }
-        StudioCache.list("trending_tv")?.let { hotTv = it }
+        // 缓存键与首页热门榜单统一（home_trending_*，存全量、显示取前 3），
+        // 同一榜单不再查两遍；loadList 与首页并发时 in-flight 合并
         if (hotMovies.isEmpty()) {
-            runCatching { client.trending(tmdbKey(), tmdbBase(), "movie") }
-                .onSuccess {
-                    hotMovies = it.take(3)
-                    StudioCache.putList("trending_movie", hotMovies)
+            runCatching {
+                StudioCache.loadList("home_trending_movie") {
+                    StudioCache.requestSemaphore.withPermit {
+                        client.trending(tmdbKey(), tmdbBase(), "movie")
+                    }
                 }
+            }.onSuccess { hotMovies = it.take(3) }
         }
         if (hotTv.isEmpty()) {
-            runCatching { client.trending(tmdbKey(), tmdbBase(), "tv") }
-                .onSuccess {
-                    hotTv = it.take(3)
-                    StudioCache.putList("trending_tv", hotTv)
+            runCatching {
+                StudioCache.loadList("home_trending_tv") {
+                    StudioCache.requestSemaphore.withPermit {
+                        client.trending(tmdbKey(), tmdbBase(), "tv")
+                    }
                 }
+            }.onSuccess { hotTv = it.take(3) }
         }
     }
 
@@ -301,11 +469,7 @@ fun StudioPage(
                 }
                 if (!ready) {
                     item(key = "no_tmdb") {
-                        Text(
-                            text = stringResource(R.string.studio_no_tmdb),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        NoTmdbHint()
                     }
                 }
                 if (hotMovies.isNotEmpty() || hotTv.isNotEmpty()) {
@@ -355,6 +519,22 @@ fun StudioPage(
                     }
                 }
             }
+        }
+    }
+}
+
+/** 无 TMDB key 提示 + 去配置管理填 key 的跳转按钮（填完回来页面自动重读就绪状态）。 */
+@Composable
+private fun NoTmdbHint() {
+    val context = LocalContext.current
+    Column {
+        Text(
+            text = stringResource(R.string.studio_no_tmdb),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        TextButton(onClick = { ConfigManageActivity.start(context) }) {
+            Text("去填 TMDB key")
         }
     }
 }
@@ -475,26 +655,29 @@ private fun StudioWorks(
     var loading by remember(studio) { mutableStateOf(false) }
     var failed by remember(studio) { mutableStateOf(false) }
     var page by remember(studio) { mutableIntStateOf(1) }
+    var endReached by remember(studio) { mutableStateOf(false) }
     var retryTick by remember(studio) { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
 
     suspend fun loadPage(targetPage: Int): List<TmdbSearchHit> =
         loadStudioWorksPage(studio, targetPage)
 
     LaunchedEffect(studio, ready, retryTick) {
         if (!ready) return@LaunchedEffect
-        val cached = StudioCache.list("works_" + studio.companyQuery)
-        if (cached != null && retryTick == 0) {
-            works = cached
-            return@LaunchedEffect
-        }
         loading = true
         failed = false
-        runCatching { loadPage(1) }
+        // 第 1 页与首页厂牌卡背景图共用缓存/in-flight，不重复请求；重试时强制刷新
+        runCatching {
+            StudioCache.loadList(
+                "works_" + studio.companyQuery,
+                forceRefresh = retryTick > 0,
+            ) { loadPage(1) }
+        }
             .onSuccess {
                 works = it
                 page = 1
-                if (it.isNotEmpty()) StudioCache.putList("works_" + studio.companyQuery, it)
+                endReached = false
             }
             .onFailure { failed = true }
         loading = false
@@ -530,11 +713,7 @@ private fun StudioWorks(
         }
         when {
             !ready -> item(key = "no_tmdb") {
-                Text(
-                    text = stringResource(R.string.studio_no_tmdb),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                NoTmdbHint()
             }
             loading && works.isEmpty() -> item(key = "loading") {
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -573,33 +752,46 @@ private fun StudioWorks(
                         repeat(3 - row.size) { Spacer(modifier = Modifier.weight(1f)) }
                     }
                 }
-                item(key = "more") {
-                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        TextButton(
-                            enabled = !loading,
-                            onClick = {
-                                scope.launch {
-                                    loading = true
-                                    runCatching { loadPage(page + 1) }
-                                        .onSuccess { more ->
-                                            if (more.isNotEmpty()) {
-                                                page += 1
-                                                works = (works + more)
+                // 到底（空页或全是重复）后按钮消失，不再反复点同一页
+                if (!endReached) {
+                    item(key = "more") {
+                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            TextButton(
+                                enabled = !loading,
+                                onClick = {
+                                    scope.launch {
+                                        loading = true
+                                        runCatching { loadPage(page + 1) }
+                                            .onSuccess { more ->
+                                                val merged = (works + more)
                                                     .distinctBy { it.mediaType + "_" + it.id }
+                                                if (merged.size == works.size) {
+                                                    endReached = true
+                                                } else {
+                                                    page += 1
+                                                    works = merged
+                                                }
                                             }
-                                        }
-                                        .onFailure { failed = true }
-                                    loading = false
-                                }
-                            },
-                        ) {
-                            Text(
-                                if (loading) {
-                                    stringResource(R.string.studio_loading)
-                                } else {
-                                    stringResource(R.string.studio_load_more)
+                                            .onFailure {
+                                                // 已有作品时加载更多失败也要给提示，不静默
+                                                Toast.makeText(
+                                                    context,
+                                                    R.string.studio_load_failed,
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                        loading = false
+                                    }
                                 },
-                            )
+                            ) {
+                                Text(
+                                    if (loading) {
+                                        stringResource(R.string.studio_loading)
+                                    } else {
+                                        stringResource(R.string.studio_load_more)
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -715,18 +907,166 @@ private suspend fun loadPlatformWorks(
     return coroutineScope {
         val movies = async {
             runCatching {
-                client.discoverByProvider(tmdbKey(), tmdbBase(), "movie", providerId, region, targetPage)
-            }.getOrDefault(emptyList())
+                StudioCache.requestSemaphore.withPermit {
+                    client.discoverByProvider(
+                        tmdbKey(), tmdbBase(), "movie", providerId, region, targetPage,
+                    )
+                }
+            }
         }
         val tv = async {
             runCatching {
-                client.discoverByProvider(tmdbKey(), tmdbBase(), "tv", providerId, region, targetPage)
-            }.getOrDefault(emptyList())
+                StudioCache.requestSemaphore.withPermit {
+                    client.discoverByProvider(
+                        tmdbKey(), tmdbBase(), "tv", providerId, region, targetPage,
+                    )
+                }
+            }
         }
-        (movies.await() + tv.await())
+        val movieResult = movies.await()
+        val tvResult = tv.await()
+        // 双路都失败抛错区分「失败重试/暂无作品」，单路失败用另一路
+        if (movieResult.isFailure && tvResult.isFailure) {
+            throw movieResult.exceptionOrNull()
+                ?: IllegalStateException("discover by provider failed")
+        }
+        (movieResult.getOrDefault(emptyList()) + tvResult.getOrDefault(emptyList()))
             .distinctBy { it.mediaType + "_" + it.id }
             .sortedByDescending { it.popularity }
     }
+}
+
+/**
+ * 播出平台全量数据（首页播出平台/平台热榜分区与大海报来源共用）：
+ * 单例 in-flight 合并 + 结果缓存 30 分钟 + 失败负缓存 5 分钟（见 StudioCache），
+ * CN 优先、US 兜底查官方 provider 列表（缓存 6 小时）按名匹配，
+ * 作品走 6 小时缓存，匹配不到或无作品的平台不返回、不硬凑。
+ * 全部失败时抛错，调用方区分「失败重试」与「无数据隐藏」。
+ */
+private suspend fun loadHomePlatforms(forceRefresh: Boolean = false): List<HomePlatform> =
+    StudioCache.loadPlatforms(forceRefresh) { loadHomePlatformsInternal() }
+
+private suspend fun loadHomePlatformsInternal(): List<HomePlatform> {
+    val client = TmdbApi.DefaultTmdbClient()
+    suspend fun providersOf(region: String): List<TmdbApi.TmdbProvider>? =
+        StudioCache.providers(region) ?: runCatching {
+            StudioCache.requestSemaphore.withPermit {
+                client.watchProviders(tmdbKey(), tmdbBase(), "tv", region)
+            }
+        }.getOrNull()?.also { StudioCache.putProviders(region, it) }
+    val (cn, us) = coroutineScope {
+        val cnDeferred = async { providersOf("CN") }
+        val usDeferred = async { providersOf("US") }
+        cnDeferred.await() to usDeferred.await()
+    }
+    if (cn == null && us == null) {
+        throw IllegalStateException("watch providers load failed")
+    }
+    val matched = HOME_PLATFORM_SPECS.mapNotNull { spec ->
+        val aliases = spec.aliases.map { normalizeProviderName(it) }
+        val inCn = cn?.firstOrNull { normalizeProviderName(it.name) in aliases }
+        val inUs = us?.firstOrNull { normalizeProviderName(it.name) in aliases }
+        when {
+            inCn != null -> Triple(spec, inCn, "CN")
+            inUs != null -> Triple(spec, inUs, "US")
+            else -> null
+        }
+    }
+    if (matched.isEmpty()) return emptyList()
+    val results = coroutineScope {
+        matched.map { (spec, provider, region) ->
+            async {
+                val cacheKey = "home_platform_" + provider.id + "_" + region
+                val worksResult = runCatching {
+                    StudioCache.loadList(cacheKey) {
+                        loadPlatformWorks(provider.id, region, 1)
+                    }
+                }
+                HomePlatform(
+                    spec, provider, region, worksResult.getOrDefault(emptyList()),
+                ) to worksResult.isFailure
+            }
+        }.map { it.await() }
+    }
+    val failures = results.count { it.second }
+    val withWorks = results.map { it.first }.filter { it.works.isNotEmpty() }
+    // 匹配到的平台全因请求失败无作品：算失败（负缓存+重试入口），不装作无数据
+    if (withWorks.isEmpty() && failures == matched.size) {
+        throw IllegalStateException("platform discover failed")
+    }
+    return withWorks
+}
+
+/** TMDB 影片转大海报条目：背景图优先，sourceKey 标 tmdb 点击走聚合搜索。 */
+private fun TmdbSearchHit.toHeroVideo(): Movie.Video = Movie.Video().apply {
+    name = title
+    en = originalTitle
+    year = this@toHeroVideo.year
+    pic = if (!backdropPath.isNullOrBlank()) {
+        TmdbImages.backdropUrl(backdropPath)
+    } else {
+        TmdbImages.imageUrl(posterPath, true)
+    }
+    note = if (voteAverage > 0) String.format(java.util.Locale.US, "%.1f", voteAverage) else null
+    sourceKey = TMDB_SOURCE_KEY
+}
+
+/**
+ * 大海报 TMDB 来源数据（热门榜单/播出平台/厂牌/平台热榜），复用各分区已有缓存，
+ * 不重复大请求；无 key/查不到返回空，首页回退推荐。
+ * - hot：trending all（与热门榜单分区同缓存），空时 trending movie 兜底
+ * - platform：各平台作品合并按热度
+ * - platform_hot：每平台取榜首轮排（平台热榜口径）
+ * - studio：前 6 个厂牌各取热门前 2 合并（作品缓存与厂牌卡共用）
+ */
+internal suspend fun loadHeroTmdbVideos(source: String): List<Movie.Video> {
+    if (!tmdbReady()) return emptyList()
+    val client = TmdbApi.DefaultTmdbClient()
+    val hits: List<TmdbSearchHit> = when (source) {
+        "hot" -> {
+            val all = runCatching {
+                StudioCache.loadList("home_trending_all") {
+                    StudioCache.requestSemaphore.withPermit {
+                        client.trending(tmdbKey(), tmdbBase(), "all")
+                    }
+                }
+            }.getOrDefault(emptyList())
+            all.ifEmpty {
+                runCatching {
+                    StudioCache.loadList("home_trending_movie") {
+                        StudioCache.requestSemaphore.withPermit {
+                            client.trending(tmdbKey(), tmdbBase(), "movie")
+                        }
+                    }
+                }.getOrDefault(emptyList())
+            }
+        }
+        "platform" -> runCatching { loadHomePlatforms() }
+            .getOrDefault(emptyList())
+            .flatMap { it.works }
+            .sortedByDescending { it.popularity }
+        "platform_hot" -> runCatching { loadHomePlatforms() }
+            .getOrDefault(emptyList())
+            .flatMap { platform -> platform.works.take(3) }
+        "studio" -> coroutineScope {
+            STUDIOS.take(6).map { studio ->
+                async {
+                    val works = runCatching {
+                        StudioCache.loadList("works_" + studio.companyQuery) {
+                            loadStudioWorksPage(studio, 1)
+                        }
+                    }.getOrDefault(emptyList())
+                    works.take(2)
+                }
+            }.flatMap { it.await() }
+        }.sortedByDescending { it.popularity }
+        else -> emptyList()
+    }
+    return hits
+        .filter { it.title.isNotBlank() && (!it.backdropPath.isNullOrBlank() || it.posterPath.isNotBlank()) }
+        .distinctBy { it.mediaType + "_" + it.id }
+        .take(20)
+        .map { it.toHeroVideo() }
 }
 
 /**
@@ -740,6 +1080,8 @@ private fun Modifier.cardPressEffect(onClick: () -> Unit): Modifier {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val opening = remember { Animatable(0f) }
+    // 防双击：开启动画窗内重复点击不重复触发 onClick（重复开列表/跳搜索）
+    var openingInProgress by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val pressScale by animateFloatAsState(
         targetValue = if (pressed) 0.97f else 1f,
@@ -767,12 +1109,18 @@ private fun Modifier.cardPressEffect(onClick: () -> Unit): Modifier {
             interactionSource = interactionSource,
             indication = ripple(),
         ) {
+            if (openingInProgress) return@clickable
+            openingInProgress = true
             scope.launch {
-                opening.snapTo(0f)
-                opening.animateTo(1f, animationSpec = tween(160))
-                onClick()
-                delay(60)
-                opening.snapTo(0f)
+                try {
+                    opening.snapTo(0f)
+                    opening.animateTo(1f, animationSpec = tween(160))
+                    onClick()
+                    delay(60)
+                    opening.snapTo(0f)
+                } finally {
+                    openingInProgress = false
+                }
             }
         }
 }
@@ -789,7 +1137,8 @@ internal fun StudioHomeSections(
     onlySection: HomeSettings.HomeExtraSection? = null,
     titleOverride: String? = null,
 ) {
-    val ready = remember { tmdbReady() }
+    // 填完 key 回首页重读就绪状态，三分区立刻出现（此前 remember 一次性缓存）
+    val ready = rememberTmdbReady()
     val sectionOrder = if (onlySection != null) {
         listOf(onlySection)
     } else {
@@ -803,65 +1152,52 @@ internal fun StudioHomeSections(
     var hotMovies by remember { mutableStateOf<List<TmdbSearchHit>>(emptyList()) }
     var hotAll by remember { mutableStateOf<List<TmdbSearchHit>>(emptyList()) }
     var platforms by remember { mutableStateOf<List<HomePlatform>>(emptyList()) }
+    // 加载失败与无数据区分：失败显示重试行，无数据/无 key 静默隐藏且不留空距
+    var loadFailed by remember { mutableStateOf(false) }
+    var retryTick by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(ready, needHot, needPlatforms) {
+    LaunchedEffect(ready, needHot, needPlatforms, retryTick) {
         if (!ready) return@LaunchedEffect
         val client = TmdbApi.DefaultTmdbClient()
-        // 热门榜单：trending movie / trending all，缓存 6 小时；分区隐藏时不请求
+        var failed = false
+        // 热门榜单：trending movie / trending all，缓存 6 小时 + in-flight 合并；
+        // 分区隐藏时不请求。缓存键与厂牌页统一。
         if (needHot) {
-        StudioCache.list("home_trending_movie")?.let { hotMovies = it }
-        StudioCache.list("home_trending_all")?.let { hotAll = it }
-        if (hotMovies.size < 3) {
-            runCatching { client.trending(tmdbKey(), tmdbBase(), "movie") }
-                .onSuccess {
-                    hotMovies = it
-                    if (it.isNotEmpty()) StudioCache.putList("home_trending_movie", it)
-                }
-        }
-        if (hotAll.size < 3) {
-            runCatching { client.trending(tmdbKey(), tmdbBase(), "all") }
-                .onSuccess {
-                    hotAll = it
-                    if (it.isNotEmpty()) StudioCache.putList("home_trending_all", it)
-                }
-        }
-        }
-        // 播出平台/平台热榜都隐藏时不请求平台数据
-        if (!needPlatforms) return@LaunchedEffect
-        // 播出平台：CN 优先、US 兜底查官方 provider 列表，匹配上才显示
-        runCatching {
-            val cn = runCatching {
-                client.watchProviders(tmdbKey(), tmdbBase(), "tv", "CN")
-            }.getOrDefault(emptyList())
-            val us = runCatching {
-                client.watchProviders(tmdbKey(), tmdbBase(), "tv", "US")
-            }.getOrDefault(emptyList())
-            val matched = HOME_PLATFORM_SPECS.mapNotNull { spec ->
-                val aliases = spec.aliases.map { normalizeProviderName(it) }
-                val inCn = cn.firstOrNull { normalizeProviderName(it.name) in aliases }
-                val inUs = us.firstOrNull { normalizeProviderName(it.name) in aliases }
-                when {
-                    inCn != null -> Triple(spec, inCn, "CN")
-                    inUs != null -> Triple(spec, inUs, "US")
-                    else -> null
-                }
-            }
-            coroutineScope {
-                matched.map { (spec, provider, region) ->
-                    async {
-                        val cacheKey = "home_platform_" + provider.id + "_" + region
-                        val works = StudioCache.list(cacheKey) ?: runCatching {
-                            loadPlatformWorks(provider.id, region, 1)
-                        }.getOrDefault(emptyList()).also {
-                            if (it.isNotEmpty()) StudioCache.putList(cacheKey, it)
+            if (hotMovies.size < 3) {
+                runCatching {
+                    StudioCache.loadList(
+                        "home_trending_movie",
+                        forceRefresh = retryTick > 0,
+                    ) {
+                        StudioCache.requestSemaphore.withPermit {
+                            client.trending(tmdbKey(), tmdbBase(), "movie")
                         }
-                        HomePlatform(spec, provider, region, works)
                     }
-                }.map { it.await() }
+                }.onSuccess { hotMovies = it }
+                    .onFailure { failed = true }
             }
-        }.onSuccess { loaded ->
-            platforms = loaded.filter { it.works.isNotEmpty() }
+            if (hotAll.size < 3) {
+                runCatching {
+                    StudioCache.loadList(
+                        "home_trending_all",
+                        forceRefresh = retryTick > 0,
+                    ) {
+                        StudioCache.requestSemaphore.withPermit {
+                            client.trending(tmdbKey(), tmdbBase(), "all")
+                        }
+                    }
+                }.onSuccess { hotAll = it }
+                    .onFailure { failed = true }
+            }
         }
+        // 播出平台/平台热榜都隐藏时不请求平台数据；
+        // 两分区实例与大海报共用 loadHomePlatforms 单例合并，只发一次
+        if (needPlatforms) {
+            runCatching { loadHomePlatforms(forceRefresh = retryTick > 0) }
+                .onSuccess { platforms = it }
+                .onFailure { failed = true }
+        }
+        loadFailed = failed
     }
 
     Column(modifier = modifier) {
@@ -869,8 +1205,9 @@ internal fun StudioHomeSections(
         sectionOrder.forEach { section ->
             when (section) {
                 HomeSettings.HomeExtraSection.Platform -> {
-        // 播出平台
+        // 播出平台（无 key/无数据不渲染也不留空距，间距只随内容出现）
         if (platforms.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(8.dp))
             HomeSectionHeader(title = titleOverride ?: stringResource(R.string.home_platform_section))
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
@@ -898,6 +1235,7 @@ internal fun StudioHomeSections(
                 HomeSettings.HomeExtraSection.Hot -> {
         // 热门榜单
         if (hotMovies.isNotEmpty() || hotAll.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(8.dp))
             HomeSectionHeader(title = titleOverride ?: stringResource(R.string.home_hot_section))
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
@@ -943,6 +1281,7 @@ internal fun StudioHomeSections(
                 }
                 HomeSettings.HomeExtraSection.Studio -> {
         // 影视与动画厂牌（无 key 也显示渐变卡，点进列表按厂牌页无 key 提示）
+        Spacer(modifier = Modifier.height(8.dp))
         HomeSectionHeader(
             title = titleOverride ?: stringResource(R.string.home_studio_section),
             onMore = onOpenStudioPage,
@@ -964,6 +1303,7 @@ internal fun StudioHomeSections(
                 HomeSettings.HomeExtraSection.PlatformHot -> {
         // 平台热榜
         if (platforms.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(8.dp))
             HomeSectionHeader(title = titleOverride ?: stringResource(R.string.home_platform_hot_section))
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
@@ -992,6 +1332,31 @@ internal fun StudioHomeSections(
             }
             Spacer(modifier = Modifier.height(14.dp))
         }
+                }
+            }
+        }
+        // 加载失败（断网/key 错）与无数据区分：失败给重试行；
+        // 平台热榜与播出平台同数据，不重复出行
+        val sectionDataEmpty = (needPlatforms && platforms.isEmpty()) ||
+            (needHot && hotMovies.isEmpty() && hotAll.isEmpty())
+        if (ready && loadFailed && sectionDataEmpty &&
+            onlySection != HomeSettings.HomeExtraSection.PlatformHot &&
+            onlySection != HomeSettings.HomeExtraSection.Studio
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.studio_load_failed),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { retryTick++ }) {
+                    Text(stringResource(R.string.studio_retry))
                 }
             }
         }
@@ -1036,15 +1401,15 @@ private fun homeBigCardWidth(): androidx.compose.ui.unit.Dp {
 @Composable
 private fun HomeStudioCard(studio: Studio, ready: Boolean, onClick: () -> Unit) {
     var backdrop by remember(studio) { mutableStateOf("") }
-    // 卡片滑到才异步查背景图（复用厂牌作品缓存），不阻塞首页
+    val context = LocalContext.current
+    // 卡片滑到才异步查背景图（复用厂牌作品缓存/in-flight 合并），不阻塞首页
     LaunchedEffect(studio, ready) {
         if (!ready) return@LaunchedEffect
-        val cached = StudioCache.list("works_" + studio.companyQuery)
-        val works = cached ?: runCatching { loadStudioWorksPage(studio, 1) }
-            .getOrDefault(emptyList())
-            .also {
-                if (it.isNotEmpty()) StudioCache.putList("works_" + studio.companyQuery, it)
+        val works = runCatching {
+            StudioCache.loadList("works_" + studio.companyQuery) {
+                loadStudioWorksPage(studio, 1)
             }
+        }.getOrDefault(emptyList())
         backdrop = works.firstOrNull { !it.backdropPath.isNullOrBlank() }?.backdropPath.orEmpty()
     }
     Box(
@@ -1061,7 +1426,11 @@ private fun HomeStudioCard(studio: Studio, ready: Boolean, onClick: () -> Unit) 
     ) {
         if (backdrop.isNotBlank()) {
             AsyncImage(
-                model = TmdbImages.backdropUrl(backdrop),
+                // 背景图后到淡入，不再渐变底上硬闪换图
+                model = ImageRequest.Builder(context)
+                    .data(TmdbImages.backdropUrl(backdrop))
+                    .crossfade(300)
+                    .build(),
                 contentDescription = studio.nameCn,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -1194,13 +1563,21 @@ private fun HomeRankCard(
         animationSpec = tween(120),
         label = "rankCardPressScale",
     )
+    // 防双击：整卡三处点击区共用一个开启动画窗标记
+    var openingInProgress by remember { mutableStateOf(false) }
     fun openWithEffect(action: () -> Unit) {
+        if (openingInProgress) return
+        openingInProgress = true
         scope.launch {
-            opening.snapTo(0f)
-            opening.animateTo(1f, animationSpec = tween(160))
-            action()
-            delay(60)
-            opening.snapTo(0f)
+            try {
+                opening.snapTo(0f)
+                opening.animateTo(1f, animationSpec = tween(160))
+                action()
+                delay(60)
+                opening.snapTo(0f)
+            } finally {
+                openingInProgress = false
+            }
         }
     }
     Column(
@@ -1326,24 +1703,39 @@ internal fun TmdbHomeListPage(
     onFilmClick: (TmdbSearchHit) -> Unit,
 ) {
     val navBottom = contentPadding.calculateBottomPadding()
-    val ready = remember { tmdbReady() }
+    val ready = rememberTmdbReady()
     var works by remember(request) { mutableStateOf<List<TmdbSearchHit>>(emptyList()) }
     var loading by remember(request) { mutableStateOf(false) }
     var failed by remember(request) { mutableStateOf(false) }
     var page by remember(request) { mutableIntStateOf(1) }
+    var endReached by remember(request) { mutableStateOf(false) }
     var retryTick by remember(request) { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
 
     suspend fun loadPage(targetPage: Int): List<TmdbSearchHit> {
         val client = TmdbApi.DefaultTmdbClient()
         return when (request.kind) {
-            TmdbHomeListKind.HOT_MOVIE ->
+            TmdbHomeListKind.HOT_MOVIE -> StudioCache.requestSemaphore.withPermit {
                 client.trending(tmdbKey(), tmdbBase(), "movie", targetPage)
-            TmdbHomeListKind.HOT_ALL ->
+            }
+            TmdbHomeListKind.HOT_ALL -> StudioCache.requestSemaphore.withPermit {
                 client.trending(tmdbKey(), tmdbBase(), "all", targetPage)
+            }
             TmdbHomeListKind.PLATFORM ->
                 loadPlatformWorks(request.providerId, request.region, targetPage)
         }
+    }
+
+    // 第 1 页复用首页分区缓存/in-flight（点卡进列表不重发同一请求），重试强制刷新
+    suspend fun loadFirstPage(): List<TmdbSearchHit> {
+        val cacheKey = when (request.kind) {
+            TmdbHomeListKind.HOT_MOVIE -> "home_trending_movie"
+            TmdbHomeListKind.HOT_ALL -> "home_trending_all"
+            TmdbHomeListKind.PLATFORM ->
+                "home_platform_" + request.providerId + "_" + request.region
+        }
+        return StudioCache.loadList(cacheKey, forceRefresh = retryTick > 0) { loadPage(1) }
     }
 
     BackHandler { onClose() }
@@ -1352,10 +1744,11 @@ internal fun TmdbHomeListPage(
         if (!ready) return@LaunchedEffect
         loading = true
         failed = false
-        runCatching { loadPage(1) }
+        runCatching { loadFirstPage() }
             .onSuccess {
                 works = it
                 page = 1
+                endReached = false
             }
             .onFailure { failed = true }
         loading = false
@@ -1387,11 +1780,7 @@ internal fun TmdbHomeListPage(
         ) {
             when {
                 !ready -> item(key = "no_tmdb") {
-                    Text(
-                        text = stringResource(R.string.studio_no_tmdb),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    NoTmdbHint()
                 }
                 loading && works.isEmpty() -> item(key = "loading") {
                     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -1430,33 +1819,50 @@ internal fun TmdbHomeListPage(
                             repeat(3 - row.size) { Spacer(modifier = Modifier.weight(1f)) }
                         }
                     }
-                    item(key = "more") {
-                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            TextButton(
-                                enabled = !loading,
-                                onClick = {
-                                    scope.launch {
-                                        loading = true
-                                        runCatching { loadPage(page + 1) }
-                                            .onSuccess { more ->
-                                                if (more.isNotEmpty()) {
-                                                    page += 1
-                                                    works = (works + more)
-                                                        .distinctBy { it.mediaType + "_" + it.id }
-                                                }
-                                            }
-                                            .onFailure { failed = true }
-                                        loading = false
-                                    }
-                                },
+                    // 到底（空页或全是重复）后按钮消失，不再反复点同一页
+                    if (!endReached) {
+                        item(key = "more") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Text(
-                                    if (loading) {
-                                        stringResource(R.string.studio_loading)
-                                    } else {
-                                        stringResource(R.string.studio_load_more)
+                                TextButton(
+                                    enabled = !loading,
+                                    onClick = {
+                                        scope.launch {
+                                            loading = true
+                                            runCatching { loadPage(page + 1) }
+                                                .onSuccess { more ->
+                                                    val merged = (works + more)
+                                                        .distinctBy {
+                                                            it.mediaType + "_" + it.id
+                                                        }
+                                                    if (merged.size == works.size) {
+                                                        endReached = true
+                                                    } else {
+                                                        page += 1
+                                                        works = merged
+                                                    }
+                                                }
+                                                .onFailure {
+                                                    Toast.makeText(
+                                                        context,
+                                                        R.string.studio_load_failed,
+                                                        Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                }
+                                            loading = false
+                                        }
                                     },
-                                )
+                                ) {
+                                    Text(
+                                        if (loading) {
+                                            stringResource(R.string.studio_loading)
+                                        } else {
+                                            stringResource(R.string.studio_load_more)
+                                        },
+                                    )
+                                }
                             }
                         }
                     }

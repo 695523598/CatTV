@@ -344,12 +344,17 @@ private fun MainContent() {
     // 底部导航上滑隐藏、下滑出现（带阈值防抖；切页回显；侧栏模式不隐藏）
     var navVisible by remember { mutableStateOf(true) }
     var navScrollAccum by remember { mutableFloatStateOf(0f) }
+    var navScrollLastAt by remember { mutableStateOf(0L) }
     val navHideThresholdPx = with(LocalDensity.current) { 36.dp.toPx() }
     val navScrollConnection = remember(navHideThresholdPx) {
         object : NestedScrollConnection {
             private fun accumulate(deltaY: Float) {
                 if (deltaY == 0f) return
-                // 方向反转时清零，避免来回小抖动误触发
+                // 方向反转时清零，避免来回小抖动误触发；
+                // 隔超过 300ms 的同向小滑也清零，不跨时间累积误触发隐藏/显示
+                val now = System.currentTimeMillis()
+                if (now - navScrollLastAt > 300L) navScrollAccum = 0f
+                navScrollLastAt = now
                 if ((deltaY > 0f) != (navScrollAccum > 0f)) navScrollAccum = 0f
                 navScrollAccum += deltaY
                 when {
@@ -555,7 +560,10 @@ private fun MainContent() {
                     HorizontalPager(
                         state = pagerState,
                         userScrollEnabled = navAnimationEnabled,
-                        beyondViewportPageCount = 3,
+                        // 只预组合相邻 1 页：原 3 页冷启动四页全组合，厂牌页没打开
+                        // 就发 trending 请求，设置页崩溃也会变冷启动闪退。
+                        // 切页状态/导航上滑隐藏不依赖预组合页数（targetPage 驱动）。
+                        beyondViewportPageCount = 1,
                         modifier = Modifier
                             .fillMaxSize()
                             .then(if (liquidGlassEnabled) Modifier else Modifier.padding(innerPadding)),

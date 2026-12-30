@@ -16,7 +16,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.zIndex
 import com.github.avbox.osc.ui.theme.NavCustomState
-import android.content.Intent
 import android.widget.Toast
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
@@ -92,6 +91,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.github.avbox.osc.R
 import com.github.avbox.osc.bean.Movie
 import com.github.avbox.osc.bean.MovieSort
+import com.github.avbox.osc.bean.TMDB_SOURCE_KEY
 import com.github.avbox.osc.net.SiteSearch
 import com.github.avbox.osc.ui.ConfigManageActivity
 import com.github.avbox.osc.ui.PartitionListActivity
@@ -108,8 +108,17 @@ import com.github.avbox.osc.ui.components.ProvideTmdbPosterLookup
 import com.github.avbox.osc.ui.components.homeHeroBackdropSupported
 import com.github.avbox.osc.ui.components.LoadStateBox
 import com.github.avbox.osc.ui.components.LocalSheetDismiss
+import com.github.avbox.osc.ui.components.CapsuleSegmentedButton
+import com.github.avbox.osc.ui.components.HomePosterStylePicker
 import com.github.avbox.osc.ui.components.SearchField
-import com.github.avbox.osc.ui.components.SearchSettingsSheet
+import com.github.avbox.osc.ui.components.SearchSitesSection
+import com.github.avbox.osc.ui.components.SegmentOption
+import com.github.avbox.osc.ui.components.SegmentStyle
+import com.github.avbox.osc.ui.HomeDisplaySettingsActivity
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.Surface
 import com.github.avbox.osc.ui.components.SettingsCard
 import com.github.avbox.osc.ui.components.SettingsCardPosition
 import com.github.avbox.osc.ui.components.SettingsGroup
@@ -190,8 +199,13 @@ fun HomePage(
     }
 
     var showSourceSheet by remember { mutableStateOf(false) }
-    var showSearchSettings by remember { mutableStateOf(false) }
+    var showPosterStyle by remember { mutableStateOf(false) }
     var showEditLayout by remember { mutableStateOf(false) }
+    var showHeroSettings by remember { mutableStateOf(false) }
+    // 大海报来源/张数/自动轮播间隔（右上角 … → 大海报设置）
+    val heroSource by HomeSettings.heroSourceFlow.collectAsStateWithLifecycle()
+    val heroCount by HomeSettings.heroCountFlow.collectAsStateWithLifecycle()
+    val heroIntervalSec by HomeSettings.heroIntervalSecFlow.collectAsStateWithLifecycle()
     // 编辑布局：全部分区（全部分类/推荐/新加四分区/源站分区）按片源保存顺序/改名/显隐
     val layoutVersion by HomeSettings.homeLayoutVersionFlow.collectAsStateWithLifecycle()
     val layoutSourceKey = currentSource?.key.orEmpty()
@@ -220,6 +234,51 @@ fun HomePage(
     val layoutSections = remember(layoutSourceKey, layoutDefaults, layoutVersion) {
         HomeSettings.homeLayoutSections(layoutSourceKey, layoutDefaults)
     }
+    // 大海报数据：推荐/源站分区直接用已加载影片；TMDB 四分区异步查（复用分区缓存）。
+    // 所选来源无数据（无 key/查不到/分区不存在）回退推荐，不空白；TMDB 来源查空轻提示一次。
+    val heroIsTmdbSource = heroSource in setOf("hot", "platform", "studio", "platform_hot")
+    var heroTmdbVideos by remember { mutableStateOf<List<Movie.Video>>(emptyList()) }
+    var heroTmdbLoadedFor by remember { mutableStateOf("") }
+    var heroTmdbLoading by remember { mutableStateOf(false) }
+    var heroFallbackToastedFor by remember { mutableStateOf("") }
+    // TMDB 就绪状态回前台重读：填完 key 回首页，大海报 TMDB 来源立刻重查
+    // （此前只随 heroSource 变化查，无 key 时查空后填 key 也不恢复）
+    val heroTmdbReady = rememberTmdbReady()
+    LaunchedEffect(heroSource, immersiveHero, heroTmdbReady) {
+        if (!immersiveHero || !heroIsTmdbSource) {
+            heroTmdbVideos = emptyList()
+            heroTmdbLoading = false
+            return@LaunchedEffect
+        }
+        heroTmdbLoading = true
+        val loaded = runCatching { loadHeroTmdbVideos(heroSource) }
+            .getOrDefault(emptyList())
+        heroTmdbVideos = loaded
+        heroTmdbLoadedFor = heroSource
+        heroTmdbLoading = false
+        if (loaded.isEmpty() && heroFallbackToastedFor != heroSource) {
+            heroFallbackToastedFor = heroSource
+            Toast.makeText(
+                context,
+                "大海报来源暂无数据，已回退推荐",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+    val heroChosenVideos: List<Movie.Video> = when {
+        heroSource == "rec" -> rec.videos
+        // 切换来源加载期间不串上一来源的片，先回退推荐，查到立即换
+        heroIsTmdbSource -> if (heroTmdbLoadedFor == heroSource) {
+            heroTmdbVideos
+        } else {
+            emptyList()
+        }
+        heroSource.startsWith("sort:") -> partitions
+            .firstOrNull { homeSortSectionId(it.sort) == heroSource }
+            ?.videos.orEmpty()
+        else -> rec.videos
+    }
+    val heroVideos = heroChosenVideos.ifEmpty { rec.videos }.take(heroCount)
     var backdropSeed by remember { mutableStateOf<Int?>(null) }
     var backdropPic by remember { mutableStateOf("") }
     // 双层氛围背景关时不渲染模糊海报层，只剩主色单层背景，沉浸海报自带渐隐到主色。
@@ -303,7 +362,9 @@ fun HomePage(
         actions = {
             val navCustom = NavCustomState.config
             val topButtonDp = (40f * navCustom.topButtonPct / 100f).dp
-            // 放大镜已挪到底部导航右侧圆按钮，顶部只留搜索设置入口
+            // 放大镜已挪到底部导航右侧圆按钮；… 为锚定右上角的小浮窗菜单
+            // （照模板：图标+文字+箭头的小卡片，不是全屏大弹层）。
+            // 搜索站点已迁到左边源胶囊弹层，此处不再重复搜索设置入口。
             Row(
                 modifier = Modifier
                     .height(topButtonDp)
@@ -314,15 +375,68 @@ fun HomePage(
                     modifier = Modifier.size(topButtonDp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    AVBoxOptionMenuAction(
-                        options = listOf("编辑布局", stringResource(R.string.search_settings)),
-                        selectedIndex = -1,
-                        onSelect = { index ->
-                            if (index == 0) showEditLayout = true
-                            else showSearchSettings = true
-                        },
-                        contentDescription = stringResource(R.string.search_settings),
+                    var menuExpanded by remember { mutableStateOf(false) }
+                    Icon(
+                        painter = painterResource(R.drawable.ic_more_vert),
+                        contentDescription = "更多",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable { menuExpanded = true }
+                            .padding(4.dp)
+                            .size(22.dp),
                     )
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        shape = RoundedCornerShape(20.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        shadowElevation = 6.dp,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .width(224.dp)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            // 竖排网格布局不读编辑布局/大海报设置，隐藏这两项，
+                            // 不留改了没效果的假入口（切回横排自动恢复显示）
+                            if (homeLayout == HomeSettings.HomeLayout.Horizontal) {
+                                HomeTopMenuItem(
+                                    iconRes = R.drawable.ic_edit,
+                                    label = "编辑布局",
+                                    showArrow = false,
+                                ) {
+                                    menuExpanded = false
+                                    showEditLayout = true
+                                }
+                                HomeTopMenuItem(
+                                    iconRes = R.drawable.ic_layout_horizontal,
+                                    label = "大海报设置",
+                                    showArrow = true,
+                                ) {
+                                    menuExpanded = false
+                                    showHeroSettings = true
+                                }
+                            }
+                            HomeTopMenuItem(
+                                iconRes = R.drawable.ic_config_poster_style,
+                                label = stringResource(R.string.search_home_poster),
+                                showArrow = true,
+                            ) {
+                                menuExpanded = false
+                                showPosterStyle = true
+                            }
+                            HomeTopMenuItem(
+                                iconRes = R.drawable.ic_tab_home,
+                                label = "首页显示",
+                                showArrow = true,
+                            ) {
+                                menuExpanded = false
+                                HomeDisplaySettingsActivity.start(context)
+                            }
+                        }
+                    }
                 }
             }
         },
@@ -394,19 +508,28 @@ fun HomePage(
             ) {
                 item(key = "hero") {
                     when {
-                        immersiveHero && rec.state == HomeViewModel.PartitionState.Ready && rec.videos.isNotEmpty() -> {
+                        immersiveHero && heroVideos.isNotEmpty() -> {
                             ProvideTmdbPosterLookup(vm) {
                                 HeroSpotlight(
-                                    videos = rec.videos.take(HomeViewModel.HERO_VIDEO_COUNT),
+                                    videos = heroVideos,
                                     backdropColor = backdropContainer,
                                     onBackdropSeed = { argb -> backdropSeed = argb },
                                     onPosterPic = { pic -> backdropPic = pic },
-                                    onCardClick = { video -> handleCardClick(vm, video, context) },
+                                    onCardClick = { video ->
+                                        // TMDB 来源影片无源站 id，走聚合搜索；源站影片照常进详情
+                                        if (video.sourceKey == TMDB_SOURCE_KEY) {
+                                            video.name?.let { context.jumpToSearch(it) }
+                                        } else {
+                                            handleCardClick(vm, video, context)
+                                        }
+                                    },
                                     fadeToBackdrop = heroBackdropEnabled,
+                                    autoIntervalSec = heroIntervalSec,
                                 )
                             }
                         }
-                        immersiveHero && rec.state == HomeViewModel.PartitionState.Loading -> {
+                        immersiveHero && (rec.state == HomeViewModel.PartitionState.Loading ||
+                            heroTmdbLoading) -> {
                             SkeletonBox(
                                 modifier = Modifier
                                     .fillParentMaxWidth()
@@ -478,20 +601,22 @@ fun HomePage(
                             )
                         }
                         "rec" -> {
+                            // 大海报来源是推荐时，分区跳过已上大海报的张数防重复；
+                            // 来源是别的分区时推荐全量显示
+                            val recHeroDrop = if (immersiveHero && heroSource == "rec") {
+                                heroCount
+                            } else {
+                                0
+                            }
                             if (rec.state != HomeViewModel.PartitionState.Empty &&
                                 (rec.state == HomeViewModel.PartitionState.Loading ||
-                                    rec.videos.size >
-                                    if (immersiveHero) HomeViewModel.HERO_VIDEO_COUNT else 0)
+                                    rec.videos.size > recHeroDrop)
                             ) {
                                 ProvideTmdbPosterLookup(vm) {
                                     PartitionSection(
                                         title = section.name,
                                         state = rec.state,
-                                        videos = if (immersiveHero) {
-                                            rec.videos.drop(HomeViewModel.HERO_VIDEO_COUNT)
-                                        } else {
-                                            rec.videos
-                                        },
+                                        videos = rec.videos.drop(recHeroDrop),
                                         onLoadMore = {},
                                         onCardClick = { video ->
                                             handleCardClick(vm, video, context)
@@ -511,7 +636,8 @@ fun HomePage(
                             onStudioClick = onStudioClick,
                             onOpenList = onOpenTmdbList,
                             onFilmClick = { hit -> context.jumpToSearch(hit.title) },
-                            modifier = Modifier.padding(start = navStart, top = 8.dp),
+                            // 顶部间距由分区内部随内容渲染，无 key/无数据不留空距
+                            modifier = Modifier.padding(start = navStart),
                             onlySection = HomeSettings.HomeExtraSection.entries
                                 .first { it.key == section.id },
                             titleOverride = section.name,
@@ -525,7 +651,14 @@ fun HomePage(
                                     PartitionSection(
                                         title = section.name,
                                         state = partition.state,
-                                        videos = partition.videos,
+                                        // 该分区喂大海报时跳过已上墙张数防重复
+                                        videos = if (immersiveHero &&
+                                            heroSource == section.id
+                                        ) {
+                                            partition.videos.drop(heroCount)
+                                        } else {
+                                            partition.videos
+                                        },
                                         onLoadMore = { vm.loadMorePartition(partition) },
                                         onCardClick = { video ->
                                             handleCardClick(vm, video, context)
@@ -588,6 +721,44 @@ fun HomePage(
                     vm.switchSubscribe(item)
                 }
             }
+            // 页签：订阅源（单选切源）/ 搜索站点（精准搜索+全选反选多选，
+            // 原在右边 … 弹层，现迁到左边源选择里，状态同一份不丢已选）
+            var sourceTab by remember { mutableStateOf(0) }
+            CapsuleSegmentedButton(
+                options = listOf(
+                    SegmentOption(
+                        label = stringResource(R.string.home_subscription_source),
+                        value = 0,
+                    ),
+                    SegmentOption(
+                        label = stringResource(R.string.search_sites),
+                        value = 1,
+                    ),
+                ),
+                selectedValue = sourceTab,
+                onOptionSelected = { sourceTab = it },
+                style = SegmentStyle.Separated,
+                containerColor = MaterialTheme.colorScheme.surfaceBright,
+                pressMorph = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+            )
+            if (sourceTab == 1) {
+                val searchSources by SearchSourcesState.state.collectAsStateWithLifecycle()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 520.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    SearchSitesSection(
+                        sources = searchSources.sources,
+                        selected = searchSources.pickedKeys,
+                        onApplySelection = { SearchSourcesState.applySelection(it) },
+                    )
+                }
+            } else {
             SearchField(
                 query = query,
                 onQueryChange = { query = it },
@@ -677,6 +848,7 @@ fun HomePage(
                     }
                 }
             }
+            }
         }
     }
 
@@ -688,14 +860,21 @@ fun HomePage(
         )
     }
 
-    if (showSearchSettings) {
-        val searchSources by SearchSourcesState.state.collectAsStateWithLifecycle()
-        SearchSettingsSheet(
-            sources = searchSources.sources,
-            selected = searchSources.pickedKeys,
-            onApplySelection = { SearchSourcesState.applySelection(it) },
-            onDismiss = { showSearchSettings = false },
+    if (showHeroSettings) {
+        HomeHeroSettingsSheet(
+            sections = layoutSections,
+            onDismiss = { showHeroSettings = false },
         )
+    }
+
+    if (showPosterStyle) {
+        AVBoxBottomSheet(
+            onDismissRequest = { showPosterStyle = false },
+            title = stringResource(R.string.search_home_poster),
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        ) {
+            HomePosterStylePicker(modifier = Modifier.padding(bottom = 20.dp))
+        }
     }
 
     val menuContext = LocalContext.current
@@ -703,9 +882,189 @@ fun HomePage(
 }
 
 
+/** 右上角 … 小浮窗菜单项（照模板：左图标+文字，子页项右侧箭头）。 */
+@Composable
+private fun HomeTopMenuItem(
+    iconRes: Int,
+    label: String,
+    showArrow: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = Color.Transparent,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (showArrow) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
 /** 源站分区在编辑布局里的稳定 id：分类 id 优先，缺失用分类名。 */
 private fun homeSortSectionId(sort: MovieSort.SortData): String =
     "sort:" + (sort.id?.takeIf { it.isNotBlank() } ?: sort.name.orEmpty())
+
+/**
+ * 「大海报设置」底部弹层（右上角 … 菜单）：大海报来源单选（推荐/热门榜单/
+ * 播出平台/厂牌/平台热榜/源站各分区，名称跟随编辑布局改名）、轮播张数、
+ * 自动轮播间隔。点选立即生效并持久化。编辑布局里隐藏的分区仍可选作来源
+ * （标注已隐藏），隐藏只影响分区本身显不显示，不影响大海报取数。
+ */
+@Composable
+private fun HomeHeroSettingsSheet(
+    sections: List<HomeSettings.HomeLayoutSection>,
+    onDismiss: () -> Unit,
+) {
+    val heroSource by HomeSettings.heroSourceFlow.collectAsStateWithLifecycle()
+    val heroCount by HomeSettings.heroCountFlow.collectAsStateWithLifecycle()
+    val heroIntervalSec by HomeSettings.heroIntervalSecFlow.collectAsStateWithLifecycle()
+    // 全部分类是分类入口不是影片，不作来源；其余分区都可作来源
+    val sourceOptions = sections.filter { it.id != "cats" }
+
+    AVBoxBottomSheet(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.heightIn(max = 720.dp),
+        title = "大海报设置",
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        isScrollable = false,
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 640.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
+        ) {
+            item(key = "hero_source_title") {
+                Text(
+                    text = "大海报来源",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
+                )
+            }
+            items(sourceOptions, key = { "hero_src_" + it.id }) { section ->
+                SettingsCard(
+                    position = when {
+                        sourceOptions.size == 1 -> SettingsCardPosition.SINGLE
+                        section == sourceOptions.first() -> SettingsCardPosition.FIRST
+                        section == sourceOptions.last() -> SettingsCardPosition.LAST
+                        else -> SettingsCardPosition.MIDDLE
+                    },
+                    modifier = Modifier.padding(
+                        bottom = if (section == sourceOptions.last()) 0.dp else 2.dp,
+                    ),
+                    color = MaterialTheme.colorScheme.surfaceBright,
+                ) {
+                    SettingsOptionRow(
+                        title = section.name.ifBlank { "未命名" } +
+                            if (section.hidden) "（已隐藏）" else "",
+                        selected = heroSource == section.id,
+                        onClick = { HomeSettings.heroSource = section.id },
+                    )
+                }
+            }
+            item(key = "hero_count") {
+                Text(
+                    text = "轮播张数",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 20.dp, bottom = 8.dp),
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items((3..10).toList(), key = { "hero_count_$it" }) { count ->
+                        HeroSettingPill(
+                            text = count.toString(),
+                            selected = heroCount == count,
+                            onClick = { HomeSettings.heroCount = count },
+                        )
+                    }
+                }
+            }
+            item(key = "hero_interval") {
+                Text(
+                    text = "自动轮播间隔",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 20.dp, bottom = 8.dp),
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(
+                        listOf(0 to "关闭", 3 to "3 秒", 5 to "5 秒", 8 to "8 秒", 10 to "10 秒"),
+                        key = { "hero_interval_" + it.first },
+                    ) { (seconds, label) ->
+                        HeroSettingPill(
+                            text = label,
+                            selected = heroIntervalSec == seconds,
+                            onClick = { HomeSettings.heroIntervalSec = seconds },
+                        )
+                    }
+                }
+                Text(
+                    text = "所选来源暂无数据时，大海报自动回退推荐。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 16.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroSettingPill(text: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(
+                if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.surfaceBright
+                },
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (selected) {
+                MaterialTheme.colorScheme.onPrimary
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            },
+        )
+    }
+}
 
 /**
  * 「编辑布局」底部弹层（照模板）：点栏目名改名，拖动右侧手柄排序，
@@ -754,8 +1113,11 @@ private fun HomeEditLayoutSheet(
             )
             TextButton(
                 onClick = {
-                    HomeSettings.resetHomeLayoutSections(sourceKey)
-                    sections = HomeSettings.homeLayoutSections(sourceKey, defaults)
+                    // 恢复默认只改弹层状态，点保存才落盘（与拖动/改名/显隐一致）；
+                    // 此前立即落盘，下滑关闭布局也已被清
+                    sections = defaults.map { (id, name) ->
+                        HomeSettings.HomeLayoutSection(id = id, name = name)
+                    }
                 },
             ) {
                 Text(text = "恢复默认")

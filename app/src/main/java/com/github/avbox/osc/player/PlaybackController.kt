@@ -34,6 +34,8 @@ import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -97,6 +99,22 @@ class PlaybackController {
     // 点播分级角标：当前片分级查询任务与最近一次结果（视图后 attach 时补推）
     private var ageRatingJob: Job? = null
     private var lastAgeRating: Triple<String?, String?, Boolean> = Triple(null, null, false)
+
+    init {
+        // 播放中途改分级角标开关/样式也要生效：此前只在 startSession 查一次，
+        // 中途打开角标 overlay 显示层但 resolved=false，要等下一集。
+        // 控制器随 PlaybackEngine 单例存活，订阅不泄漏；无 session 时不查。
+        scope.launch {
+            combine(
+                HomeSettings.ageRatingCornerBadgeFlow,
+                HomeSettings.ageRatingStyleFlow,
+            ) { badge, style ->
+                badge && style != HomeSettings.AgeRatingStyle.Hidden
+            }.distinctUntilChanged().collect {
+                if (vod != null) refreshAgeRatingBadge()
+            }
+        }
+    }
 
     private var subtitleCacheKey: String? = null
     private var playSubtitle: String? = null

@@ -84,7 +84,7 @@ enum class OpenEffect(val id: String, val label: String, val category: String) {
 
     companion object {
         val CATEGORIES = listOf("海报动效", "CatTV精选", "电影感", "经典")
-        fun byId(id: String): OpenEffect = entries.firstOrNull { it.id == id } ?: NONE
+        fun byId(id: String): OpenEffect = entries.firstOrNull { it.id == id } ?: INK
     }
 }
 

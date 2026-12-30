@@ -95,7 +95,12 @@ object NavCustomState {
      */
     private fun loadEntries(): List<NavEntry> {
         val raw = KV.get(KVKeys.NAV_CUSTOM_ENTRIES, "")
-        if (raw.isBlank()) return DEFAULT_ENTRIES
+        if (raw.isBlank()) {
+            // 新用户直接用含厂牌的新默认，迁移视为已完成：
+            // 不置标志的话，之后移除厂牌存档后下次启动会被迁移逻辑塞回。
+            KV.put(KVKeys.NAV_STUDIO_MIGRATED, true)
+            return DEFAULT_ENTRIES
+        }
         val stored = raw.split(",").mapNotNull { NavEntry.fromId(it.trim()) }
         if (KV.get(KVKeys.NAV_STUDIO_MIGRATED, false)) return sanitize(stored)
         KV.put(KVKeys.NAV_STUDIO_MIGRATED, true)
@@ -131,6 +136,8 @@ object NavCustomState {
         set(value) {
             val clean = sanitize(value)
             KV.put(KVKeys.NAV_CUSTOM_ENTRIES, clean.joinToString(",") { it.id })
+            // 用户自己改过导航就不再走厂牌迁移（移除厂牌不会被塞回）
+            KV.put(KVKeys.NAV_STUDIO_MIGRATED, true)
             current = current.copy(entries = clean)
         }
 
@@ -216,6 +223,7 @@ object NavCustomState {
         labelFontSp = DEFAULT_FONT_SP
         labelBold = false
         labelColorArgb = 0
+        barColorArgb = 0
     }
 
     /** 自定义导航栏色是否为浅色（决定图标/文字用深字还是白字，保证对比度）。 */

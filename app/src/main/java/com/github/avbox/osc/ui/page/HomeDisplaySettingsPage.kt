@@ -116,8 +116,8 @@ fun HomeDisplaySettingsScreen(
     var posterStyle by remember {
         mutableStateOf(TmdbPosterStyle.of(KV.get(KVKeys.TMDB_POSTER_STYLE, 0)))
     }
-    // 「评分图标」节定位：从设置主页「分级与徽章」进入时滚动到该节并短暂高亮。
-    // 记录该节在滚动内容中的 y 坐标，用 scrollState 精确滚过去
+    // 「分级与徽章」节定位：从设置主页「分级与徽章」进入时滚动到该节
+    // （下方评分图标节短暂高亮）。记录该节在滚动内容中的 y 坐标，用 scrollState 精确滚过去
     // （bringIntoView 是最小滚动，可能把节停在屏幕底部，不可靠）。
     val scrollState = rememberScrollState()
     var ratingSectionY by remember { mutableStateOf(0f) }
@@ -234,15 +234,19 @@ fun HomeDisplaySettingsScreen(
             // 首页分区顺序/改名/显隐统一走首页右上角 …「编辑布局」，此处不再单设
 
             // 分级与徽章：分级标识样式（台湾/美国/不显示）+ 点播分级角标，
-            // 与下方评分图标、媒体徽章同属一类，设置主页入口滚动定位到评分图标节不变
-            SettingsGroup(title = "分级与徽章") {
+            // 与下方评分图标、媒体徽章同属一类；设置主页入口滚动落点挂本节，
+            // 不再越过分级设置直接滚到评分图标节
+            SettingsGroup(
+                title = "分级与徽章",
+                modifier = Modifier
+                    .onGloballyPositioned { ratingSectionY = it.positionInParent().y },
+            ) {
                 AgeRatingSettingsSection()
             }
 
             SettingsGroup(
                 title = "评分图标",
                 modifier = Modifier
-                    .onGloballyPositioned { ratingSectionY = it.positionInParent().y }
                     .clip(RoundedCornerShape(28.dp))
                     .background(
                         MaterialTheme.colorScheme.primary

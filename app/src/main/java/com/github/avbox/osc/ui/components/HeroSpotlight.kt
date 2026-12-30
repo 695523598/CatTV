@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -60,7 +61,12 @@ import com.github.avbox.osc.bean.Movie
 import com.github.avbox.osc.bean.TMDB_SOURCE_KEY
 import com.github.avbox.osc.util.AppLog
 import com.github.avbox.osc.util.HomeSettings
+import com.github.avbox.osc.util.KV
+import com.github.avbox.osc.util.KVKeys
 import com.github.avbox.osc.util.TmdbImages
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
@@ -75,6 +81,9 @@ private const val HERO_SPOTLIGHT_HEIGHT_RATIO = 0.62f
 
 // 轮播停稳多久后才查评分/logo/简介，快速滑过的不发请求
 private const val HERO_RATINGS_SETTLE_DELAY_MS = 350L
+
+// 首页评分缓存新鲜期：与 MDBList/豆瓣新鲜缓存对齐，过期重查不永久陈旧
+private const val HERO_RATINGS_CACHE_TTL_MS = 6L * 60 * 60 * 1000
 
 internal val HeroSpotlightFadeStops = arrayOf(
     0.45f to 0f,
@@ -116,6 +125,8 @@ fun HeroSpotlight(
     onCardClick: (Movie.Video) -> Unit,
     modifier: Modifier = Modifier,
     fadeToBackdrop: Boolean = false,
+    // 自动轮播间隔秒数，0 关闭（大海报设置里可调，默认 5 秒）
+    autoIntervalSec: Int = 5,
 ) {
     if (videos.isEmpty()) return
     val count = videos.size
@@ -132,30 +143,91 @@ fun HeroSpotlight(
         snapshotFlow { pagerState.settledPage }.collect { settledPage = it }
     }
 
+    // 自动轮播：停稳后等间隔翻下一张；手动滑动会改变 settledPage 重新计时，
+    // 滑动中（isScrollInProgress）不翻页。间隔 0 或只有一张时关闭。
+    LaunchedEffect(pagerState, count, autoIntervalSec, settledPage) {
+        if (autoIntervalSec <= 0 || count <= 1) return@LaunchedEffect
+        delay(autoIntervalSec * 1000L)
+        if (!pagerState.isScrollInProgress) {
+            pagerState.animateScrollToPage(pagerState.settledPage + 1)
+        }
+    }
+
     val settledVideo = videos[settledPage % count]
+
+    // 评分图标/分级/艺术字全隐藏时跳过评分查询，不白烧 MDBList 额度、也不打豆瓣。
+    // 艺术字开着时仍要查（logo 来自同一查询），简介回退源自带 des。
+    val ratingBadgeHidden by HomeSettings.ratingBadgeHiddenFlow.collectAsStateWithLifecycle()
+    val ageStyleForSkip by HomeSettings.ageRatingStyleFlow.collectAsStateWithLifecycle()
+    val artTitleForSkip by HomeSettings.artTitleFlow.collectAsStateWithLifecycle()
+    val skipRatingsLookup = !artTitleForSkip &&
+        ratingBadgeHidden.containsAll(HomeSettings.RatingBadgeKind.entries.toSet()) &&
+        ageStyleForSkip == HomeSettings.AgeRatingStyle.Hidden
+
+    // 从设置页填完 key 回首页时重查：页面恢复可见就 bump 一次，
+    // 不用杀进程才看到完整评分。首页无 key 保持不打扰（不弹任何提示）。
+    var resumeTick by remember { mutableStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) resumeTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // 沉浸海报评分徽章：只查轮播停稳的那一条，滑动中不发请求；
     // 结果带片名键，标题已切到下一条时不显示上一条的徽章，避免串片。
-    // 按片缓存已查结果：轮播切回看过的片直接显示，不再经历一遍加载跳变
-    val heroRatingsCache = remember { mutableStateMapOf<String, RatingLookup.Result>() }
-    val settledRatingsKey = listOf(
+    // 缓存带时间戳（6 小时过期）、不完整结果不入缓存、缓存键含 MDBList key 哈希：
+    // 填 key 前查到的空/不完整结果不会粘住，填完 key 回来立刻能补全。
+    val heroRatingsCache =
+        remember { mutableStateMapOf<String, Pair<RatingLookup.Result, Long>>() }
+    var settledRatings by remember { mutableStateOf<Pair<String, RatingLookup.Result>?>(null) }
+    val settledRatingsBaseKey = listOf(
         settledVideo.name.orEmpty(),
         settledVideo.en.orEmpty(),
         settledVideo.year.toString(),
     ).joinToString("|")
-    LaunchedEffect(settledRatingsKey) {
+    LaunchedEffect(settledRatingsBaseKey, resumeTick, skipRatingsLookup) {
         val name = settledVideo.name
-        if (name.isNullOrBlank()) return@LaunchedEffect
-        if (heroRatingsCache.containsKey(settledRatingsKey)) return@LaunchedEffect
-        // 缓存命中直接显示；没缓存先等停稳再查，快速滑过的不发请求
+        if (name.isNullOrBlank() || skipRatingsLookup) {
+            settledRatings = null
+            return@LaunchedEffect
+        }
+        val apiKeyHash = try {
+            KV.get(KVKeys.MDBLIST_API_KEY, "").trim().hashCode()
+        } catch (e: Exception) {
+            AppLog.e("HeroSpotlight", e)
+            0
+        }
+        val cacheKey = settledRatingsBaseKey + "|" + apiKeyHash
+        val cachedEntry = heroRatingsCache[cacheKey]
+        if (cachedEntry != null &&
+            System.currentTimeMillis() - cachedEntry.second <= HERO_RATINGS_CACHE_TTL_MS
+        ) {
+            settledRatings = settledRatingsBaseKey to cachedEntry.first
+            return@LaunchedEffect
+        }
+        if (cachedEntry != null) heroRatingsCache.remove(cacheKey)
+        // RatingLookup 缓存命中直接显示；没缓存先等停稳再查，快速滑过的不发请求
         RatingLookup.cached(name, settledVideo.en, settledVideo.year)?.let { cached ->
-            heroRatingsCache[settledRatingsKey] = cached
+            settledRatings = settledRatingsBaseKey to cached
+            if (RatingLookup.isCompleteForCache(cached)) {
+                heroRatingsCache[cacheKey] = cached to System.currentTimeMillis()
+            }
             return@LaunchedEffect
         }
         delay(HERO_RATINGS_SETTLE_DELAY_MS)
-        heroRatingsCache[settledRatingsKey] =
-            RatingLookup.lookup(name, settledVideo.en, settledVideo.year)
+        val result = RatingLookup.lookup(name, settledVideo.en, settledVideo.year)
+        settledRatings = settledRatingsBaseKey to result
+        // 不完整（缺豆瓣/MDBList/分级/logo/简介）不入缓存，下次停稳还能补
+        if (RatingLookup.isCompleteForCache(result)) {
+            heroRatingsCache[cacheKey] = result to System.currentTimeMillis()
+        }
     }
+    // 显示用结果：键对不上当前片（已切走）就不显示，避免串片
+    val settledRatingsResult = settledRatings
+        ?.takeIf { it.first == settledRatingsBaseKey }?.second
     val settledPic = settledVideo.pic
     val heroSize = rememberHeroImageSizes().poster
     val settledTmdbPath = if (settledVideo.sourceKey == TMDB_SOURCE_KEY) {
@@ -299,7 +371,7 @@ fun HeroSpotlight(
             }
             HeroSpotlightCaption(
                 video = settledVideo,
-                ratings = heroRatingsCache[settledRatingsKey],
+                ratings = settledRatingsResult,
                 entrance = { entrance.value },
             )
             Box(

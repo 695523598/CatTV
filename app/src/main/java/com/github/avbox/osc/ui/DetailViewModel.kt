@@ -133,9 +133,27 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
     // 命中条目媒体类型 movie/show，美国分级样式映射用
     private val _ageMediaType = MutableStateFlow<String?>(null)
     val ageMediaType = _ageMediaType.asStateFlow()
-    // 评分缺失原因小字提示（没填 key/key 无效/额度用完/连不上），齐全时为 null
+    // 评分缺失原因小字提示（没填 key/key 无效/额度用完/连不上/匹配不到等），齐全时为 null。
+    // MDBList 与豆瓣各存一份再合并显示，任一来源补齐只清自己那份，不残留不过期。
     private val _ratingHint = MutableStateFlow<String?>(null)
     val ratingHint = _ratingHint.asStateFlow()
+    private var mdbHint: String? = null
+    private var doubanHint: String? = null
+
+    private fun publishRatingHint() {
+        _ratingHint.value = listOfNotNull(mdbHint, doubanHint)
+            .takeIf { it.isNotEmpty() }?.joinToString("\n")
+    }
+
+    private fun setMdbHint(hint: String?) {
+        mdbHint = hint
+        publishRatingHint()
+    }
+
+    private fun setDoubanHint(hint: String?) {
+        doubanHint = hint
+        publishRatingHint()
+    }
 
     fun seasonHintFor(name: String?, flag: String?): Int? =
         TmdbApi.parseSeasonHint(name) ?: TmdbApi.parseSeasonHint(flag)
@@ -205,7 +223,7 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
             _mdbRatings.value = emptyList()
             _ageRating.value = null
             _ageMediaType.value = null
-            _ratingHint.value = null
+            setMdbHint(null)
             mdbRatingsKey = null
             return
         }
@@ -221,10 +239,32 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
         _mdbRatings.value = mergeTmdbFallback(seededRatings, fallbackSeed)
         _ageRating.value = seeded?.ageRating
         _ageMediaType.value = seeded?.mediaType
-        if (apiKey.isEmpty()) {
-            // 没填 key 时明确告诉用户缺什么、去哪填，而不是静默只剩 TMDB+豆瓣
-            _ratingHint.value = "填 MDBList key 显示 IMDb/烂番茄/MC 完整评分（配置管理 → TMDB）"
-            // 没填 MDBList key 只出 TMDB 保底；详情还没解析回来时等共享请求，
+        // 种子已齐全就清掉旧提示，不残留上次的报错小字
+        val seededComplete = seededRatings.isNotEmpty() &&
+            !MdbListApi.missingCore(MdbListApi.Result(seededRatings, seeded?.ageRating))
+        if (seededComplete) setMdbHint(null)
+        // 缺什么先说清：TMDB 关/没填 TMDB key 时 MDBList 拿不到 tmdb id，
+        // 填了 MDBList key 也出不来完整评分，别让用户对着 TMDB+豆瓣猜
+        val tmdbEnabled = KV.get(KVKeys.TMDB_ENABLE, false)
+        val tmdbKeyMissing = KV.get(KVKeys.TMDB_API_KEY, "").isBlank()
+        if (apiKey.isEmpty() || !tmdbEnabled || tmdbKeyMissing) {
+            if (!seededComplete) {
+                setMdbHint(
+                    when {
+                        apiKey.isEmpty() && !tmdbEnabled ->
+                            "填 MDBList key 并打开 TMDB 显示 IMDb/烂番茄/MC 完整评分（配置管理 → TMDB）"
+                        apiKey.isEmpty() && tmdbKeyMissing ->
+                            "填 MDBList key 和 TMDB key 显示 IMDb/烂番茄/MC 完整评分（配置管理 → TMDB）"
+                        apiKey.isEmpty() ->
+                            "填 MDBList key 显示 IMDb/烂番茄/MC 完整评分（配置管理 → TMDB）"
+                        !tmdbEnabled ->
+                            "TMDB 没打开，完整评分出不来，先显示 TMDB+豆瓣（配置管理 → TMDB 打开开关）"
+                        else ->
+                            "没填 TMDB key，完整评分出不来，先显示 TMDB+豆瓣（配置管理 → TMDB 填 key）"
+                    },
+                )
+            }
+            // 只出 TMDB 保底；详情还没解析回来时等共享请求，
             // ensureTmdbDetail 解析完也会注入，这里兜住调用顺序差异
             if (_mdbRatings.value.none { it.label == "TMDB" }) {
                 viewModelScope.launch {
@@ -241,57 +281,81 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
         viewModelScope.launch {
             var hitVote: Double? = null
             var hitMediaType: String? = null
-            val result = withTimeoutOrNull(25_000) {
+            var failureKind: String? = null
+            val timed = withTimeoutOrNull(25_000) {
                 val hit = TmdbPoster.resolveHit(name, year, altName)
-                    ?: return@withTimeoutOrNull MdbListApi.Result(emptyList(), null)
-                hitVote = hit.voteAverage
-                hitMediaType = hit.mediaType
-                val byTmdb = MdbListApi.ratings(apiKey, hit.mediaType, hit.id)
-                // 全套都要：缺来源或缺分级时用 IMDb id 兜底补查并合并
-                if (!MdbListApi.missingCore(byTmdb) && byTmdb.ageRating != null) {
-                    byTmdb
+                if (hit == null) {
+                    failureKind = "no_match"
+                    MdbListApi.Result(emptyList(), null)
                 } else {
-                    val imdbId = TmdbPoster.resolveImdbId(hit)
-                    if (imdbId == null) byTmdb
-                    else MdbListApi.mergeResults(
-                        byTmdb, MdbListApi.ratingsByImdb(apiKey, imdbId, hit.mediaType),
-                    )
+                    hitVote = hit.voteAverage
+                    hitMediaType = hit.mediaType
+                    // mediaType 无条件透传：有分级无评分时美式分级也要按剧集/电影对映射
+                    if (mdbRatingsKey == key) _ageMediaType.value = hit.mediaType
+                    val byTmdb = MdbListApi.ratings(apiKey, hit.mediaType, hit.id)
+                    // 全套都要：缺来源或缺分级时用 IMDb id 兜底补查并合并
+                    if (!MdbListApi.missingCore(byTmdb) && byTmdb.ageRating != null) {
+                        byTmdb
+                    } else {
+                        val imdbId = TmdbPoster.resolveImdbId(hit)
+                        if (imdbId == null) byTmdb
+                        else MdbListApi.mergeResults(
+                            byTmdb, MdbListApi.ratingsByImdb(apiKey, imdbId, hit.mediaType),
+                        )
+                    }
                 }
-            } ?: MdbListApi.Result(emptyList(), null)
-            if (mdbRatingsKey != key) return@launch
-            _ratingHint.value = when (result.error) {
-                MdbListApi.ERR_INVALID_KEY ->
-                    "MDBList key 无效，完整评分出不来（配置管理 → TMDB 检查 key）"
-                MdbListApi.ERR_RATE_LIMIT ->
-                    "MDBList 今日额度已用完，完整评分明天恢复（北京时间早上 8 点重置）"
-                MdbListApi.ERR_NETWORK, MdbListApi.ERR_HTTP ->
-                    "MDBList 连不上，完整评分暂时出不来，检查网络后重进本页"
-                else -> null
             }
+            if (timed == null) failureKind = "timeout"
+            val result = timed ?: MdbListApi.Result(emptyList(), null)
+            if (mdbRatingsKey != key) return@launch
+            if (hitMediaType != null) _ageMediaType.value = hitMediaType
             // 保底分优先已匹配详情，其次搜索命中自带分，再次种子缓存里的 TMDB 徽章
             val fallback = RatingLookup.tmdbBadge(
                 currentDetailRating(name, altName, year)
                     ?: TmdbPoster.cachedDetail(name, year, altName)?.rating
                     ?: hitVote,
             ) ?: seededRatings.firstOrNull { it.label == "TMDB" }
-            if (result.ratings.isNotEmpty()) {
+            val merged = if (result.ratings.isNotEmpty()) {
                 // 新结果为准，种子缓存只补新结果缺的来源；分级空时保留种子的，
                 // 任一来源缺失不影响其他来源显示
-                val merged = MdbListApi.mergeResults(
+                MdbListApi.mergeResults(
                     result, MdbListApi.Result(seededRatings, seeded?.ageRating),
                 )
-                _mdbRatings.value = mergeTmdbFallback(merged.ratings, fallback)
-                _ageRating.value = merged.ageRating
-                if (hitMediaType != null) _ageMediaType.value = hitMediaType
-                if (!MdbListApi.missingCore(merged)) _ratingHint.value = null
-                // 还缺核心来源/分级就清 key，下次进页再补查，不锁死
-                if (MdbListApi.missingCore(merged) || merged.ageRating == null) {
-                    mdbRatingsKey = null
-                }
             } else {
-                // MDBList 查不到/失败：保留种子与 TMDB 保底徽章，不清空；
-                // 清掉 key，下次进详情页重新查（网络恢复后其他评分能补上）
-                _mdbRatings.value = mergeTmdbFallback(_mdbRatings.value, fallback)
+                // MDBList 查不到/失败：保留种子与 TMDB 保底徽章，不清空
+                MdbListApi.Result(seededRatings, seeded?.ageRating, result.error)
+            }
+            _mdbRatings.value = mergeTmdbFallback(merged.ratings, fallback)
+            _ageRating.value = merged.ageRating
+            // hint 按实际缺什么显隐：齐全清掉；缺失按分类说清缺什么、去哪补。
+            // 只有 TMDB+豆瓣时点名还缺哪些来源，不让用户猜是没数据还是 key 出问题。
+            val missing = MdbListApi.missingLabels(merged)
+            setMdbHint(
+                when {
+                    missing.isEmpty() -> null
+                    failureKind == "timeout" ->
+                        "完整评分查询超时，先显示已有的，重进本页会自动重试"
+                    failureKind == "no_match" ->
+                        "TMDB 没匹配到这部片（或 TMDB 连不上），完整评分暂时出不来，先显示 TMDB+豆瓣"
+                    result.error == MdbListApi.ERR_INVALID_KEY ->
+                        "MDBList key 无效，完整评分出不来（配置管理 → TMDB 检查 key）"
+                    result.error == MdbListApi.ERR_RATE_LIMIT ->
+                        "MDBList 今日额度已用完，完整评分明天恢复（北京时间早上 8 点重置）"
+                    result.error == MdbListApi.ERR_NOT_FOUND ->
+                        "MDBList 里没这部片的完整评分，先显示 TMDB+豆瓣"
+                    result.error == MdbListApi.ERR_NETWORK ||
+                        result.error == MdbListApi.ERR_HTTP ->
+                        "MDBList 连不上，完整评分暂时出不来，检查网络后重进本页"
+                    result.error == MdbListApi.ERR_NO_KEY ->
+                        "填 MDBList key 显示 IMDb/烂番茄/MC 完整评分（配置管理 → TMDB）"
+                    else ->
+                        "完整评分还缺 " + missing.joinToString("/") +
+                            "，MDBList 暂时没数据，先显示已有的"
+                },
+            )
+            // 还缺核心来源/分级就清 key，下次进页再补查，不锁死
+            // （MDBList 负缓存/熔断会挡住无效重发，不烧额度）
+            if (missing.isNotEmpty() || merged.ageRating == null) {
                 mdbRatingsKey = null
             }
         }
@@ -304,25 +368,41 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
     fun ensureDoubanRating(name: String?, altName: String?, year: Int) {
         if (name.isNullOrBlank()) {
             _doubanRating.value = null
+            setDoubanHint(null)
             doubanRatingKey = null
             return
         }
         val key = listOf(name, altName, year)
         if (doubanRatingKey == key) return
         doubanRatingKey = key
-        // 先显示落盘缓存，再后台刷新
+        // 先显示落盘缓存，再后台刷新；已有缓存先不清提示，等结果回来再定
         _doubanRating.value = DoubanApi.cachedRating(name, year)
             ?: RatingLookup.cached(name, altName, year)?.badges
                 ?.firstOrNull { it.label == "豆瓣" }?.valueText
+        if (_doubanRating.value != null) setDoubanHint(null)
         viewModelScope.launch {
-            val rating = withTimeoutOrNull(25_000) {
+            val timed = withTimeoutOrNull(25_000) {
                 DoubanApi.rating(name, altName, year)
             }
-            if (doubanRatingKey == key) {
-                if (rating != null) {
-                    _doubanRating.value = rating
-                } else {
-                    // 查不到/风控：清 key，下次进详情页重试，不锁死
+            if (doubanRatingKey != key) return@launch
+            when {
+                timed != null -> {
+                    _doubanRating.value = timed
+                    setDoubanHint(null)
+                }
+                _doubanRating.value != null -> {
+                    // 有缓存兜底显示就不打扰；清 key 下次进页重试补新分
+                    doubanRatingKey = null
+                }
+                else -> {
+                    // 查不到/超时说清，不静默缺豆瓣徽章
+                    setDoubanHint(
+                        if (timed == null) {
+                            "豆瓣评分没查到（这部片可能还没开分，或豆瓣连不上），重进本页会自动重试"
+                        } else {
+                            "豆瓣评分没查到"
+                        },
+                    )
                     doubanRatingKey = null
                 }
             }

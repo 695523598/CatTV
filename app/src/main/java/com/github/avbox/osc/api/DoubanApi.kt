@@ -6,6 +6,18 @@ import com.github.avbox.osc.util.net.RatingHttp
 import com.google.gson.JsonParser
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 
 /**
  * 豆瓣评分（详情页用），无 key、无第三方 apikey。
@@ -19,9 +31,14 @@ import java.util.concurrent.ConcurrentHashMap
  * 匹配放宽（2026-12-30）：主名/别名/英文名及各自清理版（去国语/4K/季集等后缀、
  * 繁简对齐，复用 TmdbPoster.nameCandidates）依次都试；suggest 结果按标题
  * 完全一致/包含/相似度打分，年份相等加分、±1 容错、差太多扣分，
- * 续集数字不一致重扣防串片（沙丘2≠沙丘3），过阈值才取，排前三名依次
- * 查评分（新片条目可能还没评分，跳过查下一个）。
- * 失败/风控只记 60 秒负缓存静默不显示，下次进页自动重试，不锁死。
+ * 续集数字不一致（含单边有续集号）重扣防串片（沙丘≠沙丘2、沙丘2≠沙丘3），
+ * 过阈值才取，排前三名依次查评分（新片条目可能还没评分，跳过查下一个）。
+ *
+ * 风控保护（R2/R3/R17）：落盘缓存 6 小时内新鲜直用不再发请求；
+ * 全局信号量 2 + 请求最小间隔 350ms；同一片并发只发一份；
+ * 候选已过线但条目没评分时提前收尾，不再换候选名连环 suggest。
+ * 失败/风控只记 60 秒负缓存静默不显示，下次进页自动重试，不锁死；
+ * 失败时落盘旧缓存兜底显示保留。
  */
 object DoubanApi {
 
@@ -34,45 +51,97 @@ object DoubanApi {
     // 内存负缓存只留 60 秒：网络失败/风控不能把「查不到」锁死，稍后可重试
     private val negativeAt = ConcurrentHashMap<String, Long>()
 
-    // 落盘缓存（7 天）：开 VPN 查过一次后，不开 VPN 也能先显示
+    // 落盘缓存（7 天）：开 VPN 查过一次后，不开 VPN 也能先显示；
+    // 6 小时内算新鲜直接用（与 MDBList 对齐），不再每次进详情都打豆瓣
     private const val CACHE_PREFIX = "cache_douban_"
     private const val CACHE_TTL_MS = 7L * 24 * 60 * 60 * 1000
+    private const val CACHE_FRESH_MS = 6L * 60 * 60 * 1000
     private const val NEGATIVE_TTL_MS = 60_000L
+    private const val MIN_REQUEST_INTERVAL_MS = 350L
 
-    /** 同步读落盘缓存（未过期才返回），给界面先显示、再后台刷新。 */
-    fun cachedRating(name: String, year: Int): String? {
+    // 独立作用域跑请求：调用方取消不影响去重共享的那一份
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlight = ConcurrentHashMap<String, Deferred<String?>>()
+    private val semaphore = Semaphore(2)
+    private val intervalMutex = Mutex()
+    private val nextRequestAt = AtomicLong(0L)
+
+    /** 落盘缓存原始读：返回评分与写入时间，过期顺手删。 */
+    private fun readCachedEntry(name: String, year: Int): Pair<String, Long>? {
         return try {
-            val raw = KV.get<String>(CACHE_PREFIX + normalize(name) + "|" + year) ?: return null
+            val key = CACHE_PREFIX + normalize(name) + "|" + year
+            val raw = KV.get<String>(key) ?: return null
             val parts = raw.split("|", limit = 2)
             if (parts.size != 2) return null
             val at = parts[0].toLongOrNull() ?: return null
-            if (System.currentTimeMillis() - at > CACHE_TTL_MS) null
-            else parts[1].takeIf { it.isNotBlank() }
+            if (System.currentTimeMillis() - at > CACHE_TTL_MS) {
+                try {
+                    KV.delete(key)
+                } catch (e: Exception) {
+                    AppLog.e("DoubanApi", e)
+                }
+                null
+            } else {
+                parts[1].takeIf { it.isNotBlank() }?.let { it to at }
+            }
         } catch (e: Exception) {
             AppLog.e("DoubanApi", e)
             null
         }
     }
 
+    /** 同步读落盘缓存（未过期才返回），给界面先显示、再后台刷新。 */
+    fun cachedRating(name: String, year: Int): String? = readCachedEntry(name, year)?.first
+
     /** 返回形如 "8.7" 的豆瓣评分，查不到/失败返回 null。不抛异常。 */
     suspend fun rating(name: String, altName: String?, year: Int): String? {
         val cacheKey = "${normalize(name)}|$year"
+        // 新鲜缓存直用：6 小时内查过就不再打豆瓣，风控主通道先堵住
+        readCachedEntry(name, year)?.takeIf {
+            System.currentTimeMillis() - it.second <= CACHE_FRESH_MS
+        }?.let { return it.first }
         val negative = negativeAt[cacheKey]
         if (negative != null && System.currentTimeMillis() - negative < NEGATIVE_TTL_MS) {
             return cachedRating(name, year)
         }
+        // 同一片并发只发一份（详情与首页同时查也只打一轮豆瓣）
+        val deferred = inFlight.computeIfAbsent(cacheKey) {
+            scope.async { semaphore.withPermit { fetchRating(name, altName, year, cacheKey) } }
+        }
+        deferred.invokeOnCompletion { inFlight.remove(cacheKey, deferred) }
+        return deferred.await()
+    }
+
+    private suspend fun fetchRating(
+        name: String,
+        altName: String?,
+        year: Int,
+        cacheKey: String,
+    ): String? {
+        // 排队期间可能已被另一路查到并落盘，进信号量后再看一眼新鲜缓存
+        readCachedEntry(name, year)?.takeIf {
+            System.currentTimeMillis() - it.second <= CACHE_FRESH_MS
+        }?.let { return it.first }
         val result = try {
             // 候选名都试：清理版优先（原名带后缀时 suggest 往往搜不到），
-            // 最多试 5 个防触发风控，查到评分立刻停
+            // 最多试 5 个防触发风控，查到评分立刻停；
+            // 某候选已过线匹配到条目但没评分（新片未开分）也提前收尾，
+            // 换候选名大概率还是同一条目，连环 suggest 只会招风控
             val candidates = TmdbPoster.nameCandidates(name, altName)
                 .sortedBy { if (it == name || it == altName) 1 else 0 }
                 .take(5)
             var found: String? = null
             for (candidate in candidates) {
-                found = lookup(candidate, candidates, year)
-                if (found != null) break
+                val (rate, matched) = lookup(candidate, candidates, year)
+                if (rate != null) {
+                    found = rate
+                    break
+                }
+                if (matched) break
             }
             found
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             AppLog.e("DoubanApi", e)
             null
@@ -91,17 +160,32 @@ object DoubanApi {
         return cachedRating(name, year)
     }
 
-    private suspend fun lookup(query: String, candidates: List<String>, year: Int): String? {
-        val suggest = getText(SUGGEST_URL, "q" to query) ?: return null
+    /** 返回评分与「是否已过线匹配到条目」（过线无评分时上层提前收尾）。 */
+    private suspend fun lookup(
+        query: String,
+        candidates: List<String>,
+        year: Int,
+    ): Pair<String?, Boolean> {
+        val suggest = getText(SUGGEST_URL, "q" to query) ?: return null to false
+        val ids = pickSubjectIds(suggest, candidates, year)
+        if (ids.isEmpty()) return null to false
         // 排前三名依次查：第一名是新片条目还没评分时，继续试后面的同名条目
-        for (id in pickSubjectIds(suggest, candidates, year)) {
+        for (id in ids) {
             val abstract = getText(ABSTRACT_URL, "subject_id" to id) ?: continue
-            parseRate(abstract)?.let { return it }
+            parseRate(abstract)?.let { return it to true }
         }
-        return null
+        return null to true
     }
 
     private suspend fun getText(url: String, param: Pair<String, String>): String? {
+        // 全局最小间隔：先预约一个请求时刻，等待在锁外做，不堵其他协程预约
+        val waitMs = intervalMutex.withLock {
+            val now = System.currentTimeMillis()
+            val at = maxOf(now, nextRequestAt.get())
+            nextRequestAt.set(at + MIN_REQUEST_INTERVAL_MS)
+            at - now
+        }
+        if (waitMs > 0) delay(waitMs)
         // 走评分容错网络层：DoH 解析 + 15 秒超时 + 失败重试
         val response = RatingHttp.getRaw(url) {
             params(param.first, param.second)
@@ -119,7 +203,8 @@ object DoubanApi {
      * 从 suggest 结果里按打分挑条目（最多 3 个 id，分数高在前）：
      * 标题/副标题与任一候选名规范化后完全一致 100、包含按比例 70~95、
      * 二元组相似度×85；年份相等 +10、±1 +4、未知 0、差 >1 年 -25；
-     * 续集数字（尾数/罗马数字）不一致 -40 防串片。
+     * 续集数字（尾数/罗马数字）不一致 -40 防串片，单边有续集号也扣
+     * （沙丘3 不能串到沙丘、沙丘也不能串到沙丘2）。
      * 过线规则：有年份时总分 ≥70；年份差 >1 还要求标题完全一致；
      * 无年份时总分 ≥85 且与第二名拉开 10 分（或完全一致且唯一）。
      */
@@ -154,10 +239,16 @@ object DoubanApi {
                 }
             }
             if (best <= 0.0) return@mapNotNull null
-            // 续集数字不一致重扣：沙丘3 不能串到沙丘2
-            val wantSequel = wanted.firstNotNullOfOrNull { sequelNumber(it) }
-            val titleSequel = titles.firstNotNullOfOrNull { sequelNumber(it) }
-            if (wantSequel != null && titleSequel != null && wantSequel != titleSequel) {
+            // 续集数字不一致重扣：双方都有且不同扣，单边有也扣。
+            // 完全一致时续集号必然相同，不会误扣；候选名里任一带对的续集号就算对上。
+            val wantSequels = wanted.mapNotNull { TmdbApi.sequelNumber(it) }.toSet()
+            val titleSequels = titles.mapNotNull { TmdbApi.sequelNumber(it) }.toSet()
+            val sequelMismatch = when {
+                wantSequels.isEmpty() && titleSequels.isEmpty() -> false
+                wantSequels.isEmpty() || titleSequels.isEmpty() -> true
+                else -> wantSequels.intersect(titleSequels).isEmpty()
+            }
+            if (sequelMismatch && !exact) {
                 best -= 40.0
             }
             val itemYear = item.get("year")?.takeIf { it.isJsonPrimitive }?.asString
@@ -205,22 +296,6 @@ object DoubanApi {
         return 2.0 * common / (gramsA.size + gramsB.size)
     }
 
-    /** 尾部续集数字：阿拉伯数字或罗马数字（II/III/IV/V…），没有返回 null。 */
-    private fun sequelNumber(normalized: String): Int? {
-        val digits = normalized.takeLastWhile { it.isDigit() }
-        if (digits.isNotEmpty() && digits.length < normalized.length) {
-            return digits.toIntOrNull()
-        }
-        val roman = mapOf(
-            "ii" to 2, "iii" to 3, "iv" to 4, "v" to 5,
-            "vi" to 6, "vii" to 7, "viii" to 8, "ix" to 9, "x" to 10,
-        )
-        for ((suffix, value) in roman.entries.sortedByDescending { it.key.length }) {
-            if (normalized.length > suffix.length && normalized.endsWith(suffix)) return value
-        }
-        return null
-    }
-
     internal fun parseRate(json: String): String? {
         val root = try {
             JsonParser.parseString(json)
@@ -232,7 +307,8 @@ object DoubanApi {
             ?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
         val rate = subject.get("rate")?.takeIf { it.isJsonPrimitive }?.asString
             ?.toDoubleOrNull() ?: return null
-        if (rate <= 0.0) return null
+        // 豆瓣定死 0-10 量程：异常值（如 87）宁可不显示，不能显示成 87.0
+        if (rate <= 0.0 || rate > 10.0 || rate.isNaN()) return null
         return String.format(Locale.US, "%.1f", rate)
     }
 

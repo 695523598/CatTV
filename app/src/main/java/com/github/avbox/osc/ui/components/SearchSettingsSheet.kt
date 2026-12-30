@@ -56,56 +56,67 @@ private val SourceCardShapeRight = RoundedCornerShape(
 
 private val ExactCardShape = RoundedCornerShape(28.dp)
 
+/**
+ * 海报样式选择（沉浸/普通）：首页右上角 … 小菜单「海报样式」弹层用，
+ * 原在搜索设置弹层顶部，入口迁移后抽为共用组件，状态/KV 不变。
+ */
 @Composable
-fun SearchSettingsSheet(
+fun HomePosterStylePicker(modifier: Modifier = Modifier) {
+    val homeLayout by HomeSettings.layoutFlow.collectAsStateWithLifecycle()
+    Column(modifier = modifier) {
+        Text(
+            text = stringResource(R.string.search_home_poster),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+        )
+        CapsuleSegmentedButton(
+            options = listOf(
+                SegmentOption(
+                    label = stringResource(R.string.search_layout_horizontal),
+                    value = HomeSettings.HomeLayout.Horizontal,
+                    iconPainter = painterResource(R.drawable.ic_layout_horizontal),
+                ),
+                SegmentOption(
+                    label = stringResource(R.string.search_layout_vertical),
+                    value = HomeSettings.HomeLayout.Vertical,
+                    iconPainter = painterResource(R.drawable.ic_layout_vertical),
+                ),
+            ),
+            selectedValue = homeLayout,
+            onOptionSelected = { HomeSettings.layout = it },
+            style = SegmentStyle.Separated,
+            containerColor = MaterialTheme.colorScheme.surfaceBright,
+            pressMorph = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
+        )
+    }
+}
+
+/**
+ * 搜索站点区（精准搜索 + 全选/反选 + 站点多选卡）：已从右边 … 弹层
+ * 移到左边源胶囊「订阅源」弹层的「搜索站点」页签。选择状态走
+ * SearchSourcesState、精准搜索走 SearchSettingsState，与迁移前同一份，
+ * 已选不丢。调用方负责外层滚动容器。
+ */
+@Composable
+fun SearchSitesSection(
     sources: List<SourceBean>,
     selected: Set<String>,
     onApplySelection: (Set<String>) -> Unit,
-    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val allKeys = remember(sources) { sources.map { it.key.orEmpty() }.toSet() }
-    val homeLayout by HomeSettings.layoutFlow.collectAsStateWithLifecycle()
     var exactMatch by remember { mutableStateOf(SearchSettingsState.exactMatch) }
-
-    val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.7f).dp
-
-    AVBoxBottomSheet(
-        onDismissRequest = onDismiss,
-        title = stringResource(R.string.search_settings),
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = Modifier.heightIn(max = maxSheetHeight),
-        headerContent = {
+    Column(modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             Text(
-                text = stringResource(R.string.search_home_poster),
+                text = stringResource(R.string.search_settings),
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
             )
-            CapsuleSegmentedButton(
-                options = listOf(
-                    SegmentOption(
-                        label = stringResource(R.string.search_layout_horizontal),
-                        value = HomeSettings.HomeLayout.Horizontal,
-                        iconPainter = painterResource(R.drawable.ic_layout_horizontal),
-                    ),
-                    SegmentOption(
-                        label = stringResource(R.string.search_layout_vertical),
-                        value = HomeSettings.HomeLayout.Vertical,
-                        iconPainter = painterResource(R.drawable.ic_layout_vertical),
-                    ),
-                ),
-                selectedValue = homeLayout,
-                onOptionSelected = { HomeSettings.layout = it },
-                style = SegmentStyle.Separated,
-                containerColor = MaterialTheme.colorScheme.surfaceBright,
-                pressMorph = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
-            )
-        },
-    ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             SettingsGroup(title = null) {
                 SettingsCard(
                     position = SettingsCardPosition.SINGLE,
@@ -198,7 +209,34 @@ fun SearchSettingsSheet(
                     }
                 }
             }
-        }
+    }
+}
+
+/**
+ * 原搜索设置大弹层（海报样式 + 精准搜索 + 搜索站点）：入口已拆分——
+ * 搜索站点迁左边源弹层、海报样式进右边 … 小菜单。保留此包装兼容
+ * 其他潜在调用，首页不再使用。
+ */
+@Composable
+fun SearchSettingsSheet(
+    sources: List<SourceBean>,
+    selected: Set<String>,
+    onApplySelection: (Set<String>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.7f).dp
+    AVBoxBottomSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.search_settings),
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.heightIn(max = maxSheetHeight),
+        headerContent = { HomePosterStylePicker() },
+    ) {
+        SearchSitesSection(
+            sources = sources,
+            selected = selected,
+            onApplySelection = onApplySelection,
+        )
     }
 }
 

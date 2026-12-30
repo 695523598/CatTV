@@ -26,16 +26,26 @@ import kotlinx.coroutines.sync.withPermit
 object TmdbPoster {
 
     private const val CACHE_KEY_PREFIX = "cache_tmdb_"
-    private const val HITS_CACHE_PREFIX = "cache_tmdb_hits_"
+    // v2：值带写入时间戳做 TTL，旧版无时间戳永久缓存作废
+    private const val HITS_CACHE_PREFIX = "cache_tmdb_hits_v2_"
     private const val IMAGES_CACHE_PREFIX = "cache_tmdb_images_"
     // v2：旧版 logos 请求没带 include_image_language，空结果被负缓存 7 天，换前缀作废旧缓存
     private const val LOGOS_CACHE_PREFIX = "cache_tmdb_logos_v2_"
-    private const val DETAIL_CACHE_PREFIX = "cache_tmdb_detail2_"
+    private const val DETAIL_CACHE_PREFIX = "cache_tmdb_detail3_"
     private const val EPISODES_CACHE_PREFIX = "cache_tmdb_episodes3_"
     private const val SEASON_CACHE_PREFIX = "cache_tmdb_season2_"
     private const val STILLS_CACHE_PREFIX = "cache_tmdb_stills_v2_"
     private const val PERSON_CACHE_PREFIX = "cache_tmdb_person_"
-    private const val ALIAS_HIT_CACHE_PREFIX = "cache_tmdb_alias_"
+    // v2：键带年份（同名翻拍不共用别名命中），值带时间戳做 TTL
+    private const val ALIAS_HIT_CACHE_PREFIX = "cache_tmdb_alias_v2_"
+    private const val IMDB_ID_CACHE_PREFIX = "cache_tmdb_imdbid_"
+    // 正缓存 TTL：搜索命中/详情 14 天（保底分、简介不冻结到清缓存），
+    // 别名命中 30 天，IMDb id 30 天（查不到负缓存 1 天）
+    private const val HITS_TTL_MS = 14L * 24 * 60 * 60 * 1000
+    private const val DETAIL_TTL_MS = 14L * 24 * 60 * 60 * 1000
+    private const val ALIAS_TTL_MS = 30L * 24 * 60 * 60 * 1000
+    private const val IMDB_ID_TTL_MS = 30L * 24 * 60 * 60 * 1000
+    private const val IMDB_ID_NEGATIVE_TTL_MS = 24L * 60 * 60 * 1000
     private const val ALTS_CACHE_PREFIX = "cache_tmdb_alts_"
     private const val MAX_ALIAS_CANDIDATES = 5
     private const val NEGATIVE_MARK = "-"
@@ -119,7 +129,7 @@ object TmdbPoster {
         for (candidate in nameCandidates(name, altName)) {
             val hits = cachedHits(candidate) ?: continue
             known = true
-            val best = bestHit(hits, candidate, year) ?: cachedAliasHit(candidate) ?: continue
+            val best = bestHit(hits, candidate, year) ?: cachedAliasHit(candidate, year) ?: continue
             return best.posterPath
         }
         return if (known) "" else null
@@ -131,7 +141,7 @@ object TmdbPoster {
         for (candidate in nameCandidates(name, altName)) {
             val hits = cachedHits(candidate) ?: continue
             known = true
-            val best = bestHit(hits, candidate, year) ?: cachedAliasHit(candidate) ?: continue
+            val best = bestHit(hits, candidate, year) ?: cachedAliasHit(candidate, year) ?: continue
             return cachedImagesById(best.mediaType, best.id)
         }
         return if (known) emptyList() else null
@@ -143,7 +153,7 @@ object TmdbPoster {
         for (candidate in nameCandidates(name, altName)) {
             val hits = cachedHits(candidate) ?: continue
             known = true
-            val best = bestHit(hits, candidate, year) ?: cachedAliasHit(candidate) ?: continue
+            val best = bestHit(hits, candidate, year) ?: cachedAliasHit(candidate, year) ?: continue
             return cachedStillsById(best.mediaType, best.id)
         }
         return if (known) emptyList() else null
@@ -155,7 +165,7 @@ object TmdbPoster {
         for (candidate in nameCandidates(name, altName)) {
             val hits = cachedHits(candidate) ?: continue
             known = true
-            val best = bestHit(hits, candidate, year) ?: cachedAliasHit(candidate) ?: continue
+            val best = bestHit(hits, candidate, year) ?: cachedAliasHit(candidate, year) ?: continue
             val logos = cachedLogosById(best.mediaType, best.id) ?: return null
             return logos.firstOrNull().orEmpty()
         }
@@ -210,26 +220,49 @@ object TmdbPoster {
         return null
     }
 
-    /** 拿命中条目的 IMDb id（tt 开头），供 MDBList 按 IMDb 兜底查评分；拿不到返回 null。 */
+    /**
+     * 拿命中条目的 IMDb id（tt 开头），供 MDBList 按 IMDb 兜底查评分；拿不到返回 null。
+     * 按 tmdb id 落盘缓存 30 天（查不到负缓存 1 天），走共享请求去重 + 信号量，
+     * 缺核心时不再每次现发 external_ids。
+     */
     suspend fun resolveImdbId(hit: TmdbSearchHit): String? {
-        if (!isActive() || onBackoff()) return null
-        return try {
-            clientFactory().imdbId(readApiKey(), readApiBase(), hit.mediaType, hit.id)
-                ?.takeIf { it.startsWith("tt") }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            AppLog.e("TmdbPoster", e)
-            null
+        val key = IMDB_ID_CACHE_PREFIX + hit.mediaType + "_" + hit.id
+        readCachedTimed(key, IMDB_ID_TTL_MS)?.let { raw ->
+            if (raw.startsWith(NEGATIVE_MARK)) {
+                val expireAt = raw.substring(1).toLongOrNull() ?: 0L
+                if (expireAt > System.currentTimeMillis()) return null
+            } else {
+                return raw.takeIf { it.startsWith("tt") }
+            }
         }
+        if (!isActive() || onBackoff()) return null
+        val raw = requestShared(key) {
+            semaphore.withPermit {
+                try {
+                    clientFactory().imdbId(readApiKey(), readApiBase(), hit.mediaType, hit.id)
+                        ?.takeIf { it.startsWith("tt") }
+                        ?: (NEGATIVE_MARK +
+                            (System.currentTimeMillis() + IMDB_ID_NEGATIVE_TTL_MS))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.e("TmdbPoster", e)
+                    markBackoff(e)
+                    null
+                }
+            }
+        } ?: return null
+        writeCachedTimed(key, raw)
+        return raw.takeIf { it.startsWith("tt") }
     }
 
     fun cachedDetail(name: String?, year: Int, altName: String? = null): TmdbDetail? {
         if (!isActive()) return null
         for (candidate in nameCandidates(name, altName)) {
             val hits = cachedHits(candidate) ?: continue
-            val best = bestHit(hits, candidate, year) ?: cachedAliasHit(candidate) ?: continue
-            val raw = readCached(detailKey(best.mediaType, best.id)) ?: return null
+            val best = bestHit(hits, candidate, year) ?: cachedAliasHit(candidate, year) ?: continue
+            val raw = readCachedTimed(detailKey(best.mediaType, best.id), DETAIL_TTL_MS)
+                ?: return null
             return decodeDetailValue(raw)
         }
         return null
@@ -389,40 +422,55 @@ object TmdbPoster {
         year: Int,
     ): TmdbSearchHit? {
         bestHit(hits, name, year)?.let { return it }
-        cachedAliasHit(name)?.let { return it }
-        return findHitByAlias(hits, name)
+        cachedAliasHit(name, year)?.let { return it }
+        return findHitByAlias(hits, name, year)
     }
 
-    private fun cachedAliasHit(name: String?): TmdbSearchHit? {
-        val key = aliasHitKey(name) ?: return null
-        val raw = readCached(key) ?: return null
+    private fun cachedAliasHit(name: String?, year: Int): TmdbSearchHit? {
+        val key = aliasHitKey(name, year) ?: return null
+        val raw = readCachedTimed(key, ALIAS_TTL_MS) ?: return null
         val hit = decodeAliasHitValue(raw) ?: return null
+        // 命中年份校验：同名翻拍年份差太多不认，错配不永久串片
+        if (year > 0 && hit.year > 0 && kotlin.math.abs(hit.year - year) > 1) return null
         return hit
     }
 
     private suspend fun findHitByAlias(
         hits: List<TmdbSearchHit>,
         name: String?,
+        year: Int,
     ): TmdbSearchHit? {
         val target = TmdbApi.normalizeForMatch(name)
         if (target.isEmpty()) return null
         val tvOnly = TmdbApi.parseSeasonHint(name) != null
-        val candidates = hits.sortedByDescending { it.popularity + it.voteCount / 100.0 }
-        for (hit in candidates.take(MAX_ALIAS_CANDIDATES)) {
-            val titles = ensureAlternativeTitles(hit.mediaType, hit.id) ?: continue
-            if (titles.any { TmdbApi.normalizeForMatch(it) == target ||
-                    (target.length >= 2 && TmdbApi.normalizeForMatch(it).contains(target)) }) {
-                AppLog.i("echo-tmdb alias hit id=${hit.id} media=${hit.mediaType} title=${hit.title}")
-                writeAliasHit(name, hit)
-                return hit
+        // tvOnly 生效：带季号提示只在剧集里找别名；年份差 >1 的候选直接跳过
+        val candidates = hits
+            .filter { !tvOnly || it.mediaType == TmdbApi.MEDIA_TV }
+            .filter { year <= 0 || it.year <= 0 || kotlin.math.abs(it.year - year) <= 1 }
+            .sortedByDescending { it.popularity + it.voteCount / 100.0 }
+            .take(MAX_ALIAS_CANDIDATES)
+        // 先找别名完全一致的，再退到包含（包含要求目标至少 3 字，防短名乱串）
+        for (exactOnly in listOf(true, false)) {
+            for (hit in candidates) {
+                val titles = ensureAlternativeTitles(hit.mediaType, hit.id) ?: continue
+                val matched = titles.any { title ->
+                    val alias = TmdbApi.normalizeForMatch(title)
+                    if (exactOnly) alias == target
+                    else target.length >= 3 && alias.contains(target)
+                }
+                if (matched) {
+                    AppLog.i("echo-tmdb alias hit id=${hit.id} media=${hit.mediaType} title=${hit.title}")
+                    writeAliasHit(name, year, hit)
+                    return hit
+                }
             }
         }
         return null
     }
 
-    private fun writeAliasHit(name: String?, hit: TmdbSearchHit) {
-        val key = aliasHitKey(name) ?: return
-        writeCached(key, gson.toJson(hit, aliasHitType))
+    private fun writeAliasHit(name: String?, year: Int, hit: TmdbSearchHit) {
+        val key = aliasHitKey(name, year) ?: return
+        writeCachedTimed(key, gson.toJson(hit, aliasHitType))
     }
 
     private suspend fun ensureAlternativeTitles(mediaType: String, id: Int): List<String>? {
@@ -435,10 +483,11 @@ object TmdbPoster {
         return decodeTitlesValue(raw)
     }
 
-    private fun aliasHitKey(name: String?): String? {
+    private fun aliasHitKey(name: String?, year: Int): String? {
         val normalized = TmdbApi.normalizeForMatch(name)
         if (normalized.isEmpty()) return null
-        return ALIAS_HIT_CACHE_PREFIX + MD5.encode(normalized)
+        // 键带年份：同名翻拍各查各的别名命中，不共用
+        return ALIAS_HIT_CACHE_PREFIX + MD5.encode(normalized + "|" + year)
     }
 
     private fun altsKey(mediaType: String, id: Int): String = ALTS_CACHE_PREFIX + mediaType + "_" + id
@@ -475,7 +524,7 @@ object TmdbPoster {
 
     private fun cachedHits(name: String?): List<TmdbSearchHit>? {
         val key = hitsKey(name) ?: return emptyList()
-        val raw = readCached(key) ?: return null
+        val raw = readCachedTimed(key, HITS_TTL_MS) ?: return null
         return decodeHitsValue(raw, System.currentTimeMillis())
     }
 
@@ -485,7 +534,7 @@ object TmdbPoster {
         if (cached != null) return cached
         if (!isActive() || onBackoff()) return null
         val raw = requestShared(key) { fetchHits(name.orEmpty()) } ?: return null
-        writeCached(key, raw)
+        writeCachedTimed(key, raw)
         return decodeFreshHits(raw)
     }
 
@@ -516,11 +565,11 @@ object TmdbPoster {
 
     private suspend fun ensureDetail(mediaType: String, id: Int): TmdbDetail? {
         val key = detailKey(mediaType, id)
-        val cachedRaw = readCached(key)
+        val cachedRaw = readCachedTimed(key, DETAIL_TTL_MS)
         if (cachedRaw != null) decodeDetailValue(cachedRaw)?.let { return it }
         if (!isActive() || onBackoff()) return null
         val raw = requestShared(key) { fetchDetail(mediaType, id) } ?: return null
-        writeCached(key, raw)
+        writeCachedTimed(key, raw)
         return decodeDetailValue(raw)
     }
 
@@ -610,6 +659,29 @@ object TmdbPoster {
     private fun writeCached(key: String, value: String) {
         synchronized(memory) { memory[key] = value }
         kvPutString(key, value)
+    }
+
+    /** 带写入时间戳的缓存（hits/detail/alias/imdbId）：值格式「时间戳|原值」。 */
+    private fun writeCachedTimed(key: String, value: String) {
+        writeCached(key, System.currentTimeMillis().toString() + "|" + value)
+    }
+
+    /** 读带时间戳缓存：超 TTL 返回 null 并顺手删（内存+落盘），不冻结到清缓存。 */
+    private fun readCachedTimed(key: String, ttlMs: Long): String? {
+        val raw = readCached(key) ?: return null
+        val sep = raw.indexOf('|')
+        val at = if (sep > 0) raw.substring(0, sep).toLongOrNull() else null
+        if (at == null) return null
+        if (System.currentTimeMillis() - at > ttlMs) {
+            synchronized(memory) { memory.remove(key) }
+            try {
+                KV.delete(key)
+            } catch (e: Exception) {
+                AppLog.e("TmdbPoster", e)
+            }
+            return null
+        }
+        return raw.substring(sep + 1)
     }
 
     private suspend fun requestShared(key: String, fetch: suspend () -> String?): String? {

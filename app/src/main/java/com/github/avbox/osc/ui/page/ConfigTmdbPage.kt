@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -27,6 +28,10 @@ import com.github.avbox.osc.ui.components.SettingsGroup
 import com.github.avbox.osc.ui.components.SettingsSwitchRow
 import com.github.avbox.osc.ui.components.SettingsTestButton
 import com.github.avbox.osc.ui.components.SettingsTextFieldRow
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.launch
 
 private val SectionSpacing = 28.dp
 
@@ -144,18 +149,32 @@ fun ConfigTmdbScreen(
             modifier = Modifier.padding(horizontal = 4.dp),
         )
         // MDBList 最近一次请求结果：key 无效/额度用完/连不上直接说清，
-        // 附剩余额度（响应头），不用用户猜为什么评分不全
+        // 附剩余额度（响应头）与上次请求时间，不用用户猜为什么评分不全。
+        // 状态绑当前 key：换了新 key 不显示旧 key 的错误/额度。
+        var mdbStatusTick by remember { mutableStateOf(0) }
         if (state.mdblistApiKey.isNotBlank()) {
-            val lastError = remember(state.mdblistApiKey) { MdbListApi.lastError() }
-            val remaining = remember(state.mdblistApiKey) { MdbListApi.lastRemaining() }
+            val lastError = remember(state.mdblistApiKey, mdbStatusTick) {
+                MdbListApi.lastErrorFor(state.mdblistApiKey)
+            }
+            val remaining = remember(state.mdblistApiKey, mdbStatusTick) {
+                MdbListApi.lastRemaining(state.mdblistApiKey)
+            }
+            val lastRequestAt = remember(state.mdblistApiKey, mdbStatusTick) {
+                MdbListApi.lastRequestAt(state.mdblistApiKey)
+            }
             val statusText = when (lastError?.first) {
-                MdbListApi.ERR_INVALID_KEY -> "MDBList 上次请求：key 无效，请检查上面填的 key"
+                MdbListApi.ERR_INVALID_KEY -> "MDBList 上次请求：key 无效，请检查下面填的 key"
                 MdbListApi.ERR_RATE_LIMIT -> "MDBList 上次请求：今日额度已用完，北京时间早上 8 点重置"
+                MdbListApi.ERR_NOT_FOUND -> "MDBList 上次请求：没查到那部片（key 本身没问题）"
                 MdbListApi.ERR_NETWORK, MdbListApi.ERR_HTTP -> "MDBList 上次请求：连不上，检查网络/VPN"
                 else -> null
             }
             val quotaText = remaining?.let { "MDBList 今日剩余额度约 $it 次" }
-            listOfNotNull(statusText, quotaText).forEach { line ->
+            val requestText = lastRequestAt?.let {
+                "MDBList 上次请求时间：" +
+                    SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(it))
+            }
+            listOfNotNull(statusText, quotaText, requestText).forEach { line ->
                 Text(
                     text = line,
                     style = MaterialTheme.typography.bodyMedium,
@@ -165,15 +184,80 @@ fun ConfigTmdbScreen(
             }
         }
         SettingsGroup(title = null) {
-            SettingsCard(SettingsCardPosition.SINGLE) {
+            SettingsCard(SettingsCardPosition.FIRST) {
                 TmdbTextField(
                     label = stringResource(R.string.mdblist_api_key),
                     value = state.mdblistApiKey,
-                    onValueChange = actions.setMdbListApiKey,
+                    onValueChange = { value ->
+                        actions.setMdbListApiKey(value)
+                        // key 一变就清旧 key 的负缓存/错误/额度状态，新 key 立刻能查
+                        MdbListApi.noteApiKeyChanged(value)
+                        mdbStatusTick++
+                    },
                     placeholder = stringResource(R.string.mdblist_api_key_hint),
                     masked = true,
                     clearable = true,
                 )
+            }
+            SettingsCard(SettingsCardPosition.LAST) {
+                val scope = rememberCoroutineScope()
+                var testingMdb by remember { mutableStateOf(false) }
+                var mdbTestResult by remember(state.mdblistApiKey) {
+                    mutableStateOf<String?>(null)
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = CardContentPadding, vertical = TestButtonSpacing),
+                    verticalArrangement = Arrangement.spacedBy(TestButtonSpacing),
+                ) {
+                    SettingsTestButton(
+                        text = if (testingMdb) {
+                            "MDBList 测试中…"
+                        } else {
+                            "测试 MDBList key（耗 1 次额度）"
+                        },
+                        onClick = {
+                            if (!testingMdb && state.mdblistApiKey.isNotBlank()) {
+                                testingMdb = true
+                                mdbTestResult = null
+                                scope.launch {
+                                    val result = MdbListApi.testKey(state.mdblistApiKey)
+                                    mdbTestResult = when (result.error) {
+                                        null -> {
+                                            val remaining =
+                                                MdbListApi.lastRemaining(state.mdblistApiKey)
+                                            if (remaining != null) {
+                                                "MDBList key 可用，今日剩余额度约 $remaining 次"
+                                            } else {
+                                                "MDBList key 可用"
+                                            }
+                                        }
+                                        MdbListApi.ERR_INVALID_KEY ->
+                                            "MDBList key 无效，请检查填的 key"
+                                        MdbListApi.ERR_RATE_LIMIT ->
+                                            "MDBList 今日额度已用完，北京时间早上 8 点重置"
+                                        MdbListApi.ERR_NO_KEY -> "先填 MDBList key 再测试"
+                                        else -> "MDBList 连不上，检查网络/VPN 后再试"
+                                    }
+                                    testingMdb = false
+                                    mdbStatusTick++
+                                }
+                            } else if (state.mdblistApiKey.isBlank()) {
+                                mdbTestResult = "先填 MDBList key 再测试"
+                            }
+                        },
+                        loading = testingMdb,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    mdbTestResult?.let { line ->
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
     }

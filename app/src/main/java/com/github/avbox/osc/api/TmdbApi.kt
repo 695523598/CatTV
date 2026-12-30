@@ -419,6 +419,20 @@ object TmdbApi {
         fun score(hit: TmdbSearchHit): Double {
             var value = maxOf(titleScore(hit.title), titleScore(hit.originalTitle))
             if (value <= 0.0) return value
+            // 续集数字防护（与豆瓣同一套）：长片名只差尾数时 Dice 相似度很高
+            // （复仇者联盟3 vs 4 约 68 分可过线），续集号不一致或单边有续集号重扣 40，
+            // 宁缺毋串。标题/原名任一带对的续集号就算对上，完全一致不会误扣。
+            val targetSequel = sequelNumber(target)
+            val hitSequels = listOf(hit.title, hit.originalTitle)
+                .mapNotNull { sequelNumber(normalizeForMatch(it)) }.toSet()
+            val exactTitle = normalizeForMatch(hit.title) == target ||
+                normalizeForMatch(hit.originalTitle) == target
+            val sequelMismatch = when {
+                targetSequel == null && hitSequels.isEmpty() -> false
+                targetSequel == null || hitSequels.isEmpty() -> true
+                else -> targetSequel !in hitSequels
+            }
+            if (sequelMismatch && !exactTitle) value -= 40.0
             if (year > 0 && hit.year > 0) {
                 val diff = kotlin.math.abs(hit.year - year)
                 value -= when {
@@ -440,9 +454,69 @@ object TmdbApi {
             .filter { it.second >= 62.0 }
             .sortedByDescending { it.second }
         if (ranked.isEmpty()) return null
-        // 第一名与第二名太接近且都不是完全相等时，年份更近的优先已在分数里体现；
-        // 仍接近就取热度高的（排序已含热度分），不直接放弃
-        return ranked.first().first
+        // 年份缺失（源没给年份或命中条目没年份）时没有年份帮忙分辨同名片：
+        // 前二名分数差 <3 且第一名不是标题完全一致、总分又不到 90，就宁可不匹配，
+        // 防翻拍/同名片靠热度串片。有年份或完全一致或明显胜出时照旧取第一名，
+        // 不大面积误杀正常匹配。
+        val top = ranked.first()
+        val second = ranked.getOrNull(1)
+        val yearMissing = year <= 0 || top.first.year <= 0
+        val topExact = normalizeForMatch(top.first.title) == target ||
+            normalizeForMatch(top.first.originalTitle) == target
+        if (yearMissing && second != null && !topExact &&
+            top.second < 90.0 && top.second - second.second < 3.0
+        ) {
+            return null
+        }
+        return top.first
+    }
+
+    /**
+     * 续集号提取（输入须为 normalizeForMatch 后的标题）：尾部阿拉伯数字、
+     * 副标题前的数字（如「复仇者联盟3无限战争」的 3）、尾部罗马数字。
+     * 年份形态（4 位数、银翼杀手2049）、片名本身是数字（1917）不算续集号。
+     * 罗马数字收紧边界：ii/iii/iv/vii/viii 这类词尾罕见的可认；
+     * vi/ix 与单词结尾太像（matrix、phoenix），只在中文/数字后才认；
+     * 单字母 v/x 只在中文/数字后或短前缀（sawx）时认。
+     */
+    internal fun sequelNumber(normalized: String): Int? {
+        if (normalized.isEmpty()) return null
+        // 阿拉伯数字段：取第一个像续集号的（2-20、非开头、非 4 位年份）
+        var i = 0
+        while (i < normalized.length) {
+            if (!normalized[i].isDigit()) {
+                i++
+                continue
+            }
+            var j = i
+            while (j < normalized.length && normalized[j].isDigit()) j++
+            val digits = normalized.substring(i, j)
+            val value = digits.toIntOrNull()
+            if (i > 0 && digits.length <= 2 && value != null && value in 2..20) {
+                // 数字后是结尾或中文（副标题）才算续集号，
+                // 后跟英文/数字多半是型号年份之类，不认
+                if (j == normalized.length || normalized[j].code > 0x2E7F) return value
+            }
+            i = j
+        }
+        val roman = listOf(
+            "viii" to 8, "iii" to 3, "vii" to 7, "ii" to 2, "iv" to 4,
+            "vi" to 6, "ix" to 9, "v" to 5, "x" to 10,
+        )
+        for ((suffix, value) in roman) {
+            if (normalized.length <= suffix.length || !normalized.endsWith(suffix)) continue
+            val prefix = normalized.dropLast(suffix.length)
+            if (prefix.length < 2) continue
+            val before = prefix.last()
+            val afterCjkOrDigit = before.code > 0x2E7F || before.isDigit()
+            val accepted = when (suffix) {
+                "ii", "iii", "iv", "vii", "viii" -> prefix.length >= 3 || afterCjkOrDigit
+                "vi", "ix" -> afterCjkOrDigit
+                else -> afterCjkOrDigit || prefix.length <= 4 // v / x
+            }
+            if (accepted) return value
+        }
+        return null
     }
 
     fun parseSearchHits(json: String, defaultMediaType: String = ""): List<TmdbSearchHit> {

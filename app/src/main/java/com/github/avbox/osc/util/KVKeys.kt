@@ -95,6 +95,13 @@ object KVKeys {
     const val HOME_EXTRA_SECTION_HIDDEN = "home_extra_section_hidden"
     // 首页编辑布局按片源保存：键为此前缀 + 片源 key 的 hash，值为分区顺序/改名/显隐编码
     const val HOME_LAYOUT_SECTIONS_PREFIX = "home_layout_sections_"
+    // 首页大海报来源：rec 推荐 / hot 热门榜单 / platform 播出平台 / studio 厂牌 /
+    // platform_hot 平台热榜 / sort:<分区id> 源站分区，默认 rec（与此前一致）
+    const val HOME_HERO_SOURCE = "home_hero_source"
+    // 大海报轮播张数 3-10，默认 5（与此前 HERO_VIDEO_COUNT 一致）
+    const val HOME_HERO_COUNT = "home_hero_count"
+    // 大海报自动轮播间隔秒数，0 关闭，默认 5
+    const val HOME_HERO_INTERVAL = "home_hero_interval_sec"
     const val ISO_LPCM = "player_iso_lpcm"
     const val ISO_LPCM_DEFAULT = true
     const val ISO_TRUEHD_CORE = "player_iso_truehd_core"
