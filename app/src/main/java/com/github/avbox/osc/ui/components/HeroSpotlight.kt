@@ -1,6 +1,10 @@
 package com.github.avbox.osc.ui.components
 
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -63,6 +67,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 private const val HERO_SPOTLIGHT_PAGES_PER_SET = 100_000
 
@@ -119,7 +124,6 @@ fun HeroSpotlight(
         pageCount = { count * HERO_SPOTLIGHT_PAGES_PER_SET },
     )
     val heroHeight = heroSpotlightHeight(LocalConfiguration.current.screenHeightDp)
-    val current = videos[pagerState.currentPage % count]
     val scope = rememberCoroutineScope()
     var pendingPic by remember { mutableStateOf<String?>(null) }
     var settledPage by remember { mutableStateOf(pagerState.settledPage) }
@@ -212,6 +216,33 @@ fun HeroSpotlight(
                     )
                     .clickable { onCardClick(video) },
             ) {
+                // 入场/轮播动画：停稳页 Ken Burns 缓推，滑动时海报视差滞后+轻微缩放淡出。
+                // 只动 graphicsLayer，不改布局尺寸，海报刮削/评分逻辑不受影响。
+                val kenBurns = remember(page) { Animatable(1f) }
+                LaunchedEffect(page, settledPage) {
+                    if (page == settledPage) {
+                        kenBurns.snapTo(1f)
+                        kenBurns.animateTo(
+                            targetValue = 1.08f,
+                            animationSpec = tween(6000, easing = LinearEasing),
+                        )
+                    } else {
+                        kenBurns.snapTo(1f)
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val offset = pagerState.getOffsetFractionForPage(page)
+                            val distance = abs(offset).coerceIn(0f, 1f)
+                            val scale = (1.10f - 0.04f * distance) * kenBurns.value
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offset * size.width * 0.08f
+                            alpha = 1f - 0.15f * distance
+                        },
+                ) {
                 VodPoster(
                     name = video.name,
                     pic = video.pic,
@@ -233,6 +264,7 @@ fun HeroSpotlight(
                         }
                     },
                 )
+                }
                 if (!fadeToBackdrop) {
                     Box(
                         modifier = Modifier
@@ -256,19 +288,20 @@ fun HeroSpotlight(
                 .fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // 换片时信息区整体淡入淡出（高度恒定），不硬切、不跳
-            Crossfade(
-                targetState = current,
-                animationSpec = tween(250),
-                label = "heroCaption",
-            ) { video ->
-                val key = listOf(
-                    video.name.orEmpty(),
-                    video.en.orEmpty(),
-                    video.year.toString(),
-                ).joinToString("|")
-                HeroSpotlightCaption(video = video, ratings = heroRatingsCache[key])
+            // 入场/换片停稳后信息区错峰淡入上浮（标题→徽章→简介），槽位高度恒定不跳版
+            val entrance = remember(settledPage) { Animatable(0f) }
+            LaunchedEffect(settledPage) {
+                entrance.snapTo(0f)
+                entrance.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(700, easing = FastOutSlowInEasing),
+                )
             }
+            HeroSpotlightCaption(
+                video = settledVideo,
+                ratings = heroRatingsCache[settledRatingsKey],
+                entrance = { entrance.value },
+            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -292,7 +325,17 @@ fun HeroSpotlight(
  * 简介优先 TMDB overview，其次源自带 des。三个槽位高度恒定，异步数据只淡入不改布局。
  */
 @Composable
-private fun HeroSpotlightCaption(video: Movie.Video, ratings: RatingLookup.Result?) {
+private fun HeroSpotlightCaption(
+    video: Movie.Video,
+    ratings: RatingLookup.Result?,
+    entrance: () -> Float = { 1f },
+) {
+    // 错峰窗口：标题 0–0.45、徽章 0.25–0.7、简介 0.45–1，只动 alpha/位移不改槽位高度
+    fun stagger(start: Float, end: Float): Modifier = Modifier.graphicsLayer {
+        val p = ((entrance() - start) / (end - start)).coerceIn(0f, 1f)
+        alpha = p
+        translationY = (1f - p) * 14.dp.toPx()
+    }
     val scalePercent by HomeSettings.ratingBadgeScalePercentFlow.collectAsStateWithLifecycle()
     val artTitle by HomeSettings.artTitleFlow.collectAsStateWithLifecycle()
     val ageStyle by HomeSettings.ageRatingStyleFlow.collectAsStateWithLifecycle()
@@ -305,7 +348,8 @@ private fun HeroSpotlightCaption(video: Movie.Video, ratings: RatingLookup.Resul
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(HeroTitleSlotHeight),
+                .height(HeroTitleSlotHeight)
+                .then(stagger(0f, 0.45f)),
             contentAlignment = Alignment.Center,
         ) {
             // 艺术字开关关时忽略 logo 结果，只显示普通文字标题，槽位高度不变
@@ -354,7 +398,8 @@ private fun HeroSpotlightCaption(video: Movie.Video, ratings: RatingLookup.Resul
             modifier = Modifier
                 .fillMaxWidth()
                 .height(heroBadgesSlotHeight(scalePercent))
-                .padding(top = 6.dp),
+                .padding(top = 6.dp)
+                .then(stagger(0.25f, 0.7f)),
             contentAlignment = Alignment.TopCenter,
         ) {
             val hasBadges = ratings != null &&
@@ -403,7 +448,8 @@ private fun HeroSpotlightCaption(video: Movie.Video, ratings: RatingLookup.Resul
             modifier = Modifier
                 .fillMaxWidth()
                 .height(HeroOverviewSlotHeight)
-                .padding(top = 6.dp, start = 24.dp, end = 24.dp),
+                .padding(top = 6.dp, start = 24.dp, end = 24.dp)
+                .then(stagger(0.45f, 1f)),
             contentAlignment = Alignment.TopStart,
         ) {
             val overview = ratings?.overview?.takeIf { it.isNotBlank() }
@@ -494,18 +540,26 @@ private fun HeroSpotlightDots(count: Int, selected: Int) {
     ) {
         repeat(count) { index ->
             val active = index == selected
+            val dotWidth by animateDpAsState(
+                targetValue = if (active) 18.dp else 6.dp,
+                animationSpec = tween(300, easing = FastOutSlowInEasing),
+                label = "heroDotWidth",
+            )
+            val dotColor by animateColorAsState(
+                targetValue = if (active) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.24f)
+                },
+                animationSpec = tween(300),
+                label = "heroDotColor",
+            )
             Box(
                 modifier = Modifier
                     .padding(horizontal = 3.dp)
-                    .size(width = if (active) 18.dp else 6.dp, height = 6.dp)
+                    .size(width = dotWidth, height = 6.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(
-                        if (active) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.24f)
-                        },
-                    ),
+                    .background(dotColor),
             )
         }
     }

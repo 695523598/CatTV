@@ -3,7 +3,12 @@
 package com.github.avbox.osc.ui.page
 
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,12 +24,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ripple
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -39,6 +50,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -61,10 +75,11 @@ import com.github.avbox.osc.util.KVKeys
 import com.github.avbox.osc.util.TmdbImages
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** 厂牌（出品公司/平台）条目。公司 ID 不内置，运行时用 TMDB search/company 现查。 */
-private data class Studio(
+internal data class Studio(
     val nameCn: String,
     val logoText: String,
     val tagline: String,
@@ -76,7 +91,7 @@ private data class Studio(
 
 private val STUDIO_CATEGORIES = listOf("全部", "影视", "动画", "流媒体", "华语", "日韩", "香港", "台湾")
 
-private val STUDIOS = listOf(
+internal val STUDIOS = listOf(
     Studio("漫威影业", "MARVEL", "超级英雄宇宙", setOf("影视"), "Marvel Studios", 0xFF8E0E00, 0xFF3B0000),
     Studio("A24", "A24", "独立电影新势力", setOf("影视"), "A24", 0xFF2B2B2B, 0xFF000000),
     Studio("皮克斯", "PIXAR", "动画长片标杆", setOf("动画", "影视"), "Pixar", 0xFF1D6FB8, 0xFF0B2A4A),
@@ -108,7 +123,7 @@ private val STUDIOS = listOf(
 )
 
 /** 厂牌页内存缓存（6 小时），避免来回切页反复发 TMDB 请求。 */
-private object StudioCache {
+internal object StudioCache {
     private const val TTL_MS = 6L * 60 * 60 * 1000
     private val companyIds = mutableMapOf<String, Pair<Int, Long>>()
     private val lists = mutableMapOf<String, Pair<List<TmdbSearchHit>, Long>>()
@@ -128,17 +143,51 @@ private object StudioCache {
     }
 }
 
-private fun tmdbReady(): Boolean = try {
+internal fun tmdbReady(): Boolean = try {
     KV.get(KVKeys.TMDB_ENABLE, false) && KV.get(KVKeys.TMDB_API_KEY, "").isNotBlank()
 } catch (e: Exception) {
     false
 }
 
-private fun tmdbKey(): String = KV.get(KVKeys.TMDB_API_KEY, "").trim()
-private fun tmdbBase(): String = KV.get(KVKeys.TMDB_API_BASE, "")
+internal fun tmdbKey(): String = KV.get(KVKeys.TMDB_API_KEY, "").trim()
+internal fun tmdbBase(): String = KV.get(KVKeys.TMDB_API_BASE, "")
+
+/** 厂牌作品一页（公司 ID 现查+缓存，电影+剧集 discover 合并），厂牌页与首页大卡共用。 */
+internal suspend fun loadStudioWorksPage(studio: Studio, targetPage: Int): List<TmdbSearchHit> {
+    val client = TmdbApi.DefaultTmdbClient()
+    val companyId = StudioCache.companyId(studio.companyQuery) ?: run {
+        val companies = client.searchCompany(tmdbKey(), tmdbBase(), studio.companyQuery)
+        val exact = companies.firstOrNull {
+            it.name.equals(studio.companyQuery, ignoreCase = true)
+        } ?: companies.firstOrNull()
+            ?: return emptyList()
+        StudioCache.putCompanyId(studio.companyQuery, exact.id)
+        exact.id
+    }
+    return coroutineScope {
+        val movies = async {
+            runCatching {
+                client.discoverByCompany(tmdbKey(), tmdbBase(), "movie", companyId, targetPage)
+            }.getOrDefault(emptyList())
+        }
+        val tv = async {
+            runCatching {
+                client.discoverByCompany(tmdbKey(), tmdbBase(), "tv", companyId, targetPage)
+            }.getOrDefault(emptyList())
+        }
+        (movies.await() + tv.await())
+            .distinctBy { it.mediaType + "_" + it.id }
+            .sortedByDescending { it.popularity }
+    }
+}
 
 @Composable
-fun StudioPage(contentPadding: PaddingValues) {
+fun StudioPage(
+    contentPadding: PaddingValues,
+    externalStudio: Studio? = null,
+    onExternalConsumed: () -> Unit = {},
+    onClose: (() -> Unit)? = null,
+) {
     val context = LocalContext.current
     val navStart = contentPadding.calculateStartPadding(LocalLayoutDirection.current)
     val navBottom = contentPadding.calculateBottomPadding()
@@ -148,6 +197,18 @@ fun StudioPage(contentPadding: PaddingValues) {
     var hotMovies by remember { mutableStateOf<List<TmdbSearchHit>>(emptyList()) }
     var hotTv by remember { mutableStateOf<List<TmdbSearchHit>>(emptyList()) }
     val ready = remember { tmdbReady() }
+
+    // 首页厂牌大卡点进来：直接打开该厂牌作品列表
+    LaunchedEffect(externalStudio) {
+        if (externalStudio != null) {
+            selected = externalStudio
+            onExternalConsumed()
+        }
+    }
+    // 全屏打开（导航里没有厂牌页时）且停在厂牌列表层，返回键关闭
+    if (onClose != null && selected == null) {
+        BackHandler { onClose() }
+    }
 
     LaunchedEffect(ready) {
         if (!ready) return@LaunchedEffect
@@ -181,11 +242,16 @@ fun StudioPage(contentPadding: PaddingValues) {
     AppTopBarScaffold(
         topBarStartInset = navStart,
         titleContent = {
-            Text(
-                text = stringResource(R.string.tab_studio),
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (onClose != null && selected == null) {
+                    TextButton(onClick = onClose) { Text("‹ 返回") }
+                }
+                Text(
+                    text = stringResource(R.string.tab_studio),
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
         },
     ) { topPad, _ ->
         val current = selected
@@ -411,33 +477,8 @@ private fun StudioWorks(
     var retryTick by remember(studio) { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
 
-    suspend fun loadPage(targetPage: Int): List<TmdbSearchHit> {
-        val client = TmdbApi.DefaultTmdbClient()
-        val companyId = StudioCache.companyId(studio.companyQuery) ?: run {
-            val companies = client.searchCompany(tmdbKey(), tmdbBase(), studio.companyQuery)
-            val exact = companies.firstOrNull {
-                it.name.equals(studio.companyQuery, ignoreCase = true)
-            } ?: companies.firstOrNull()
-                ?: return emptyList()
-            StudioCache.putCompanyId(studio.companyQuery, exact.id)
-            exact.id
-        }
-        return coroutineScope {
-            val movies = async {
-                runCatching {
-                    client.discoverByCompany(tmdbKey(), tmdbBase(), "movie", companyId, targetPage)
-                }.getOrDefault(emptyList())
-            }
-            val tv = async {
-                runCatching {
-                    client.discoverByCompany(tmdbKey(), tmdbBase(), "tv", companyId, targetPage)
-                }.getOrDefault(emptyList())
-            }
-            (movies.await() + tv.await())
-                .distinctBy { it.mediaType + "_" + it.id }
-                .sortedByDescending { it.popularity }
-        }
-    }
+    suspend fun loadPage(targetPage: Int): List<TmdbSearchHit> =
+        loadStudioWorksPage(studio, targetPage)
 
     LaunchedEffect(studio, ready, retryTick) {
         if (!ready) return@LaunchedEffect
@@ -615,6 +656,779 @@ private fun FilmCard(hit: TmdbSearchHit, modifier: Modifier = Modifier, onClick:
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 首页分区：播出平台 / 热门榜单 / 影视与动画厂牌 / 平台热榜
+// 数据走 TMDB 真数据，异步加载不阻塞首页；失败静默隐藏对应分区/卡。
+// ---------------------------------------------------------------------------
+
+internal enum class TmdbHomeListKind { HOT_MOVIE, HOT_ALL, PLATFORM }
+
+internal data class TmdbHomeListRequest(
+    val title: String,
+    val kind: TmdbHomeListKind,
+    val providerId: Int = 0,
+    val region: String = "CN",
+)
+
+private data class HomePlatformSpec(
+    val displayName: String,
+    val logoText: String,
+    val aliases: List<String>,
+    val colorStart: Long,
+    val colorEnd: Long,
+)
+
+private data class HomePlatform(
+    val spec: HomePlatformSpec,
+    val provider: TmdbApi.TmdbProvider,
+    val region: String,
+    val works: List<TmdbSearchHit>,
+)
+
+// 只列想展示的平台，ID 运行时从 TMDB watch provider 官方列表现查匹配，查不到不硬凑
+private val HOME_PLATFORM_SPECS = listOf(
+    HomePlatformSpec("Netflix", "NETFLIX", listOf("netflix"), 0xFFB00610, 0xFF1A0000),
+    HomePlatformSpec("Disney+", "Disney+", listOf("disney plus", "disney+"), 0xFF113CCF, 0xFF050A2E),
+    HomePlatformSpec("腾讯视频", "腾讯视频", listOf("tencent video", "腾讯视频"), 0xFF0F4C81, 0xFF041E33),
+    HomePlatformSpec("爱奇艺", "爱奇艺", listOf("iqiyi", "爱奇艺"), 0xFF1E9E4A, 0xFF06280F),
+    HomePlatformSpec("优酷", "优酷", listOf("youku", "优酷"), 0xFF1B6AC9, 0xFF06182E),
+    HomePlatformSpec("芒果TV", "芒果TV", listOf("mango tv", "芒果tv", "芒果"), 0xFFF2790F, 0xFF3D1C02),
+    HomePlatformSpec("HBO Max", "Max", listOf("max", "hbo max"), 0xFF2B2B8F, 0xFF0A0A2E),
+    HomePlatformSpec("Apple TV+", "Apple TV+", listOf("apple tv plus", "apple tv+"), 0xFF3A3A3C, 0xFF101012),
+    HomePlatformSpec("Amazon", "prime video", listOf("amazon prime video", "prime video"), 0xFF146EB4, 0xFF06263F),
+)
+
+private fun normalizeProviderName(name: String): String =
+    name.lowercase().replace("+", " plus").replace(Regex("[^a-z0-9\\u4e00-\\u9fff]"), "")
+
+private suspend fun loadPlatformWorks(
+    providerId: Int,
+    region: String,
+    targetPage: Int,
+): List<TmdbSearchHit> {
+    val client = TmdbApi.DefaultTmdbClient()
+    return coroutineScope {
+        val movies = async {
+            runCatching {
+                client.discoverByProvider(tmdbKey(), tmdbBase(), "movie", providerId, region, targetPage)
+            }.getOrDefault(emptyList())
+        }
+        val tv = async {
+            runCatching {
+                client.discoverByProvider(tmdbKey(), tmdbBase(), "tv", providerId, region, targetPage)
+            }.getOrDefault(emptyList())
+        }
+        (movies.await() + tv.await())
+            .distinctBy { it.mediaType + "_" + it.id }
+            .sortedByDescending { it.popularity }
+    }
+}
+
+/**
+ * 新加四类卡（厂牌/播出平台/平台热榜/热门榜单）专用点击特效：
+ * 按压轻微缩小+高光+阴影，松手回弹；点开时放大淡出再执行跳转，不生硬跳页。
+ * 原有影片卡不走这套，保持原样。详情页是独立 Activity，共享元素过渡做不到，
+ * 用卡片放大淡出的连贯动画替代。
+ */
+@Composable
+private fun Modifier.cardPressEffect(onClick: () -> Unit): Modifier {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val opening = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.97f else 1f,
+        animationSpec = tween(120),
+        label = "cardPressScale",
+    )
+    return this
+        .graphicsLayer {
+            val open = opening.value
+            val scale = pressScale * (1f + 0.03f * open)
+            scaleX = scale
+            scaleY = scale
+            alpha = 1f - 0.25f * open
+            shadowElevation = (if (pressed) 14f else 6f) + 10f * open
+            shape = RoundedCornerShape(16.dp)
+        }
+        .drawWithContent {
+            drawContent()
+            val highlight = (if (pressed) 0.14f else 0f) + 0.10f * opening.value
+            if (highlight > 0f) {
+                drawRect(Color.White.copy(alpha = highlight))
+            }
+        }
+        .clickable(
+            interactionSource = interactionSource,
+            indication = ripple(),
+        ) {
+            scope.launch {
+                opening.snapTo(0f)
+                opening.animateTo(1f, animationSpec = tween(160))
+                onClick()
+                delay(60)
+                opening.snapTo(0f)
+            }
+        }
+}
+
+@Composable
+internal fun StudioHomeSections(
+    onOpenStudioPage: () -> Unit,
+    onStudioClick: (Studio) -> Unit,
+    onOpenList: (TmdbHomeListRequest) -> Unit,
+    onFilmClick: (TmdbSearchHit) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val ready = remember { tmdbReady() }
+    var hotMovies by remember { mutableStateOf<List<TmdbSearchHit>>(emptyList()) }
+    var hotAll by remember { mutableStateOf<List<TmdbSearchHit>>(emptyList()) }
+    var platforms by remember { mutableStateOf<List<HomePlatform>>(emptyList()) }
+
+    LaunchedEffect(ready) {
+        if (!ready) return@LaunchedEffect
+        val client = TmdbApi.DefaultTmdbClient()
+        // 热门榜单：trending movie / trending all，缓存 6 小时
+        StudioCache.list("home_trending_movie")?.let { hotMovies = it }
+        StudioCache.list("home_trending_all")?.let { hotAll = it }
+        if (hotMovies.size < 3) {
+            runCatching { client.trending(tmdbKey(), tmdbBase(), "movie") }
+                .onSuccess {
+                    hotMovies = it
+                    if (it.isNotEmpty()) StudioCache.putList("home_trending_movie", it)
+                }
+        }
+        if (hotAll.size < 3) {
+            runCatching { client.trending(tmdbKey(), tmdbBase(), "all") }
+                .onSuccess {
+                    hotAll = it
+                    if (it.isNotEmpty()) StudioCache.putList("home_trending_all", it)
+                }
+        }
+        // 播出平台：CN 优先、US 兜底查官方 provider 列表，匹配上才显示
+        runCatching {
+            val cn = runCatching {
+                client.watchProviders(tmdbKey(), tmdbBase(), "tv", "CN")
+            }.getOrDefault(emptyList())
+            val us = runCatching {
+                client.watchProviders(tmdbKey(), tmdbBase(), "tv", "US")
+            }.getOrDefault(emptyList())
+            val matched = HOME_PLATFORM_SPECS.mapNotNull { spec ->
+                val aliases = spec.aliases.map { normalizeProviderName(it) }
+                val inCn = cn.firstOrNull { normalizeProviderName(it.name) in aliases }
+                val inUs = us.firstOrNull { normalizeProviderName(it.name) in aliases }
+                when {
+                    inCn != null -> Triple(spec, inCn, "CN")
+                    inUs != null -> Triple(spec, inUs, "US")
+                    else -> null
+                }
+            }
+            coroutineScope {
+                matched.map { (spec, provider, region) ->
+                    async {
+                        val cacheKey = "home_platform_" + provider.id + "_" + region
+                        val works = StudioCache.list(cacheKey) ?: runCatching {
+                            loadPlatformWorks(provider.id, region, 1)
+                        }.getOrDefault(emptyList()).also {
+                            if (it.isNotEmpty()) StudioCache.putList(cacheKey, it)
+                        }
+                        HomePlatform(spec, provider, region, works)
+                    }
+                }.map { it.await() }
+            }
+        }.onSuccess { loaded ->
+            platforms = loaded.filter { it.works.isNotEmpty() }
+        }
+    }
+
+    Column(modifier = modifier) {
+        // 播出平台
+        if (platforms.isNotEmpty()) {
+            HomeSectionHeader(title = stringResource(R.string.home_platform_section))
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(platforms, key = { it.provider.id.toString() + it.region }) { platform ->
+                    HomePlatformCard(
+                        platform = platform,
+                        onClick = {
+                            onOpenList(
+                                TmdbHomeListRequest(
+                                    title = platform.spec.displayName,
+                                    kind = TmdbHomeListKind.PLATFORM,
+                                    providerId = platform.provider.id,
+                                    region = platform.region,
+                                ),
+                            )
+                        },
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+        }
+        // 热门榜单
+        if (hotMovies.isNotEmpty() || hotAll.isNotEmpty()) {
+            HomeSectionHeader(title = stringResource(R.string.home_hot_section))
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (hotMovies.isNotEmpty()) {
+                    item(key = "hot_movie") {
+                        HomeRankCard(
+                            title = stringResource(R.string.home_hot_movie_card),
+                            hits = hotMovies.take(3),
+                            onOpenList = {
+                                onOpenList(
+                                    TmdbHomeListRequest(
+                                        title = "热门电影",
+                                        kind = TmdbHomeListKind.HOT_MOVIE,
+                                    ),
+                                )
+                            },
+                            onFilmClick = onFilmClick,
+                        )
+                    }
+                }
+                if (hotAll.isNotEmpty()) {
+                    item(key = "hot_all") {
+                        HomeRankCard(
+                            title = stringResource(R.string.home_hot_tmdb_card),
+                            hits = hotAll.take(3),
+                            onOpenList = {
+                                onOpenList(
+                                    TmdbHomeListRequest(
+                                        title = "TMDB 热门",
+                                        kind = TmdbHomeListKind.HOT_ALL,
+                                    ),
+                                )
+                            },
+                            onFilmClick = onFilmClick,
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+        }
+        // 影视与动画厂牌（无 key 也显示渐变卡，点进列表按厂牌页无 key 提示）
+        HomeSectionHeader(
+            title = stringResource(R.string.home_studio_section),
+            onMore = onOpenStudioPage,
+        )
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(STUDIOS, key = { it.companyQuery }) { studio ->
+                HomeStudioCard(
+                    studio = studio,
+                    ready = ready,
+                    onClick = { onStudioClick(studio) },
+                )
+            }
+        }
+        // 平台热榜
+        if (platforms.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(14.dp))
+            HomeSectionHeader(title = stringResource(R.string.home_platform_hot_section))
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(platforms, key = { "hot_" + it.provider.id + it.region }) { platform ->
+                    HomeRankCard(
+                        title = stringResource(
+                            R.string.home_platform_hot_card,
+                            platform.spec.displayName,
+                        ),
+                        hits = platform.works.take(3),
+                        onOpenList = {
+                            onOpenList(
+                                TmdbHomeListRequest(
+                                    title = platform.spec.displayName,
+                                    kind = TmdbHomeListKind.PLATFORM,
+                                    providerId = platform.provider.id,
+                                    region = platform.region,
+                                ),
+                            )
+                        },
+                        onFilmClick = onFilmClick,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeSectionHeader(title: String, onMore: (() -> Unit)? = null) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
+        if (onMore != null) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = title,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .size(24.dp)
+                    .clickable { onMore() },
+            )
+        }
+    }
+}
+
+/** 首页大卡宽度：约屏宽 78%，上限 340dp。 */
+@Composable
+private fun homeBigCardWidth(): androidx.compose.ui.unit.Dp {
+    val screenWidth = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
+    return minOf(screenWidth * 0.78f, 340.dp)
+}
+
+@Composable
+private fun HomeStudioCard(studio: Studio, ready: Boolean, onClick: () -> Unit) {
+    var backdrop by remember(studio) { mutableStateOf("") }
+    // 卡片滑到才异步查背景图（复用厂牌作品缓存），不阻塞首页
+    LaunchedEffect(studio, ready) {
+        if (!ready) return@LaunchedEffect
+        val cached = StudioCache.list("works_" + studio.companyQuery)
+        val works = cached ?: runCatching { loadStudioWorksPage(studio, 1) }
+            .getOrDefault(emptyList())
+            .also {
+                if (it.isNotEmpty()) StudioCache.putList("works_" + studio.companyQuery, it)
+            }
+        backdrop = works.firstOrNull { !it.backdropPath.isNullOrBlank() }?.backdropPath.orEmpty()
+    }
+    Box(
+        modifier = Modifier
+            .width(homeBigCardWidth())
+            .aspectRatio(16f / 10f)
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(studio.colorStart), Color(studio.colorEnd)),
+                ),
+            )
+            .cardPressEffect { onClick() },
+    ) {
+        if (backdrop.isNotBlank()) {
+            AsyncImage(
+                model = TmdbImages.backdropUrl(backdrop),
+                contentDescription = studio.nameCn,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.Black.copy(alpha = 0.25f),
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.72f),
+                            ),
+                        ),
+                    ),
+            )
+        }
+        Text(
+            text = studio.logoText,
+            color = Color.White,
+            fontSize = 24.sp,
+            fontWeight = FontWeight.ExtraBold,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(horizontal = 16.dp, vertical = 24.dp),
+        )
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(14.dp),
+        ) {
+            Text(
+                text = studio.nameCn,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = studio.tagline,
+                fontSize = 12.sp,
+                color = Color.White.copy(alpha = 0.82f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomePlatformCard(platform: HomePlatform, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .width(homeBigCardWidth())
+            .aspectRatio(16f / 10f)
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(platform.spec.colorStart), Color(platform.spec.colorEnd)),
+                ),
+            )
+            .cardPressEffect { onClick() },
+    ) {
+        // 右侧代表作海报拼贴（斜排三张）
+        Row(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy((-14).dp),
+        ) {
+            platform.works.take(3).forEachIndexed { index, hit ->
+                if (hit.posterPath.isNotBlank()) {
+                    AsyncImage(
+                        model = TmdbImages.imageUrl(hit.posterPath, false),
+                        contentDescription = hit.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .width(62.dp)
+                            .aspectRatio(2f / 3f)
+                            .rotate((index - 1) * 7f)
+                            .clip(RoundedCornerShape(8.dp)),
+                    )
+                }
+            }
+        }
+        Column(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 16.dp, end = 120.dp),
+        ) {
+            Text(
+                text = platform.spec.logoText,
+                color = Color.White,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = platform.spec.displayName,
+                fontSize = 13.sp,
+                color = Color.White.copy(alpha = 0.85f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeRankCard(
+    title: String,
+    hits: List<TmdbSearchHit>,
+    onOpenList: () -> Unit,
+    onFilmClick: (TmdbSearchHit) -> Unit,
+) {
+    // 整卡共享按压状态：标题/海报拼贴/片名任一处按下，整卡缩小+高光，点开放大淡出再跳
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val opening = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.97f else 1f,
+        animationSpec = tween(120),
+        label = "rankCardPressScale",
+    )
+    fun openWithEffect(action: () -> Unit) {
+        scope.launch {
+            opening.snapTo(0f)
+            opening.animateTo(1f, animationSpec = tween(160))
+            action()
+            delay(60)
+            opening.snapTo(0f)
+        }
+    }
+    Column(
+        modifier = Modifier
+            .width(homeBigCardWidth())
+            .graphicsLayer {
+                val open = opening.value
+                val scale = pressScale * (1f + 0.03f * open)
+                scaleX = scale
+                scaleY = scale
+                alpha = 1f - 0.25f * open
+                shadowElevation = (if (pressed) 14f else 6f) + 10f * open
+                shape = RoundedCornerShape(16.dp)
+            }
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .drawWithContent {
+                drawContent()
+                val highlight = (if (pressed) 0.14f else 0f) + 0.10f * opening.value
+                if (highlight > 0f) {
+                    drawRect(Color.White.copy(alpha = highlight))
+                }
+            }
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(),
+                ) { openWithEffect(onOpenList) },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "🏆 $title",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = title,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        // 三张海报斜拼
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(),
+                ) { openWithEffect(onOpenList) },
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            hits.forEachIndexed { index, hit ->
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .aspectRatio(16f / 11f)
+                        .rotate((index - 1) * 3f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainer),
+                ) {
+                    val path = hit.backdropPath.orEmpty().ifBlank { hit.posterPath }
+                    if (path.isNotBlank()) {
+                        AsyncImage(
+                            model = if (hit.backdropPath.isNullOrBlank()) {
+                                TmdbImages.imageUrl(path, false)
+                            } else {
+                                TmdbImages.backdropUrl(path)
+                            },
+                            contentDescription = hit.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+            }
+        }
+        hits.forEachIndexed { index, hit ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = interactionSource,
+                        indication = ripple(),
+                    ) { openWithEffect { onFilmClick(hit) } },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${index + 1}",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = hit.title,
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+/** 首页榜单/平台卡点开的通用 TMDB 列表页（全屏覆盖，复用厂牌作品网格样式）。 */
+@Composable
+internal fun TmdbHomeListPage(
+    request: TmdbHomeListRequest,
+    contentPadding: PaddingValues,
+    onClose: () -> Unit,
+    onFilmClick: (TmdbSearchHit) -> Unit,
+) {
+    val navBottom = contentPadding.calculateBottomPadding()
+    val ready = remember { tmdbReady() }
+    var works by remember(request) { mutableStateOf<List<TmdbSearchHit>>(emptyList()) }
+    var loading by remember(request) { mutableStateOf(false) }
+    var failed by remember(request) { mutableStateOf(false) }
+    var page by remember(request) { mutableIntStateOf(1) }
+    var retryTick by remember(request) { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+
+    suspend fun loadPage(targetPage: Int): List<TmdbSearchHit> {
+        val client = TmdbApi.DefaultTmdbClient()
+        return when (request.kind) {
+            TmdbHomeListKind.HOT_MOVIE ->
+                client.trending(tmdbKey(), tmdbBase(), "movie", targetPage)
+            TmdbHomeListKind.HOT_ALL ->
+                client.trending(tmdbKey(), tmdbBase(), "all", targetPage)
+            TmdbHomeListKind.PLATFORM ->
+                loadPlatformWorks(request.providerId, request.region, targetPage)
+        }
+    }
+
+    BackHandler { onClose() }
+
+    LaunchedEffect(request, ready, retryTick) {
+        if (!ready) return@LaunchedEffect
+        loading = true
+        failed = false
+        runCatching { loadPage(1) }
+            .onSuccess {
+                works = it
+                page = 1
+            }
+            .onFailure { failed = true }
+        loading = false
+    }
+
+    AppTopBarScaffold(
+        titleContent = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onClose) { Text("‹ 返回") }
+                Text(
+                    text = request.title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+    ) { topPad, _ ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = topPad + 8.dp,
+                bottom = 88.dp + navBottom,
+            ),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            when {
+                !ready -> item(key = "no_tmdb") {
+                    Text(
+                        text = stringResource(R.string.studio_no_tmdb),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                loading && works.isEmpty() -> item(key = "loading") {
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(modifier = Modifier.size(36.dp))
+                    }
+                }
+                failed && works.isEmpty() -> item(key = "failed") {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = stringResource(R.string.studio_load_failed),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(onClick = { retryTick++ }) {
+                            Text(stringResource(R.string.studio_retry))
+                        }
+                    }
+                }
+                works.isEmpty() -> item(key = "empty") {
+                    Text(
+                        text = stringResource(R.string.studio_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                else -> {
+                    items(works.chunked(3), key = { row ->
+                        row.joinToString("|") { it.mediaType + "_" + it.id }
+                    }) { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            row.forEach { hit ->
+                                FilmCard(hit = hit, modifier = Modifier.weight(1f)) {
+                                    onFilmClick(hit)
+                                }
+                            }
+                            repeat(3 - row.size) { Spacer(modifier = Modifier.weight(1f)) }
+                        }
+                    }
+                    item(key = "more") {
+                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            TextButton(
+                                enabled = !loading,
+                                onClick = {
+                                    scope.launch {
+                                        loading = true
+                                        runCatching { loadPage(page + 1) }
+                                            .onSuccess { more ->
+                                                if (more.isNotEmpty()) {
+                                                    page += 1
+                                                    works = (works + more)
+                                                        .distinctBy { it.mediaType + "_" + it.id }
+                                                }
+                                            }
+                                            .onFailure { failed = true }
+                                        loading = false
+                                    }
+                                },
+                            ) {
+                                Text(
+                                    if (loading) {
+                                        stringResource(R.string.studio_loading)
+                                    } else {
+                                        stringResource(R.string.studio_load_more)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -221,12 +221,34 @@ object TmdbApi {
 
     data class TmdbCompany(val id: Int, val name: String, val originCountry: String)
 
+    /** 播出平台（watch provider），ID 由 TMDB 官方列表现查，不内置编造。 */
+    data class TmdbProvider(val id: Int, val name: String, val logoPath: String)
+
     interface TmdbClient {
-        /** 厂牌页：本周热门（movie/tv）。 */
+        /** 本周热门（movie/tv/all），首页热门榜单与厂牌页小榜共用。 */
         suspend fun trending(
             apiKey: String,
             apiBaseUrl: String,
             mediaType: String,
+            page: Int = 1,
+        ): List<TmdbSearchHit> = emptyList()
+
+        /** 首页播出平台：某地区可用的 watch provider 官方列表。 */
+        suspend fun watchProviders(
+            apiKey: String,
+            apiBaseUrl: String,
+            mediaType: String,
+            region: String,
+        ): List<TmdbProvider> = emptyList()
+
+        /** 首页播出平台：按 watch provider discover，热门排序分页。 */
+        suspend fun discoverByProvider(
+            apiKey: String,
+            apiBaseUrl: String,
+            mediaType: String,
+            providerId: Int,
+            region: String,
+            page: Int,
         ): List<TmdbSearchHit> = emptyList()
 
         /** 厂牌页：按公司名现查 TMDB 公司（不内置编造的公司 ID）。 */
@@ -448,6 +470,7 @@ object TmdbApi {
                 popularity = item.doubleOrNull("popularity") ?: 0.0,
                 voteAverage = item.doubleOrNull("vote_average") ?: 0.0,
                 voteCount = item.intOrNull("vote_count") ?: 0,
+                backdropPath = item.stringOrNull("backdrop_path").orEmpty(),
             )
         }
     }
@@ -805,10 +828,12 @@ object TmdbApi {
             apiKey: String,
             apiBaseUrl: String,
             mediaType: String,
+            page: Int,
         ): List<TmdbSearchHit> {
             val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/trending/" + mediaType + "/week"
             val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), authInit(apiKey) {
                 params("language", searchLanguage())
+                params("page", page.coerceAtLeast(1).toString())
             })
             val text = String(response.body, Charsets.UTF_8)
             if (response.code !in HTTP_SUCCESS_MIN..HTTP_SUCCESS_MAX) {
@@ -864,6 +889,61 @@ object TmdbApi {
             val text = String(response.body, Charsets.UTF_8)
             if (response.code !in HTTP_SUCCESS_MIN..HTTP_SUCCESS_MAX) {
                 AppLog.i("echo-tmdb http path=discover-company code=${response.code}")
+                throw HttpException(response.code)
+            }
+            return parseSearchHits(text, mediaType)
+        }
+
+        override suspend fun watchProviders(
+            apiKey: String,
+            apiBaseUrl: String,
+            mediaType: String,
+            region: String,
+        ): List<TmdbProvider> {
+            val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/watch/providers/" + mediaType
+            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), authInit(apiKey) {
+                params("watch_region", region)
+                params("language", searchLanguage())
+            })
+            val text = String(response.body, Charsets.UTF_8)
+            if (response.code !in HTTP_SUCCESS_MIN..HTTP_SUCCESS_MAX) {
+                AppLog.i("echo-tmdb http path=watch-providers code=${response.code}")
+                throw HttpException(response.code)
+            }
+            val root = parseJsonObject(text) ?: return emptyList()
+            val results = root.arrayOrNull(RESULTS_KEY) ?: return emptyList()
+            return results.mapNotNull { element ->
+                if (!element.isJsonObject) return@mapNotNull null
+                val item = element.asJsonObject
+                val id = item.intOrNull("provider_id") ?: return@mapNotNull null
+                TmdbProvider(
+                    id = id,
+                    name = item.stringOrNull("provider_name").orEmpty(),
+                    logoPath = item.stringOrNull("logo_path").orEmpty(),
+                )
+            }
+        }
+
+        override suspend fun discoverByProvider(
+            apiKey: String,
+            apiBaseUrl: String,
+            mediaType: String,
+            providerId: Int,
+            region: String,
+            page: Int,
+        ): List<TmdbSearchHit> {
+            val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/discover/" + mediaType
+            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), authInit(apiKey) {
+                params("with_watch_providers", providerId.toString())
+                params("watch_region", region)
+                params("sort_by", "popularity.desc")
+                params("include_adult", "false")
+                params("language", searchLanguage())
+                params("page", page.coerceAtLeast(1).toString())
+            })
+            val text = String(response.body, Charsets.UTF_8)
+            if (response.code !in HTTP_SUCCESS_MIN..HTTP_SUCCESS_MAX) {
+                AppLog.i("echo-tmdb http path=discover-provider code=${response.code}")
                 throw HttpException(response.code)
             }
             return parseSearchHits(text, mediaType)

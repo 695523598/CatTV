@@ -298,6 +298,20 @@ private fun MainContent() {
             }
         }
     }
+    // 首页厂牌/榜单/平台分区：点厂牌切到厂牌页并直达作品列表；
+    // 导航里没有厂牌页时全屏覆盖打开。榜单/平台列表同样全屏覆盖。
+    var externalStudio by remember { mutableStateOf<Studio?>(null) }
+    var studioOverlay by remember { mutableStateOf(false) }
+    var tmdbListRequest by remember { mutableStateOf<TmdbHomeListRequest?>(null) }
+    val openStudioPage: () -> Unit = {
+        val index = pageTabs.indexOf(AppTab.STUDIO)
+        if (index >= 0) selectTab(index) else studioOverlay = true
+    }
+    val openStudio: (Studio) -> Unit = { studio ->
+        externalStudio = studio
+        val index = pageTabs.indexOf(AppTab.STUDIO)
+        if (index >= 0) selectTab(index) else studioOverlay = true
+    }
     // 应用壁纸：启动读一次，之后主题设置页改动经 StateFlow 即时生效
     LaunchedEffect(Unit) { WallpaperState.refresh(context) }
     val wallpaper by WallpaperState.config.collectAsStateWithLifecycle()
@@ -554,8 +568,18 @@ private fun MainContent() {
                         )
                         CompositionLocalProvider(LocalLifecycleOwner provides pageLifecycleOwner) {
                             when (pageTabs.getOrElse(page) { AppTab.HOME }) {
-                                AppTab.HOME -> HomePage(homeViewModel, pageContentPadding)
-                                AppTab.STUDIO -> StudioPage(contentPadding = pageContentPadding)
+                                AppTab.HOME -> HomePage(
+                                    homeViewModel,
+                                    pageContentPadding,
+                                    onOpenStudioPage = openStudioPage,
+                                    onStudioClick = openStudio,
+                                    onOpenTmdbList = { tmdbListRequest = it },
+                                )
+                                AppTab.STUDIO -> StudioPage(
+                                    contentPadding = pageContentPadding,
+                                    externalStudio = externalStudio,
+                                    onExternalConsumed = { externalStudio = null },
+                                )
                                 AppTab.RECORDS -> RecordsPage(contentPadding = pageContentPadding)
                                 AppTab.FOLLOWING -> FollowingPage(contentPadding = pageContentPadding)
                                 AppTab.SETTINGS -> SettingsPage(contentPadding = pageContentPadding)
@@ -711,6 +735,35 @@ private fun MainContent() {
                         },
                         label = { Text(stringResource(R.string.common_search)) },
                         colors = navRailItemColors,
+                    )
+                }
+            }
+            // 首页分区全屏覆盖：厂牌页（导航无厂牌时）/ 榜单与平台列表
+            if (studioOverlay) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.surfaceContainer),
+                ) {
+                    StudioPage(
+                        contentPadding = pageContentPadding,
+                        externalStudio = externalStudio,
+                        onExternalConsumed = { externalStudio = null },
+                        onClose = { studioOverlay = false },
+                    )
+                }
+            }
+            tmdbListRequest?.let { request ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.surfaceContainer),
+                ) {
+                    TmdbHomeListPage(
+                        request = request,
+                        contentPadding = pageContentPadding,
+                        onClose = { tmdbListRequest = null },
+                        onFilmClick = { hit -> context.jumpToSearch(hit.title) },
                     )
                 }
             }

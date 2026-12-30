@@ -134,6 +134,9 @@ private val HomeCapsuleArrowInset = 5.dp
 fun HomePage(
     vm: HomeViewModel,
     contentPadding: PaddingValues = PaddingValues(0.dp),
+    onOpenStudioPage: () -> Unit = {},
+    onStudioClick: (Studio) -> Unit = {},
+    onOpenTmdbList: (TmdbHomeListRequest) -> Unit = {},
 ) {
     val navStart = contentPadding.calculateStartPadding(LocalLayoutDirection.current)
     val navBottom = contentPadding.calculateBottomPadding()
@@ -422,6 +425,16 @@ fun HomePage(
                             )
                         }
                     }
+                }
+                // 播出平台 / 热门榜单 / 影视与动画厂牌 / 平台热榜（TMDB 真数据，异步不阻塞）
+                item(key = "tmdb_home_sections") {
+                    StudioHomeSections(
+                        onOpenStudioPage = onOpenStudioPage,
+                        onStudioClick = onStudioClick,
+                        onOpenList = onOpenTmdbList,
+                        onFilmClick = { hit -> context.jumpToSearch(hit.title) },
+                        modifier = Modifier.padding(start = navStart, top = 8.dp),
+                    )
                 }
                 if (sortLoadFailed) {
                     item(key = "sort_error") {

@@ -14,6 +14,8 @@ data class TmdbSearchHit(
     val popularity: Double = 0.0,
     val voteAverage: Double = 0.0,
     val voteCount: Int = 0,
+    // 首页厂牌/平台大卡背景图用；旧缓存 JSON 缺字段时 Gson 给 null，读取处需判空
+    val backdropPath: String? = "",
 )
 
 data class TmdbCastMember(
