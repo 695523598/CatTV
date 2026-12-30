@@ -171,7 +171,7 @@ object RatingHttp {
         url: String,
         fallbackUrl: String? = null,
         init: HttpRequest.() -> Unit = {},
-    ): String = String(getRaw(url, fallbackUrl, init).body, Charsets.UTF_8)
+    ): String = String(getRaw(url, fallbackUrl, init = init).body, Charsets.UTF_8)
 
     private suspend fun executeWithRetry(request: Request, preferSystemDns: Boolean): HttpRawResponse {
         // 直连评分域名：DoH 优先（绕本地污染），失败换纯系统 DNS（吃 VPN 路由）。

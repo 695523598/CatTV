@@ -353,9 +353,15 @@ private fun SearchSourceSummary(
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     if (failedSources.isNotEmpty()) {
-        val names = failedSources.joinToString("、") { result ->
-            result.sourceName + "（" + searchFailureText(result.failureReason) + "）"
+        // stringResource 是 @Composable，不能在 joinToString 的 lambda 里调用；
+        // 先在 composable 上下文里用 for 循环逐条拼好再 join。
+        val nameParts = mutableListOf<String>()
+        for (result in failedSources) {
+            nameParts.add(
+                result.sourceName + "（" + stringResource(searchFailureRes(result.failureReason)) + "）",
+            )
         }
+        val names = nameParts.joinToString("、")
         Text(
             text = stringResource(R.string.search_source_failed_names, names),
             style = MaterialTheme.typography.bodySmall,
@@ -379,14 +385,12 @@ private fun SearchSourceSummary(
     }
 }
 
-@Composable
-private fun searchFailureText(reason: SearchViewModel.FailureReason?): String = stringResource(
-    when (reason) {
-        SearchViewModel.FailureReason.NoSource -> R.string.search_fail_no_source
-        SearchViewModel.FailureReason.UnknownType -> R.string.search_fail_unknown_type
-        SearchViewModel.FailureReason.SpiderEmpty -> R.string.search_fail_spider_empty
-        SearchViewModel.FailureReason.SpiderError -> R.string.search_fail_spider_error
-        SearchViewModel.FailureReason.ApiError -> R.string.search_fail_api_error
-        else -> R.string.search_fail_generic
-    },
-)
+/** 失败原因对应的文案资源 id；非 composable，调用方在 composable 上下文里 stringResource 取文案。 */
+private fun searchFailureRes(reason: SearchViewModel.FailureReason?): Int = when (reason) {
+    SearchViewModel.FailureReason.NoSource -> R.string.search_fail_no_source
+    SearchViewModel.FailureReason.UnknownType -> R.string.search_fail_unknown_type
+    SearchViewModel.FailureReason.SpiderEmpty -> R.string.search_fail_spider_empty
+    SearchViewModel.FailureReason.SpiderError -> R.string.search_fail_spider_error
+    SearchViewModel.FailureReason.ApiError -> R.string.search_fail_api_error
+    else -> R.string.search_fail_generic
+}
