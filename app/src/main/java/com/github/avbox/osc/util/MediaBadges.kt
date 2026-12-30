@@ -15,15 +15,84 @@ data class MediaBadgeRule(
     val pattern: String,
     val imageURL: String,
     val groupId: String,
+    val groupName: String = "",
+    val packUrl: String = "",
 )
 
-/** 一个已添加的徽章包（订阅地址 + 拉取后缓存的规则）。 */
+/** 徽章包里的一个分组（groups 里的 id/name）。 */
+data class MediaBadgeGroup(
+    val id: String,
+    val name: String,
+)
+
+/** 一个已安装的徽章包（订阅地址或内置标识 + 缓存的规则）。 */
 data class MediaBadgePack(
     val url: String,
     val name: String,
     val enabled: Boolean,
     val groupCount: Int,
     val rules: List<MediaBadgeRule>,
+    val groups: List<MediaBadgeGroup> = emptyList(),
+    val builtin: Boolean = false,
+)
+
+/** 商店里一个可安装的徽章包条目。 */
+data class MediaBadgeShopPack(
+    val name: String,
+    val url: String,
+    val description: String,
+    val ruleCount: Int,
+    val groupCount: Int,
+    val builtin: Boolean = false,
+)
+
+/** 徽章预览搜索的一条命中（带所属包名，方便区分同名徽章）。 */
+data class MediaBadgeRuleHit(
+    val packName: String,
+    val packUrl: String,
+    val rule: MediaBadgeRule,
+)
+
+/** 分组/单枚开关与置顶分组的持久化状态。键格式：包地址|分组id（单枚再加|规则id）。 */
+data class MediaBadgeToggles(
+    val disabledGroups: Set<String> = emptySet(),
+    val disabledRules: Set<String> = emptySet(),
+    val pinnedGroups: List<String> = emptyList(),
+)
+
+/** 影视徽章全部设置（照模板默认值，KV 持久化，StateFlow 供设置页/播放页订阅）。 */
+data class MediaBadgeSettings(
+    val enabled: Boolean = true,
+    val playerShow: Boolean = true,
+    val followControls: Boolean = true,
+    val multiPack: Boolean = false,
+    val showAdultRelease: Boolean = true,
+    val badgeSizeDp: Int = 24,
+    val studioPercent: Int = 80,
+    val doubleRow: Boolean = true,
+    val perRowMax: Int = 10,
+    val autoCarousel: Boolean = true,
+    val carouselSec: Int = 2,
+    val perPageMax: Int = 12,
+    val onDemand: Boolean = true,
+    val autoUpdate: Boolean = true,
+    val currentPackUrl: String = "",
+)
+
+/** 匹配命中的排序中间结果（置顶组优先，其次包顺序、包内顺序）。 */
+private data class SearchHit(
+    val hit: MediaBadgeRuleHit,
+    val groupRank: Int,
+    val packIndex: Int,
+    val ruleIndex: Int,
+)
+
+private data class MatchHit(
+    val rule: MediaBadgeRule,
+    val pinned: Int,
+    val groupRank: Int,
+    val packIndex: Int,
+    val ruleIndex: Int,
 )
 
 /**
@@ -31,10 +100,23 @@ data class MediaBadgePack(
  * pattern/imageURL/name/isEnabled），按 pattern 正则匹配资源名显示徽章图
  * （4K/HDR/杜比/蓝光等）。包内容拉取后整包缓存在 KV，离线也能用；
  * 同一地址重复添加会刷新该包。匹配全程防崩：坏正则跳过、条数封顶。
+ *
+ * 内置包：Glass（assets/badges/glass.json，来源 ReDeasney/bandages，MIT），
+ * 首次使用自动装上并设为当前包；用户删掉后不再自动塞回，商店里可重新安装。
+ * 商店包均为实测可拉取的 jsDelivr 地址，图片同样走 cdn.jsdelivr.net。
  */
 object MediaBadges {
 
-    /** 内置预置：Obsidian 黑金风徽章包（自家仓库 jsDelivr 订阅）。 */
+    /** 内置包标识（不是网络地址，规则来自 assets）。 */
+    const val BUILTIN_URL = "builtin://glass"
+    const val BUILTIN_NAME = "内置基础包 · Glass"
+    private const val BUILTIN_ASSET = "badges/glass.json"
+
+    /** Glass 订阅版地址（商店条目；内置版在时不重复安装）。 */
+    const val GLASS_URL =
+        "https://cdn.jsdelivr.net/gh/ReDeasney/bandages@main/cdn/Glass.json"
+
+    /** Obsidian 黑金订阅（自家仓库 jsDelivr，放商店里想用再装）。 */
     const val OBSIDIAN_URL =
         "https://cdn.jsdelivr.net/gh/695523598/CatTV@main/obsidian-badges.json"
     const val OBSIDIAN_NAME = "Obsidian 黑金"
@@ -43,25 +125,442 @@ object MediaBadges {
     const val PREVIEW_SAMPLE =
         "流浪地球2.2023.2160p.WEB-DL.H265.Dolby.Vision.Atmos.中字.mkv"
 
-    private const val KEY_ENABLED = "media_badges_enabled"
-    private const val KEY_PACKS = "media_badges_packs"
+    /** 商店预置包（均已实测 jsDelivr 可拉取、图片走 cdn.jsdelivr.net）。 */
+    val SHOP_PACKS: List<MediaBadgeShopPack> = listOf(
+        MediaBadgeShopPack(
+            name = "Glass",
+            url = GLASS_URL,
+            description = "深色胶囊彩色字 · 已内置一份，删掉后可在这里装回",
+            ruleCount = 352,
+            groupCount = 22,
+            builtin = true,
+        ),
+        MediaBadgeShopPack(
+            name = "Pixel",
+            url = "https://cdn.jsdelivr.net/gh/ReDeasney/bandages@main/cdn/Pixel.json",
+            description = "像素复古风胶囊徽章",
+            ruleCount = 352,
+            groupCount = 22,
+        ),
+        MediaBadgeShopPack(
+            name = "Vertigo",
+            url = "https://cdn.jsdelivr.net/gh/ReDeasney/bandages@main/cdn/Vertigo.json",
+            description = "霓虹描边风胶囊徽章",
+            ruleCount = 352,
+            groupCount = 22,
+        ),
+        MediaBadgeShopPack(
+            name = "Monster",
+            url = "https://cdn.jsdelivr.net/gh/ReDeasney/bandages@main/cdn/Monster.json",
+            description = "漫画粗边风胶囊徽章",
+            ruleCount = 352,
+            groupCount = 22,
+        ),
+        MediaBadgeShopPack(
+            name = "Retro",
+            url = "https://cdn.jsdelivr.net/gh/ReDeasney/bandages@main/cdn/Retro.json",
+            description = "复古配色胶囊徽章",
+            ruleCount = 352,
+            groupCount = 22,
+        ),
+        MediaBadgeShopPack(
+            name = OBSIDIAN_NAME,
+            url = OBSIDIAN_URL,
+            description = "黑金胶囊风（SVG 图）",
+            ruleCount = 260,
+            groupCount = 15,
+        ),
+    )
+
     private const val MAX_RULES_PER_PACK = 5000
-    private const val MAX_SCAN_RULES = 3000
+    private const val MAX_SCAN_RULES = 12000
     private const val MAX_TEXT_LENGTH = 600
+    private const val AUTO_UPDATE_INTERVAL_MS = 24L * 60L * 60L * 1000L
 
-    /** 媒体徽章总开关，默认开（没添加包时不显示任何东西）。 */
+    // ---- 设置 ----
+
+    private val mutableSettings = MutableStateFlow(loadSettings())
+    val settingsFlow: StateFlow<MediaBadgeSettings> = mutableSettings
+
+    val settings: MediaBadgeSettings
+        get() = mutableSettings.value
+
+    /** 媒体徽章总开关，默认开（与旧版 media_badges_enabled 同键兼容）。 */
     var enabled: Boolean
-        get() = KV.get(KEY_ENABLED, true)
-        set(value) {
-            KV.put(KEY_ENABLED, value)
-            mutableEnabled.value = value
-        }
+        get() = mutableSettings.value.enabled
+        set(value) = updateSettings { it.copy(enabled = value) }
 
-    private val mutableEnabled = MutableStateFlow(enabled)
+    private val mutableEnabled = MutableStateFlow(mutableSettings.value.enabled)
     val enabledFlow: StateFlow<Boolean> = mutableEnabled
+
+    fun updateSettings(transform: (MediaBadgeSettings) -> MediaBadgeSettings) {
+        val next = transform(mutableSettings.value).let {
+            it.copy(
+                badgeSizeDp = it.badgeSizeDp.coerceIn(14, 40),
+                studioPercent = it.studioPercent.coerceIn(40, 120),
+                perRowMax = it.perRowMax.coerceIn(3, 16),
+                carouselSec = it.carouselSec.coerceIn(1, 10),
+                perPageMax = it.perPageMax.coerceIn(4, 24),
+            )
+        }
+        mutableSettings.value = next
+        mutableEnabled.value = next.enabled
+        saveSettings(next)
+    }
+
+    private fun loadSettings(): MediaBadgeSettings = try {
+        MediaBadgeSettings(
+            enabled = KV.get(KVKeys.MEDIA_BADGES_ENABLED, true),
+            playerShow = KV.get(KVKeys.MEDIA_BADGES_PLAYER_SHOW, true),
+            followControls = KV.get(KVKeys.MEDIA_BADGES_FOLLOW_CONTROLS, true),
+            multiPack = KV.get(KVKeys.MEDIA_BADGES_MULTI_PACK, false),
+            showAdultRelease = KV.get(KVKeys.MEDIA_BADGES_SHOW_ADULT_RELEASE, true),
+            badgeSizeDp = KV.get(KVKeys.MEDIA_BADGES_SIZE_DP, 24),
+            studioPercent = KV.get(KVKeys.MEDIA_BADGES_STUDIO_PERCENT, 80),
+            doubleRow = KV.get(KVKeys.MEDIA_BADGES_DOUBLE_ROW, true),
+            perRowMax = KV.get(KVKeys.MEDIA_BADGES_PER_ROW_MAX, 10),
+            autoCarousel = KV.get(KVKeys.MEDIA_BADGES_AUTO_CAROUSEL, true),
+            carouselSec = KV.get(KVKeys.MEDIA_BADGES_CAROUSEL_SEC, 2),
+            perPageMax = KV.get(KVKeys.MEDIA_BADGES_PER_PAGE_MAX, 12),
+            onDemand = KV.get(KVKeys.MEDIA_BADGES_ON_DEMAND, true),
+            autoUpdate = KV.get(KVKeys.MEDIA_BADGES_AUTO_UPDATE, true),
+            currentPackUrl = KV.get(KVKeys.MEDIA_BADGES_CURRENT_PACK, ""),
+        )
+    } catch (e: Exception) {
+        MediaBadgeSettings()
+    }
+
+    private fun saveSettings(value: MediaBadgeSettings) {
+        try {
+            KV.put(KVKeys.MEDIA_BADGES_ENABLED, value.enabled)
+            KV.put(KVKeys.MEDIA_BADGES_PLAYER_SHOW, value.playerShow)
+            KV.put(KVKeys.MEDIA_BADGES_FOLLOW_CONTROLS, value.followControls)
+            KV.put(KVKeys.MEDIA_BADGES_MULTI_PACK, value.multiPack)
+            KV.put(KVKeys.MEDIA_BADGES_SHOW_ADULT_RELEASE, value.showAdultRelease)
+            KV.put(KVKeys.MEDIA_BADGES_SIZE_DP, value.badgeSizeDp)
+            KV.put(KVKeys.MEDIA_BADGES_STUDIO_PERCENT, value.studioPercent)
+            KV.put(KVKeys.MEDIA_BADGES_DOUBLE_ROW, value.doubleRow)
+            KV.put(KVKeys.MEDIA_BADGES_PER_ROW_MAX, value.perRowMax)
+            KV.put(KVKeys.MEDIA_BADGES_AUTO_CAROUSEL, value.autoCarousel)
+            KV.put(KVKeys.MEDIA_BADGES_CAROUSEL_SEC, value.carouselSec)
+            KV.put(KVKeys.MEDIA_BADGES_PER_PAGE_MAX, value.perPageMax)
+            KV.put(KVKeys.MEDIA_BADGES_ON_DEMAND, value.onDemand)
+            KV.put(KVKeys.MEDIA_BADGES_AUTO_UPDATE, value.autoUpdate)
+            KV.put(KVKeys.MEDIA_BADGES_CURRENT_PACK, value.currentPackUrl)
+        } catch (e: Exception) {
+            // KV 未就绪时只保留内存状态，不崩
+        }
+    }
+
+    // ---- 已安装包 ----
 
     private val mutablePacks = MutableStateFlow(loadPacks())
     val packsFlow: StateFlow<List<MediaBadgePack>> = mutablePacks
+
+    @Volatile
+    private var builtinChecked = false
+
+    /**
+     * 首次使用把内置 Glass 装上（默认当前包、默认启用）。
+     * 用户删掉后 KV 标记为 removed，不再自动塞回；商店里可重新安装。
+     * App 上下文未就绪时下次调用再试（设置页/播放页/匹配都会调）。
+     */
+    fun ensureBuiltin() {
+        if (builtinChecked) return
+        synchronized(this) {
+            if (builtinChecked) return
+            val state = try {
+                KV.get(KVKeys.MEDIA_BADGES_BUILTIN_STATE, "")
+            } catch (e: Exception) {
+                ""
+            }
+            if (state == "removed" || state == "installed") {
+                builtinChecked = true
+                return
+            }
+            if (mutablePacks.value.any { it.url == BUILTIN_URL }) {
+                try {
+                    KV.put(KVKeys.MEDIA_BADGES_BUILTIN_STATE, "installed")
+                } catch (e: Exception) {
+                    // 忽略，下次再标
+                }
+                builtinChecked = true
+                return
+            }
+            val body = readBuiltinAsset() ?: return
+            val pack = try {
+                parsePack(BUILTIN_URL, BUILTIN_NAME, body).copy(builtin = true)
+            } catch (e: Exception) {
+                builtinChecked = true
+                return
+            }
+            if (pack.rules.isEmpty()) {
+                builtinChecked = true
+                return
+            }
+            val packs = listOf(pack) + mutablePacks.value
+            savePacks(packs, rawJsonByUrl = mapOf(BUILTIN_URL to body))
+            try {
+                KV.put(KVKeys.MEDIA_BADGES_BUILTIN_STATE, "installed")
+            } catch (e: Exception) {
+                // 忽略
+            }
+            // 没选过当前包、或当前还是旧的 Obsidian 黑金时，切到内置 Glass
+            val currentUrl = mutableSettings.value.currentPackUrl
+            if (currentUrl.isBlank() || currentUrl == OBSIDIAN_URL) {
+                updateSettings { it.copy(currentPackUrl = BUILTIN_URL) }
+            }
+            builtinChecked = true
+        }
+    }
+
+    /** 从商店重新安装内置 Glass（离线读 assets，不走网络）。 */
+    fun installBuiltin(): Result<MediaBadgePack> {
+        mutablePacks.value.firstOrNull { it.url == BUILTIN_URL }?.let {
+            return Result.success(it)
+        }
+        val body = readBuiltinAsset()
+            ?: return Result.failure(IllegalStateException("内置徽章包读取失败"))
+        val pack = try {
+            parsePack(BUILTIN_URL, BUILTIN_NAME, body).copy(builtin = true)
+        } catch (e: Exception) {
+            return Result.failure(IllegalStateException("内置徽章包解析失败"))
+        }
+        if (pack.rules.isEmpty()) {
+            return Result.failure(IllegalStateException("内置徽章包没有可用规则"))
+        }
+        savePacks(
+            listOf(pack) + mutablePacks.value,
+            rawJsonByUrl = mapOf(BUILTIN_URL to body),
+        )
+        try {
+            KV.put(KVKeys.MEDIA_BADGES_BUILTIN_STATE, "installed")
+        } catch (e: Exception) {
+            // 忽略
+        }
+        builtinChecked = true
+        if (mutableSettings.value.currentPackUrl.isBlank()) {
+            updateSettings { it.copy(currentPackUrl = BUILTIN_URL) }
+        }
+        return Result.success(pack)
+    }
+
+    private fun readBuiltinAsset(): String? = try {
+        val context = AppContextHolder.context() ?: return null
+        context.assets.open(BUILTIN_ASSET).bufferedReader().use { it.readText() }
+    } catch (e: Exception) {
+        null
+    }
+
+    /** 当前包（设置里选的；没选或已被删时退到第一个启用的包，再退到第一个包）。 */
+    fun currentPack(): MediaBadgePack? {
+        val packs = mutablePacks.value
+        val url = mutableSettings.value.currentPackUrl
+        return packs.firstOrNull { it.url == url }
+            ?: packs.firstOrNull { it.enabled }
+            ?: packs.firstOrNull()
+    }
+
+    fun setCurrentPack(url: String) {
+        // 设为当前的同时启用该包，免得单包模式下当前包是关的、什么都不出
+        val packs = mutablePacks.value.map {
+            if (it.url == url && !it.enabled) it.copy(enabled = true) else it
+        }
+        if (packs != mutablePacks.value) savePacks(packs)
+        updateSettings { it.copy(currentPackUrl = url) }
+    }
+
+    /** 置顶一个包（多包匹配时排在前面，同名徽章优先用它的样式）。 */
+    fun pinPack(url: String) {
+        val packs = mutablePacks.value
+        val target = packs.firstOrNull { it.url == url } ?: return
+        savePacks(listOf(target) + packs.filter { it.url != url })
+    }
+
+    // ---- 分组/单枚开关与置顶 ----
+
+    private val mutableToggles = MutableStateFlow(loadToggles())
+    val togglesFlow: StateFlow<MediaBadgeToggles> = mutableToggles
+
+    private fun groupKey(packUrl: String, groupId: String) = "$packUrl|$groupId"
+
+    private fun ruleKey(packUrl: String, groupId: String, ruleId: String) =
+        "$packUrl|$groupId|$ruleId"
+
+    fun isGroupEnabled(packUrl: String, groupId: String): Boolean =
+        groupKey(packUrl, groupId) !in mutableToggles.value.disabledGroups
+
+    fun setGroupEnabled(packUrl: String, groupId: String, enabled: Boolean) {
+        val key = groupKey(packUrl, groupId)
+        val next = mutableToggles.value.let {
+            it.copy(
+                disabledGroups = if (enabled) it.disabledGroups - key
+                else it.disabledGroups + key,
+            )
+        }
+        saveToggles(next)
+    }
+
+    fun isRuleEnabled(rule: MediaBadgeRule): Boolean =
+        ruleKey(rule.packUrl, rule.groupId, rule.id) !in mutableToggles.value.disabledRules
+
+    fun setRuleEnabled(rule: MediaBadgeRule, enabled: Boolean) {
+        val key = ruleKey(rule.packUrl, rule.groupId, rule.id)
+        val next = mutableToggles.value.let {
+            it.copy(
+                disabledRules = if (enabled) it.disabledRules - key
+                else it.disabledRules + key,
+            )
+        }
+        saveToggles(next)
+    }
+
+    fun isGroupPinned(packUrl: String, groupId: String): Boolean =
+        groupKey(packUrl, groupId) in mutableToggles.value.pinnedGroups
+
+    fun setGroupPinned(packUrl: String, groupId: String, pinned: Boolean) {
+        val key = groupKey(packUrl, groupId)
+        val next = mutableToggles.value.let {
+            it.copy(
+                pinnedGroups = if (pinned) {
+                    listOf(key) + it.pinnedGroups.filter { pinnedKey -> pinnedKey != key }
+                } else {
+                    it.pinnedGroups.filter { pinnedKey -> pinnedKey != key }
+                },
+            )
+        }
+        saveToggles(next)
+    }
+
+    private fun loadToggles(): MediaBadgeToggles = try {
+        MediaBadgeToggles(
+            disabledGroups = parseStringArray(
+                KV.get(KVKeys.MEDIA_BADGES_DISABLED_GROUPS, ""),
+            ).toSet(),
+            disabledRules = parseStringArray(
+                KV.get(KVKeys.MEDIA_BADGES_DISABLED_RULES, ""),
+            ).toSet(),
+            pinnedGroups = parseStringArray(
+                KV.get(KVKeys.MEDIA_BADGES_PINNED_GROUPS, ""),
+            ),
+        )
+    } catch (e: Exception) {
+        MediaBadgeToggles()
+    }
+
+    private fun saveToggles(value: MediaBadgeToggles) {
+        mutableToggles.value = value
+        try {
+            KV.put(
+                KVKeys.MEDIA_BADGES_DISABLED_GROUPS,
+                JSONArray(value.disabledGroups.toList()).toString(),
+            )
+            KV.put(
+                KVKeys.MEDIA_BADGES_DISABLED_RULES,
+                JSONArray(value.disabledRules.toList()).toString(),
+            )
+            KV.put(
+                KVKeys.MEDIA_BADGES_PINNED_GROUPS,
+                JSONArray(value.pinnedGroups).toString(),
+            )
+        } catch (e: Exception) {
+            // KV 未就绪时只保留内存状态
+        }
+    }
+
+    private fun parseStringArray(raw: String): List<String> {
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            (0 until array.length()).mapNotNull { index ->
+                array.optString(index).takeIf { it.isNotBlank() }
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    // ---- 自定义徽章源（同步到商店的列表） ----
+
+    private val mutableCustomShop = MutableStateFlow(loadCustomShop())
+    val customShopFlow: StateFlow<List<MediaBadgeShopPack>> = mutableCustomShop
+
+    /** 把自定义地址同步到商店列表（持久化，商店页会出现这一条）。 */
+    fun addCustomShop(url: String): Result<MediaBadgeShopPack> {
+        val cleanUrl = url.trim()
+        if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
+            return Result.failure(IllegalArgumentException("地址要以 http:// 或 https:// 开头"))
+        }
+        if (SHOP_PACKS.any { it.url == cleanUrl }) {
+            return Result.failure(IllegalStateException("这个包商店里已经有了"))
+        }
+        mutableCustomShop.value.firstOrNull { it.url == cleanUrl }?.let {
+            return Result.success(it)
+        }
+        val entry = MediaBadgeShopPack(
+            name = deriveNameFromUrl(cleanUrl),
+            url = cleanUrl,
+            description = "自定义徽章源",
+            ruleCount = 0,
+            groupCount = 0,
+        )
+        saveCustomShop(mutableCustomShop.value + entry)
+        return Result.success(entry)
+    }
+
+    fun removeCustomShop(url: String) {
+        saveCustomShop(mutableCustomShop.value.filter { it.url != url })
+    }
+
+    /** 移除自定义目录：清掉全部自定义商店条目（已安装的包不受影响）。 */
+    fun clearCustomShop() {
+        saveCustomShop(emptyList())
+    }
+
+    private fun loadCustomShop(): List<MediaBadgeShopPack> = try {
+        val raw = KV.get(KVKeys.MEDIA_BADGES_CUSTOM_SHOP, "")
+        if (raw.isBlank()) {
+            emptyList()
+        } else {
+            val array = JSONArray(raw)
+            (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                val url = item.optString("url")
+                if (url.isBlank()) return@mapNotNull null
+                MediaBadgeShopPack(
+                    name = item.optString("name").ifBlank { deriveNameFromUrl(url) },
+                    url = url,
+                    description = item.optString("description").ifBlank { "自定义徽章源" },
+                    ruleCount = item.optInt("ruleCount", 0),
+                    groupCount = item.optInt("groupCount", 0),
+                )
+            }
+        }
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    private fun saveCustomShop(list: List<MediaBadgeShopPack>) {
+        mutableCustomShop.value = list
+        try {
+            val array = JSONArray()
+            list.forEach { entry ->
+                array.put(
+                    JSONObject()
+                        .put("name", entry.name)
+                        .put("url", entry.url)
+                        .put("description", entry.description)
+                        .put("ruleCount", entry.ruleCount)
+                        .put("groupCount", entry.groupCount),
+                )
+            }
+            KV.put(KVKeys.MEDIA_BADGES_CUSTOM_SHOP, array.toString())
+        } catch (e: Exception) {
+            // KV 未就绪时只保留内存状态
+        }
+    }
+
+    // ---- 匹配 ----
 
     /** 编译好的正则缓存（pattern -> Regex，坏正则存 null 跳过）。 */
     private val regexCache = HashMap<String, Regex?>()
@@ -75,49 +574,227 @@ object MediaBadges {
             } catch (e: Exception) {
                 null
             }
-            if (regexCache.size > 6000) regexCache.clear()
+            if (regexCache.size > 8000) regexCache.clear()
             regexCache[pattern] = compiled
             compiled
         }
     }
 
     /**
-     * 按资源名匹配徽章：只查启用中的包，命中按包内顺序返回，
-     * 同名/同图去重，最多 [limit] 个。总开关关或无包时返回空。
+     * 按资源名匹配徽章：默认只用当前包，保证一排徽章同一种外观风格，
+     * 不把 Glass/Pixel/Monster 等不同包的徽章混在一排。
+     * 多包匹配开时也以当前包为主：其他包只补当前包没匹配到的类型缺口，
+     * 同名去重保留当前包那枚，尽量不混风格。
+     * 分组/单枚关掉的不出；置顶分组排最前，其余保持包内自然顺序；
+     * 显示18+及发行组关时过滤相关分组/规则。总开关关或无包时返回空。
      */
     fun match(text: String?, limit: Int = 12): List<MediaBadgeRule> {
-        if (!enabled || text.isNullOrBlank()) return emptyList()
+        ensureBuiltin()
+        val currentSettings = mutableSettings.value
+        if (!currentSettings.enabled || text.isNullOrBlank() || limit <= 0) {
+            return emptyList()
+        }
         val target = text.take(MAX_TEXT_LENGTH)
-        val result = ArrayList<MediaBadgeRule>()
-        val seen = HashSet<String>()
+        // 当前包排最前（多包时它决定风格，其他包只补缺口）
+        val current = currentPack()?.takeIf { it.enabled }
+        val packs = if (currentSettings.multiPack) {
+            listOfNotNull(current) +
+                mutablePacks.value.filter { it.enabled && it.url != current?.url }
+        } else {
+            listOfNotNull(current)
+        }
+        if (packs.isEmpty()) return emptyList()
+        val toggles = mutableToggles.value
+        val pinnedRank = toggles.pinnedGroups.withIndex()
+            .associate { (index, key) -> key to index }
+
+        val hits = ArrayList<MatchHit>()
         var scanned = 0
-        for (pack in mutablePacks.value) {
-            if (!pack.enabled) continue
-            for (rule in pack.rules) {
-                if (result.size >= limit || scanned >= MAX_SCAN_RULES) return result
+        packs.forEachIndexed { packIndex, pack ->
+            val groupIndexById = pack.groups.withIndex()
+                .associate { (index, group) -> group.id to index }
+            pack.rules.forEachIndexed { ruleIndex, rule ->
+                if (scanned >= MAX_SCAN_RULES) return@forEachIndexed
                 scanned++
-                val regex = regexOf(rule.pattern) ?: continue
+                if (!currentSettings.showAdultRelease && isAdultOrRelease(rule)) {
+                    return@forEachIndexed
+                }
+                if (groupKey(pack.url, rule.groupId) in toggles.disabledGroups) {
+                    return@forEachIndexed
+                }
+                if (ruleKey(pack.url, rule.groupId, rule.id) in toggles.disabledRules) {
+                    return@forEachIndexed
+                }
+                val regex = regexOf(rule.pattern) ?: return@forEachIndexed
                 val hit = try {
                     regex.containsMatchIn(target)
                 } catch (e: Exception) {
                     false
                 }
-                if (hit && seen.add(rule.name + "|" + rule.imageURL)) {
-                    result.add(rule)
+                if (hit) {
+                    hits.add(
+                        MatchHit(
+                            rule = rule,
+                            pinned = pinnedRank[groupKey(pack.url, rule.groupId)]
+                                ?: Int.MAX_VALUE,
+                            groupRank = groupTypeRank(
+                                rule,
+                                groupIndexById[rule.groupId] ?: Int.MAX_VALUE / 2,
+                            ),
+                            packIndex = packIndex,
+                            ruleIndex = ruleIndex,
+                        ),
+                    )
+                }
+            }
+        }
+        // 多包补缺口：当前包已匹配到的类型，其他包同类型徽章不再进来混风格；
+        // 当前包没匹配到的类型才由其他包补上。
+        val primaryTypes = hits.filter { it.packIndex == 0 }
+            .map { it.groupRank }.toSet()
+        val effectiveHits = if (packs.size > 1) {
+            hits.filter { it.packIndex == 0 || it.groupRank !in primaryTypes }
+        } else {
+            hits
+        }
+        val seen = HashSet<String>()
+        return effectiveHits
+            .sortedWith(
+                compareBy({ it.pinned }, { it.packIndex }, { it.ruleIndex }),
+            )
+            .map { it.rule }
+            .filter { seen.add(it.name.trim().lowercase()) }
+            .take(limit)
+    }
+
+    /** 18+ / 发行组判定：分组名或规则名带相关词（Release Source 是片源组，不算发行组）。 */
+    private fun isAdultOrRelease(rule: MediaBadgeRule): Boolean {
+        val group = rule.groupName.lowercase()
+        val name = rule.name.lowercase()
+        return group.contains("release group") ||
+            group.contains("发行") ||
+            group.contains("adult") ||
+            group.contains("18+") ||
+            name.contains("18+") ||
+            name.contains("adult") ||
+            name.contains("发行组")
+    }
+
+    /**
+     * 徽章类型顺序（同类型归拢排序用）：以徽章包 groups 的分组类型为准，
+     * 不同包的同类分组（Resolution/分辨率、Streaming/流媒体平台等）映射到
+     * 同一序号，多包匹配时同类型徽章排在一起；认不出的分组排后面，
+     * 按它在包内的分组顺序（[groupIndexInPack]）。
+     */
+    fun groupTypeRank(rule: MediaBadgeRule, groupIndexInPack: Int = Int.MAX_VALUE / 2): Int {
+        val group = rule.groupName.lowercase()
+        return when {
+            group.contains("resolution") || group.contains("分辨率") -> 0
+            group.contains("release source") || group == "source" ||
+                group.contains("片源") -> 1
+            group.contains("disc capacity") || group.contains("容量") -> 2
+            group.contains("dynamic range") || group.contains("动态范围") ||
+                group.contains("3d") -> 3
+            group.contains("dolby vision") || group.contains("杜比视界") -> 4
+            group.contains("video codec") || group.contains("视频编码") -> 5
+            group.contains("container") || group.contains("容器") ||
+                group.contains("封装") -> 6
+            group.contains("bit depth") || group.contains("位深") -> 7
+            group.contains("color space") || group.contains("色彩") -> 8
+            group.contains("audio codec") || group.contains("音频编码") -> 9
+            group.contains("audio channel") || group.contains("声道") -> 10
+            group.contains("frame rate") || group.contains("帧率") -> 11
+            group.contains("edition region") || group.contains("地区") -> 18
+            group.contains("edition") || group.contains("imax") ||
+                group.contains("版本") -> 12
+            group.contains("streaming") || group.contains("流媒体") ||
+                group.contains("平台") -> 13
+            group.contains("subtitle format") || group.contains("字幕格式") -> 16
+            group.contains("subtitle mount") || group.contains("字幕挂载") -> 17
+            group.contains("subtitle") || group.contains("字幕") -> 15
+            group.contains("audio language") || group.contains("language") ||
+                group.contains("语言") || group.contains("audio & subs") -> 14
+            group.contains("enhancement") || group.contains("status") ||
+                group.contains("debrid") || group.contains("增强") -> 19
+            group.contains("release group") || group.contains("发行") -> 20
+            group.contains("fansub") || group.contains("字幕组") -> 21
+            group.contains("adult") || group.contains("18+") -> 22
+            else -> 100 + groupIndexInPack.coerceIn(0, 900)
+        }
+    }
+
+    /** 电影公司/平台类徽章（播放页按电影公司图标百分比缩放）。 */
+    fun isStudioRule(rule: MediaBadgeRule): Boolean {
+        val group = rule.groupName.lowercase()
+        if (group.contains("streaming") || group.contains("studio") ||
+            group.contains("公司") || group.contains("厂牌") || group.contains("平台")
+        ) {
+            return true
+        }
+        val name = rule.name.lowercase()
+        return STUDIO_NAMES.any { name == it || name.startsWith("$it ") }
+    }
+
+    private val STUDIO_NAMES = listOf(
+        "netflix", "disney+", "disney", "hbo", "max", "apple tv+", "amazon",
+        "prime video", "hulu", "paramount+", "peacock", "warner", "universal",
+        "columbia", "paramount", "dreamworks", "pixar", "marvel", "a24",
+        "腾讯视频", "爱奇艺", "优酷", "芒果tv", "哔哩哔哩", "bilibili",
+    )
+
+    /**
+     * 徽章预览搜索：在已安装包里按名称/分组名找徽章（空查询=全部）。
+     * 结果按类型分组顺序归拢（同类型相邻），预览页可直接按组展示。
+     */
+    fun searchRules(query: String): List<MediaBadgeRuleHit> {
+        ensureBuiltin()
+        val keyword = query.trim().lowercase()
+        val result = ArrayList<SearchHit>()
+        mutablePacks.value.forEachIndexed { packIndex, pack ->
+            val groupIndexById = pack.groups.withIndex()
+                .associate { (index, group) -> group.id to index }
+            pack.rules.forEachIndexed { ruleIndex, rule ->
+                if (keyword.isEmpty() ||
+                    rule.name.lowercase().contains(keyword) ||
+                    rule.groupName.lowercase().contains(keyword)
+                ) {
+                    result.add(
+                        SearchHit(
+                            hit = MediaBadgeRuleHit(pack.name, pack.url, rule),
+                            groupRank = groupTypeRank(
+                                rule,
+                                groupIndexById[rule.groupId] ?: Int.MAX_VALUE / 2,
+                            ),
+                            packIndex = packIndex,
+                            ruleIndex = ruleIndex,
+                        ),
+                    )
                 }
             }
         }
         return result
+            .sortedWith(compareBy({ it.groupRank }, { it.packIndex }, { it.ruleIndex }))
+            .map { it.hit }
     }
+
+    // ---- 安装/刷新 ----
 
     /**
      * 添加/刷新一个订阅包：拉取 JSON 解析 groups/filters 后缓存。
-     * 成功返回包名与规则数，失败返回错误说明（不抛异常）。
+     * 成功返回包，失败返回错误说明（不抛异常）。
+     * Glass 订阅版在内置版已装时直接返回内置版，不重复装两份。
      */
     suspend fun addPack(url: String, presetName: String? = null): Result<MediaBadgePack> {
+        ensureBuiltin()
         val cleanUrl = url.trim()
+        if (cleanUrl == BUILTIN_URL) return installBuiltin()
         if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
             return Result.failure(IllegalArgumentException("地址要以 http:// 或 https:// 开头"))
+        }
+        if (cleanUrl == GLASS_URL) {
+            mutablePacks.value.firstOrNull { it.url == BUILTIN_URL }?.let {
+                return Result.success(it)
+            }
         }
         val body = withContext(Dispatchers.IO) {
             try {
@@ -146,7 +823,45 @@ object MediaBadges {
             packs.add(pack)
         }
         savePacks(packs, rawJsonByUrl = mapOf(cleanUrl to body))
+        if (mutableSettings.value.currentPackUrl.isBlank()) {
+            updateSettings { it.copy(currentPackUrl = cleanUrl) }
+        }
         return Result.success(packs.first { it.url == cleanUrl })
+    }
+
+    /**
+     * 自动更新：开关开且距上次超 24 小时，后台刷新已装订阅包（内置包不刷）。
+     * 返回成功刷新的包数；没到时间或开关关返回 0。
+     */
+    suspend fun refreshPacksIfNeeded(): Int {
+        ensureBuiltin()
+        if (!mutableSettings.value.autoUpdate) return 0
+        val now = System.currentTimeMillis()
+        val last = try {
+            KV.get(KVKeys.MEDIA_BADGES_LAST_UPDATE, 0L)
+        } catch (e: Exception) {
+            0L
+        }
+        if (last > 0L && now - last < AUTO_UPDATE_INTERVAL_MS) return 0
+        val targets = mutablePacks.value.filter { !it.builtin && it.url != BUILTIN_URL }
+        if (targets.isEmpty()) {
+            try {
+                KV.put(KVKeys.MEDIA_BADGES_LAST_UPDATE, now)
+            } catch (e: Exception) {
+                // 忽略
+            }
+            return 0
+        }
+        var refreshed = 0
+        for (pack in targets) {
+            if (addPack(pack.url, pack.name).isSuccess) refreshed++
+        }
+        try {
+            KV.put(KVKeys.MEDIA_BADGES_LAST_UPDATE, now)
+        } catch (e: Exception) {
+            // 忽略
+        }
+        return refreshed
     }
 
     fun setPackEnabled(url: String, enabled: Boolean) {
@@ -158,16 +873,60 @@ object MediaBadges {
 
     fun removePack(url: String) {
         savePacks(mutablePacks.value.filter { it.url != url })
+        if (url == BUILTIN_URL) {
+            // 用户主动删掉内置包，标记后不再自动塞回（商店可装回）
+            try {
+                KV.put(KVKeys.MEDIA_BADGES_BUILTIN_STATE, "removed")
+            } catch (e: Exception) {
+                // 忽略
+            }
+            builtinChecked = true
+        }
+        if (mutableSettings.value.currentPackUrl == url) {
+            val next = mutablePacks.value.firstOrNull { it.enabled }
+                ?: mutablePacks.value.firstOrNull()
+            updateSettings { it.copy(currentPackUrl = next?.url.orEmpty()) }
+        }
     }
 
-    fun hasPack(url: String): Boolean = mutablePacks.value.any { it.url == url }
+    fun hasPack(url: String): Boolean {
+        ensureBuiltin()
+        return mutablePacks.value.any { it.url == url }
+    }
+
+    /** 商店条目是否已安装（Glass 内置版在也算已安装）。 */
+    fun isShopPackInstalled(entry: MediaBadgeShopPack): Boolean {
+        ensureBuiltin()
+        return if (entry.builtin) {
+            mutablePacks.value.any { it.url == BUILTIN_URL || it.url == entry.url }
+        } else {
+            mutablePacks.value.any { it.url == entry.url }
+        }
+    }
+
+    // ---- 解析 ----
 
     /** 解析徽章包 JSON：只收 isEnabled 不为 false、pattern 与 imageURL 都有的规则。 */
     private fun parsePack(url: String, presetName: String?, body: String): MediaBadgePack {
         val root = JSONObject(body)
-        val groups = root.optJSONArray("groups")
+        val groupsArray = root.optJSONArray("groups")
         val filters = root.optJSONArray("filters")
             ?: throw IllegalArgumentException("no filters")
+        val groups = ArrayList<MediaBadgeGroup>()
+        if (groupsArray != null) {
+            for (i in 0 until groupsArray.length()) {
+                val item = groupsArray.optJSONObject(i) ?: continue
+                val id = item.optString("id")
+                if (id.isBlank()) continue
+                groups.add(
+                    MediaBadgeGroup(
+                        id = id,
+                        name = item.optString("name").ifBlank { id },
+                    ),
+                )
+            }
+        }
+        val groupNames = groups.associate { it.id to it.name }
         val rules = ArrayList<MediaBadgeRule>()
         for (i in 0 until minOf(filters.length(), MAX_RULES_PER_PACK)) {
             val item = filters.optJSONObject(i) ?: continue
@@ -175,22 +934,34 @@ object MediaBadges {
             val pattern = item.optString("pattern").trim()
             val imageURL = item.optString("imageURL").trim()
             if (pattern.isEmpty() || imageURL.isEmpty()) continue
+            val groupId = item.optString("groupId")
             rules.add(
                 MediaBadgeRule(
                     id = item.optString("id").ifBlank { "rule-$i" },
                     name = item.optString("name").ifBlank { "徽章" },
                     pattern = pattern,
                     imageURL = imageURL,
-                    groupId = item.optString("groupId"),
+                    groupId = groupId,
+                    groupName = groupNames[groupId].orEmpty(),
+                    packUrl = url,
                 ),
             )
         }
+        // 包里没声明 groups 时按规则的 groupId 补分组，保证分组开关页有东西
+        val finalGroups = if (groups.isNotEmpty()) {
+            groups
+        } else {
+            rules.map { it.groupId }.filter { it.isNotBlank() }.distinct()
+                .map { MediaBadgeGroup(it, it) }
+        }
         return MediaBadgePack(
             url = url,
-            name = presetName ?: derivePackName(url, groups),
+            name = presetName ?: derivePackName(url, groupsArray),
             enabled = true,
-            groupCount = groups?.length() ?: 0,
+            groupCount = finalGroups.size,
             rules = rules,
+            groups = finalGroups,
+            builtin = url == BUILTIN_URL,
         )
     }
 
@@ -200,16 +971,21 @@ object MediaBadges {
         if (firstGroup.isNotEmpty()) {
             return firstGroup.substringBefore("·").trim().ifBlank { firstGroup }
         }
+        return deriveNameFromUrl(url)
+    }
+
+    private fun deriveNameFromUrl(url: String): String {
         val file = url.substringBefore('?').substringAfterLast('/')
             .removeSuffix(".json").trim()
         return file.ifBlank { "媒体徽章包" }
     }
 
-    // ---- KV 持久化：[{url,name,enabled,json}]，json 为整包原文缓存 ----
+    // ---- KV 持久化：[{url,name,enabled,builtin,json}]，json 为整包原文缓存 ----
+    // 旧格式没有 builtin 字段，按 url 是否内置标识兼容读取，已装包不丢。
 
     private fun loadPacks(): List<MediaBadgePack> {
         val raw = try {
-            KV.get(KEY_PACKS, "")
+            KV.get(KVKeys.MEDIA_BADGES_PACKS, "")
         } catch (e: Exception) {
             ""
         }
@@ -227,7 +1003,12 @@ object MediaBadges {
                 } catch (e: Exception) {
                     continue
                 }
-                packs.add(pack.copy(enabled = item.optBoolean("enabled", true)))
+                packs.add(
+                    pack.copy(
+                        enabled = item.optBoolean("enabled", true),
+                        builtin = item.optBoolean("builtin", url == BUILTIN_URL),
+                    ),
+                )
             }
             packs
         } catch (e: Exception) {
@@ -242,7 +1023,7 @@ object MediaBadges {
         // 未刷新的包沿用 KV 里缓存的原文，避免每次开关都重写规则
         val cachedRaw = HashMap<String, String>()
         try {
-            val old = KV.get(KEY_PACKS, "")
+            val old = KV.get(KVKeys.MEDIA_BADGES_PACKS, "")
             if (old.isNotBlank()) {
                 val array = JSONArray(old)
                 for (i in 0 until array.length()) {
@@ -263,15 +1044,28 @@ object MediaBadges {
                     .put("url", pack.url)
                     .put("name", pack.name)
                     .put("enabled", pack.enabled)
+                    .put("builtin", pack.builtin)
                     .put("json", json),
             )
         }
-        KV.put(KEY_PACKS, array.toString())
+        try {
+            KV.put(KVKeys.MEDIA_BADGES_PACKS, array.toString())
+        } catch (e: Exception) {
+            // KV 未就绪时只保留内存状态
+        }
         mutablePacks.value = packs
     }
 
-    /** 缓存原文丢失时用已解析规则重建一份等价 JSON。 */
+    /** 缓存原文丢失时用已解析规则重建一份等价 JSON（含分组）。 */
     private fun rebuildJson(pack: MediaBadgePack): String {
+        val groups = JSONArray()
+        for (group in pack.groups) {
+            groups.put(
+                JSONObject()
+                    .put("id", group.id)
+                    .put("name", group.name),
+            )
+        }
         val filters = JSONArray()
         for (rule in pack.rules) {
             filters.put(
@@ -284,6 +1078,6 @@ object MediaBadges {
                     .put("isEnabled", true),
             )
         }
-        return JSONObject().put("filters", filters).toString()
+        return JSONObject().put("groups", groups).put("filters", filters).toString()
     }
 }

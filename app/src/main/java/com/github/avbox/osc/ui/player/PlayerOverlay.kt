@@ -15,7 +15,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,7 +41,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.github.avbox.osc.R
 import com.github.avbox.osc.player.state.ParamsChoice
@@ -87,6 +89,18 @@ fun PlayerOverlay(
             fromTop = true,
         ) {
             PlayerTopBar(state, actions)
+        }
+        // 影视徽章独立层：跟随播放控件关时常驻左上角（控制栏隐藏徽章仍在），
+        // 位置固定在顶栏标题行下方不跳；跟随开时本层不渲染、走顶栏内那份。
+        if (!state.previewMode) {
+            PlayerTopMediaBadges(
+                state = state,
+                standalone = true,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(start = playerEdgePadding(), end = playerEdgePadding(), top = 76.dp),
+            )
         }
         PlayerSlideVisibility(
             visible = state.controlsVisible,

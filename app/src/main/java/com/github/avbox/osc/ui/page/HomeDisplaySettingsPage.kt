@@ -1,5 +1,6 @@
 package com.github.avbox.osc.ui.page
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -40,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -55,6 +57,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -78,6 +81,7 @@ import com.github.avbox.osc.ui.components.SettingsCardPosition
 import com.github.avbox.osc.ui.components.SettingsGroup
 import com.github.avbox.osc.ui.components.SettingsOptionMenuRow
 import com.github.avbox.osc.ui.components.SettingsRow
+import com.github.avbox.osc.ui.components.SettingsSliderRow
 import com.github.avbox.osc.ui.components.VodCard
 import com.github.avbox.osc.ui.components.VodCardStyle
 import com.github.avbox.osc.ui.components.SettingsSwitchRow
@@ -86,17 +90,23 @@ import com.github.avbox.osc.ui.settings.UiSettingsState
 import com.github.avbox.osc.util.HistoryHelper
 import com.github.avbox.osc.util.CardPreviewSamples
 import com.github.avbox.osc.util.TmdbImages
+import coil3.SingletonImageLoader
+import coil3.request.ImageRequest
+import com.github.avbox.osc.ui.components.MediaBadgeImage
 import com.github.avbox.osc.ui.components.MediaBadgeRow
 import com.github.avbox.osc.ui.components.PosterEntranceEffect
 import com.github.avbox.osc.ui.components.posterEntrance
 import coil3.compose.AsyncImage
 import com.github.avbox.osc.util.HomeSettings
+import com.github.avbox.osc.util.MediaBadgePack
 import com.github.avbox.osc.util.MediaBadges
 import com.github.avbox.osc.util.SearchSettingsState
 import com.github.avbox.osc.util.KV
 import com.github.avbox.osc.util.KVKeys
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -354,16 +364,32 @@ fun HomeDisplaySettingsScreen(onNavigateBack: () -> Unit) {
  */
 /**
  * 「分级与徽章」独立设置页：影视分级标识 / 点播分级角标 / 角标显示时长 /
- * 评分图标 / 媒体徽章订阅。设置主页入口直达本页，不再跳首页与展示页
- * 靠滚动定位（落点时页顶时评分节、不稳定）。状态与原节同源
- * （HomeSettings / MediaBadges），首页与展示页已移除这三节避免重复。
+ * 评分图标 / 影视徽章。设置主页入口直达本页，不再跳首页与展示页
+ * 靠滚动定位。影视徽章子页（商店/已安装/自定义源/预览/分组开关）在本页内
+ * 切换显示，返回键先回徽章主页、再退出本页。
  */
+private enum class BadgeSubPage(val title: String) {
+    SHOP("徽章商店"),
+    INSTALLED("已安装徽章包"),
+    CUSTOM("自定义徽章源"),
+    PREVIEW("徽章预览"),
+    GROUPS("分组与单枚开关"),
+}
+
 @Composable
 fun RatingBadgesSettingsScreen(onNavigateBack: () -> Unit) {
+    var badgeSubPage by remember { mutableStateOf<BadgeSubPage?>(null) }
+    BackHandler(enabled = badgeSubPage != null) { badgeSubPage = null }
+    // 进徽章设置页：确保内置 Glass 已装；自动更新开且超 24 小时后台刷新订阅包
+    LaunchedEffect(Unit) {
+        MediaBadges.ensureBuiltin()
+        MediaBadges.refreshPacksIfNeeded()
+    }
     AppTopBarScaffold(
         titleContent = {
             Text(
-                text = stringResource(R.string.settings_entry_badges),
+                text = badgeSubPage?.title
+                    ?: stringResource(R.string.settings_entry_badges),
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.onSurface,
             )
@@ -372,7 +398,9 @@ fun RatingBadgesSettingsScreen(onNavigateBack: () -> Unit) {
             TopBarActionBox(
                 R.drawable.ic_arrow_left,
                 stringResource(R.string.common_back),
-                onClick = onNavigateBack,
+                onClick = {
+                    if (badgeSubPage != null) badgeSubPage = null else onNavigateBack()
+                },
             )
         },
     ) { topPad, _ ->
@@ -385,18 +413,27 @@ fun RatingBadgesSettingsScreen(onNavigateBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(28.dp),
         ) {
             Spacer(Modifier.height(topPad - 20.dp))
-            SettingsGroup(title = "分级与徽章") {
-                AgeRatingSettingsSection()
-            }
-            SettingsGroup(title = "评分图标") {
-                RatingIconsSection()
-            }
-            SettingsGroup(title = "媒体徽章") {
-                MediaBadgesSection()
+            val subPage = badgeSubPage
+            if (subPage == null) {
+                SettingsGroup(title = "分级与徽章") {
+                    AgeRatingSettingsSection()
+                }
+                SettingsGroup(title = "评分图标") {
+                    RatingIconsSection()
+                }
+                SettingsGroup(title = "影视徽章") {
+                    MediaBadgesSection(onOpenSubPage = { badgeSubPage = it })
+                }
+            } else {
+                MediaBadgeSubPageContent(
+                    page = subPage,
+                    onOpenSubPage = { badgeSubPage = it },
+                )
             }
         }
     }
 }
+
 
 @Composable
 private fun CategoryStyleSection(
@@ -2088,45 +2125,414 @@ private fun AgeRatingSettingsSection() {
 }
 
 /**
- * 「媒体徽章」一节（影视徽章包）：总开关、已添加包列表（名称/规则数/
- * 启用开关/删除）、添加订阅地址、内置 Obsidian 黑金包一键添加、
- * 效果预览（示例文件名匹配出的徽章图横排）。
- * 详情页按片名/备注/线路名匹配同一批规则显示徽章排。
+ * 「影视徽章」主页（照模板构造）：启用/播放器展示/跟随控件、当前徽章包、
+ * 商店/已安装/自定义源/预览/分组开关入口、多包匹配、18+及发行组、
+ * 大小/电影公司图标/双排/轮播/每页最多、按需下载、自动更新、清空图片缓存。
+ * 内置 Glass 装上就有；默认只用当前包，一排徽章同一种外观风格不混包。
  */
 @Composable
-private fun MediaBadgesSection() {
-    val enabled by MediaBadges.enabledFlow.collectAsStateWithLifecycle()
+private fun MediaBadgesSection(onOpenSubPage: (BadgeSubPage) -> Unit) {
+    val settings by MediaBadges.settingsFlow.collectAsStateWithLifecycle()
     val packs by MediaBadges.packsFlow.collectAsStateWithLifecycle()
+    val customShop by MediaBadges.customShopFlow.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var showAddDialog by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
+    var showCurrentPackDialog by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf<String?>(null) }
+    var cacheSizeText by remember { mutableStateOf("计算中…") }
 
-    fun addPack(url: String, presetName: String? = null) {
-        if (busy) return
-        busy = true
-        statusText = "正在拉取徽章包…"
-        scope.launch {
-            val result = MediaBadges.addPack(url, presetName)
-            busy = false
-            statusText = result.fold(
-                onSuccess = { "已添加「${it.name}」，${it.rules.size} 条规则" },
-                onFailure = { it.message ?: "添加失败" },
+    LaunchedEffect(Unit) {
+        MediaBadges.ensureBuiltin()
+        cacheSizeText = withContext(Dispatchers.IO) {
+            formatBadgeCacheSize(badgeImageCacheSize(context))
+        }
+    }
+
+    val currentPack = remember(packs, settings.currentPackUrl) {
+        MediaBadges.currentPack()
+    }
+
+    SettingsCard(SettingsCardPosition.SINGLE) {
+        SettingsSwitchRow(
+            title = "启用影视徽章",
+            subtitle = "按资源名匹配 4K、HDR、杜比等徽章图",
+            checked = settings.enabled,
+            onCheckedChange = { value ->
+                MediaBadges.updateSettings { it.copy(enabled = value) }
+            },
+        )
+        SettingsSwitchRow(
+            title = "播放器展示",
+            subtitle = "在播放页左上角显示匹配到的徽章",
+            checked = settings.playerShow,
+            onCheckedChange = { value ->
+                MediaBadges.updateSettings { it.copy(playerShow = value) }
+            },
+        )
+        SettingsSwitchRow(
+            title = "跟随播放控件",
+            subtitle = "开：与控制栏同显同隐；关：控制栏隐藏徽章仍显示",
+            checked = settings.followControls,
+            onCheckedChange = { value ->
+                MediaBadges.updateSettings { it.copy(followControls = value) }
+            },
+        )
+        SettingsRow(
+            title = "当前徽章包",
+            subtitle = currentPack?.let {
+                "${it.rules.size} 条规则 · ${it.groupCount} 组" +
+                    if (it.builtin) " · 内置" else ""
+            } ?: "还没安装徽章包，去商店装一个",
+            valueText = currentPack?.name ?: "无",
+            onClick = { showCurrentPackDialog = true },
+        )
+        SettingsRow(
+            title = "徽章商店",
+            subtitle = "Glass、Pixel、Vertigo、Monster、Retro、Obsidian 黑金",
+            valueText = "${MediaBadges.SHOP_PACKS.size + customShop.size} 个包",
+            onClick = { onOpenSubPage(BadgeSubPage.SHOP) },
+        )
+        SettingsRow(
+            title = "已安装徽章包",
+            subtitle = "启用、设为当前、置顶、删除",
+            valueText = "${packs.size} 个",
+            onClick = { onOpenSubPage(BadgeSubPage.INSTALLED) },
+        )
+        SettingsRow(
+            title = "自定义徽章源",
+            subtitle = "粘贴徽章包 JSON 地址，同步到商店或直接安装",
+            valueText = if (customShop.isEmpty()) null else "${customShop.size} 个",
+            onClick = { onOpenSubPage(BadgeSubPage.CUSTOM) },
+        )
+        SettingsRow(
+            title = "徽章预览",
+            subtitle = "搜索查看已安装包的徽章图",
+            onClick = { onOpenSubPage(BadgeSubPage.PREVIEW) },
+        )
+        SettingsSwitchRow(
+            title = "多包匹配",
+            subtitle = "默认关，只用当前包、一排风格一致；打开后其他包只补缺口，可能混风格",
+            checked = settings.multiPack,
+            onCheckedChange = { value ->
+                MediaBadges.updateSettings { it.copy(multiPack = value) }
+            },
+        )
+        SettingsRow(
+            title = "分组与单枚开关",
+            subtitle = "按包开关分组和单枚徽章，置顶分组排前面",
+            onClick = { onOpenSubPage(BadgeSubPage.GROUPS) },
+        )
+        SettingsSwitchRow(
+            title = "显示18+及发行组徽章",
+            subtitle = "关掉后 18+ 和发行组徽章不显示",
+            checked = settings.showAdultRelease,
+            onCheckedChange = { value ->
+                MediaBadges.updateSettings { it.copy(showAdultRelease = value) }
+            },
+        )
+        BadgeSliderRow(
+            title = "播放页徽章大小",
+            value = settings.badgeSizeDp,
+            valueText = "${settings.badgeSizeDp}dp",
+            valueRange = 14f..40f,
+            steps = 25,
+            onChange = { value ->
+                MediaBadges.updateSettings { it.copy(badgeSizeDp = value) }
+            },
+        )
+        BadgeSliderRow(
+            title = "电影公司图标大小",
+            value = settings.studioPercent,
+            valueText = "${settings.studioPercent}%",
+            valueRange = 40f..120f,
+            steps = 15,
+            onChange = { value ->
+                MediaBadges.updateSettings { it.copy(studioPercent = value) }
+            },
+        )
+        SettingsSwitchRow(
+            title = "双排显示",
+            subtitle = "关掉后单排显示，其余进下一页",
+            checked = settings.doubleRow,
+            onCheckedChange = { value ->
+                MediaBadges.updateSettings { it.copy(doubleRow = value) }
+            },
+        )
+        BadgeSliderRow(
+            title = "每排最多",
+            value = settings.perRowMax,
+            valueText = "${settings.perRowMax} 个",
+            valueRange = 3f..16f,
+            steps = 12,
+            onChange = { value ->
+                MediaBadges.updateSettings { it.copy(perRowMax = value) }
+            },
+        )
+        SettingsSwitchRow(
+            title = "自动轮播",
+            subtitle = "徽章多于一页时自动翻页",
+            checked = settings.autoCarousel,
+            onCheckedChange = { value ->
+                MediaBadges.updateSettings { it.copy(autoCarousel = value) }
+            },
+        )
+        BadgeSliderRow(
+            title = "轮播间隔",
+            value = settings.carouselSec,
+            valueText = "${settings.carouselSec} 秒",
+            valueRange = 1f..10f,
+            steps = 8,
+            onChange = { value ->
+                MediaBadges.updateSettings { it.copy(carouselSec = value) }
+            },
+        )
+        BadgeSliderRow(
+            title = "每页最多",
+            value = settings.perPageMax,
+            valueText = "${settings.perPageMax} 个",
+            valueRange = 4f..24f,
+            steps = 19,
+            onChange = { value ->
+                MediaBadges.updateSettings { it.copy(perPageMax = value) }
+            },
+        )
+        SettingsSwitchRow(
+            title = "按需下载",
+            subtitle = "开：徽章图用到才下；关：装包后预下载徽章图",
+            checked = settings.onDemand,
+            onCheckedChange = { value ->
+                MediaBadges.updateSettings { it.copy(onDemand = value) }
+            },
+        )
+        SettingsSwitchRow(
+            title = "自动更新",
+            subtitle = "每天检查一次已装订阅包有没有新版（内置包不刷）",
+            checked = settings.autoUpdate,
+            onCheckedChange = { value ->
+                MediaBadges.updateSettings { it.copy(autoUpdate = value) }
+            },
+        )
+        SettingsRow(
+            title = "清空图片缓存",
+            subtitle = "清掉已下载的徽章图等图片缓存，下次用到重新下",
+            valueText = cacheSizeText,
+            onClick = {
+                scope.launch {
+                    withContext(Dispatchers.IO) { clearBadgeImageCache(context) }
+                    cacheSizeText = formatBadgeCacheSize(0L)
+                    statusText = "图片缓存已清空"
+                }
+            },
+        )
+        statusText?.let { status ->
+            Text(
+                text = status,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
             )
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        SettingsCard(SettingsCardPosition.FIRST) {
-            SettingsSwitchRow(
-                title = "媒体徽章",
-                subtitle = "按资源名匹配 4K、HDR、杜比等徽章图，显示在详情页",
-                checked = enabled,
-                onCheckedChange = { MediaBadges.enabled = it },
-            )
+    if (showCurrentPackDialog) {
+        AlertDialog(
+            onDismissRequest = { showCurrentPackDialog = false },
+            title = { Text("当前徽章包") },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    if (packs.isEmpty()) {
+                        Text(
+                            text = "还没安装徽章包，去徽章商店装一个。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    packs.forEach { pack ->
+                        val isCurrent = pack.url == currentPack?.url
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    MediaBadges.setCurrentPack(pack.url)
+                                    showCurrentPackDialog = false
+                                }
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = pack.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = if (isCurrent) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    text = "${pack.rules.size} 条规则 · ${pack.groupCount} 组" +
+                                        if (pack.builtin) " · 内置" else "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (isCurrent) {
+                                Text(
+                                    text = "当前",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showCurrentPackDialog = false }) { Text("关闭") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun BadgeSliderRow(
+    title: String,
+    value: Int,
+    valueText: String,
+    valueRange: ClosedFloatingPointRange<Float>,
+    steps: Int,
+    onChange: (Int) -> Unit,
+) {
+    SettingsSliderRow(
+        title = title,
+        value = value.toFloat(),
+        valueText = valueText,
+        valueRange = valueRange,
+        steps = steps,
+        onValueChange = { onChange(it.roundToInt()) },
+        onValueChangeFinished = {},
+    )
+}
+
+/** Coil 图片缓存大小（字节），读不到返回 0。 */
+private fun badgeImageCacheSize(context: android.content.Context): Long = try {
+    SingletonImageLoader.get(context).diskCache?.size ?: 0L
+} catch (e: Exception) {
+    0L
+}
+
+/** 真清 Coil 内存+磁盘图片缓存。 */
+private fun clearBadgeImageCache(context: android.content.Context) {
+    try {
+        val loader = SingletonImageLoader.get(context)
+        loader.memoryCache?.clear()
+        loader.diskCache?.clear()
+    } catch (e: Exception) {
+        // 清缓存失败不崩，状态文案由调用处给出
+    }
+}
+
+private fun formatBadgeCacheSize(bytes: Long): String = when {
+    bytes <= 0L -> "0KB"
+    bytes < 1024L * 1024L -> "${(bytes / 1024L).coerceAtLeast(1L)}KB"
+    else -> "%.1fMB".format(bytes / (1024f * 1024f))
+}
+
+/**
+ * 安装一个徽章包（商店/自定义共用）：内置 Glass 读 assets，其余拉订阅地址。
+ * 按需下载关时，装好后把该包徽章图预下载进 Coil 缓存（上限 600 张）。
+ */
+private fun launchBadgeInstall(
+    scope: kotlinx.coroutines.CoroutineScope,
+    context: android.content.Context,
+    url: String,
+    name: String?,
+    builtin: Boolean,
+    setBusy: (Boolean) -> Unit,
+    setStatus: (String) -> Unit,
+) {
+    setBusy(true)
+    setStatus("正在安装徽章包…")
+    scope.launch {
+        val result = if (builtin) {
+            MediaBadges.installBuiltin()
+        } else {
+            MediaBadges.addPack(url, name)
         }
-        packs.forEach { pack ->
-            SettingsCard(SettingsCardPosition.MIDDLE) {
+        setBusy(false)
+        result.fold(
+            onSuccess = { pack ->
+                // 商店/自定义装包即设为当前包，装完直接就是这个风格
+                MediaBadges.setCurrentPack(pack.url)
+                if (!MediaBadges.settings.onDemand) {
+                    val loader = SingletonImageLoader.get(context)
+                    pack.rules.take(600).forEach { rule ->
+                        val request = ImageRequest.Builder(context)
+                            .data(rule.imageURL)
+                            .build()
+                        loader.enqueue(request)
+                    }
+                    setStatus("已安装并设为当前「${pack.name}」，${pack.rules.size} 条规则，徽章图预下载中")
+                } else {
+                    setStatus("已安装并设为当前「${pack.name}」，${pack.rules.size} 条规则")
+                }
+            },
+            onFailure = { setStatus(it.message ?: "安装失败") },
+        )
+    }
+}
+
+@Composable
+private fun MediaBadgeSubPageContent(
+    page: BadgeSubPage,
+    onOpenSubPage: (BadgeSubPage) -> Unit,
+) {
+    when (page) {
+        BadgeSubPage.SHOP -> BadgeShopPage()
+        BadgeSubPage.INSTALLED -> BadgeInstalledPage(onOpenSubPage)
+        BadgeSubPage.CUSTOM -> BadgeCustomPage()
+        BadgeSubPage.PREVIEW -> BadgePreviewPage()
+        BadgeSubPage.GROUPS -> BadgeGroupsPage()
+    }
+}
+
+/** 徽章商店：预置包 + 自定义同步过来的包，点安装真拉取缓存。 */
+@Composable
+private fun BadgeShopPage() {
+    val packs by MediaBadges.packsFlow.collectAsStateWithLifecycle()
+    val customShop by MediaBadges.customShopFlow.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busyUrl by remember { mutableStateOf<String?>(null) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) { MediaBadges.ensureBuiltin() }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(
+            text = "装哪个用哪个，当前包决定一排徽章的风格。Glass 已内置一份，删掉后可在这里装回。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+        (MediaBadges.SHOP_PACKS + customShop).forEach { entry ->
+            // packs 变化时重算已安装状态
+            val installed = remember(packs, entry.url) {
+                MediaBadges.isShopPackInstalled(entry)
+            }
+            val installedLabel = when {
+                !installed -> null
+                entry.builtin && packs.any { it.url == MediaBadges.BUILTIN_URL } -> "已内置"
+                else -> "已安装"
+            }
+            SettingsCard(SettingsCardPosition.SINGLE) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2135,52 +2541,370 @@ private fun MediaBadgesSection() {
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = pack.name,
+                            text = entry.name,
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                         )
                         Text(
-                            text = "${pack.rules.size} 条规则" +
-                                if (pack.groupCount > 0) " · ${pack.groupCount} 组" else "",
+                            text = entry.description,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 2.dp),
                         )
                         Text(
-                            text = "删除",
+                            text = if (entry.ruleCount > 0) {
+                                "${entry.ruleCount} 条规则 · ${entry.groupCount} 组"
+                            } else {
+                                "自定义徽章源 · 安装后显示规则数"
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { MediaBadges.removePack(pack.url) }
-                                .padding(top = 6.dp, end = 8.dp, bottom = 2.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp),
                         )
                     }
-                    Switch(
-                        checked = pack.enabled,
-                        onCheckedChange = { MediaBadges.setPackEnabled(pack.url, it) },
-                    )
+                    TextButton(
+                        onClick = {
+                            launchBadgeInstall(
+                                scope = scope,
+                                context = context,
+                                url = entry.url,
+                                name = entry.name,
+                                builtin = entry.builtin,
+                                setBusy = { busy -> busyUrl = if (busy) entry.url else null },
+                                setStatus = { statusText = it },
+                            )
+                        },
+                        enabled = !installed && busyUrl == null,
+                    ) {
+                        Text(
+                            when {
+                                busyUrl == entry.url -> "安装中…"
+                                installedLabel != null -> installedLabel
+                                else -> "安装"
+                            },
+                        )
+                    }
                 }
             }
         }
-        if (!MediaBadges.hasPack(MediaBadges.OBSIDIAN_URL)) {
-            SettingsCard(SettingsCardPosition.MIDDLE) {
+        statusText?.let { status ->
+            Text(
+                text = status,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+    }
+}
+
+/** 已安装徽章包：当前标记、设为当前、置顶、启用开关、删除。 */
+@Composable
+private fun BadgeInstalledPage(onOpenSubPage: (BadgeSubPage) -> Unit) {
+    val packs by MediaBadges.packsFlow.collectAsStateWithLifecycle()
+    val settings by MediaBadges.settingsFlow.collectAsStateWithLifecycle()
+    var packToDelete by remember { mutableStateOf<MediaBadgePack?>(null) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) { MediaBadges.ensureBuiltin() }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (packs.isEmpty()) {
+            SettingsCard(SettingsCardPosition.SINGLE) {
                 SettingsRow(
-                    title = "添加 Obsidian 黑金徽章包",
-                    subtitle = "内置预置，黑金胶囊风，260 条规则",
-                    onClick = { addPack(MediaBadges.OBSIDIAN_URL, MediaBadges.OBSIDIAN_NAME) },
+                    title = "还没安装徽章包",
+                    subtitle = "去徽章商店装一个，Glass 内置包也在商店里",
+                    onClick = { onOpenSubPage(BadgeSubPage.SHOP) },
                 )
             }
         }
-        SettingsCard(SettingsCardPosition.MIDDLE) {
-            SettingsRow(
-                title = "添加订阅地址",
-                subtitle = "粘贴徽章包 JSON 地址（groups/filters 结构）",
-                onClick = { showAddDialog = true },
+        packs.forEach { pack ->
+            val isCurrent = pack.url == settings.currentPackUrl ||
+                (settings.currentPackUrl.isBlank() && pack.url == MediaBadges.currentPack()?.url)
+            SettingsCard(SettingsCardPosition.SINGLE) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = pack.name + when {
+                                    isCurrent -> " · 当前"
+                                    pack.builtin -> " · 内置"
+                                    else -> ""
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = "${pack.rules.size} 条规则 · ${pack.groupCount} 组" +
+                                    if (pack.builtin) " · 内置包" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                        Switch(
+                            checked = pack.enabled,
+                            onCheckedChange = { MediaBadges.setPackEnabled(pack.url, it) },
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(top = 4.dp),
+                    ) {
+                        TextButton(
+                            onClick = {
+                                MediaBadges.setCurrentPack(pack.url)
+                                statusText = "当前徽章包已换成「${pack.name}」"
+                            },
+                            enabled = !isCurrent,
+                        ) { Text(if (isCurrent) "当前包" else "设为当前") }
+                        TextButton(
+                            onClick = {
+                                MediaBadges.pinPack(pack.url)
+                                statusText = "「${pack.name}」已置顶"
+                            },
+                        ) { Text("置顶") }
+                        TextButton(onClick = { packToDelete = pack }) {
+                            Text(
+                                text = "删除",
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        statusText?.let { status ->
+            Text(
+                text = status,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
-        SettingsCard(SettingsCardPosition.LAST) {
+    }
+
+    packToDelete?.let { pack ->
+        AlertDialog(
+            onDismissRequest = { packToDelete = null },
+            title = { Text("删除徽章包") },
+            text = {
+                Text(
+                    text = if (pack.builtin) {
+                        "删掉内置 Glass？删后不会自动装回，想用时去徽章商店重新安装。"
+                    } else {
+                        "删掉「${pack.name}」？之后可在徽章商店或自定义源重新安装。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        MediaBadges.removePack(pack.url)
+                        statusText = "已删除「${pack.name}」"
+                        packToDelete = null
+                    },
+                ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { packToDelete = null }) { Text("取消") }
+            },
+        )
+    }
+}
+
+/** 自定义徽章源：粘贴 URL，同步到商店 / 直接安装 / 移除自定义目录。 */
+@Composable
+private fun BadgeCustomPage() {
+    val customShop by MediaBadges.customShopFlow.collectAsStateWithLifecycle()
+    val packs by MediaBadges.packsFlow.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var input by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SettingsCard(SettingsCardPosition.SINGLE) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            ) {
+                Text(
+                    text = "徽章包地址",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "粘贴徽章包 JSON 地址（groups/filters 结构）。同步到商店后会出现在商店列表里；直接安装则马上拉取缓存。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    placeholder = { Text("https://…/badges.json") },
+                    singleLine = false,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp),
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(top = 8.dp),
+                ) {
+                    TextButton(
+                        onClick = {
+                            val result = MediaBadges.addCustomShop(input)
+                            statusText = result.fold(
+                                onSuccess = { "已同步到商店：「${it.name}」，去徽章商店安装" },
+                                onFailure = { it.message ?: "同步失败" },
+                            )
+                            if (result.isSuccess) input = ""
+                        },
+                        enabled = input.isNotBlank() && !busy,
+                    ) { Text("同步到商店") }
+                    TextButton(
+                        onClick = {
+                            launchBadgeInstall(
+                                scope = scope,
+                                context = context,
+                                url = input.trim(),
+                                name = null,
+                                builtin = false,
+                                setBusy = { busy = it },
+                                setStatus = { statusText = it },
+                            )
+                        },
+                        enabled = input.isNotBlank() && !busy,
+                    ) { Text("直接安装") }
+                }
+            }
+        }
+
+        if (customShop.isNotEmpty()) {
+            Text(
+                text = "已同步到商店的自定义源",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 4.dp),
+            )
+            customShop.forEach { entry ->
+                val installed = packs.any { it.url == entry.url }
+                SettingsCard(SettingsCardPosition.SINGLE) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = entry.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = entry.url,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                launchBadgeInstall(
+                                    scope = scope,
+                                    context = context,
+                                    url = entry.url,
+                                    name = entry.name,
+                                    builtin = false,
+                                    setBusy = { busy = it },
+                                    setStatus = { statusText = it },
+                                )
+                            },
+                            enabled = !installed && !busy,
+                        ) { Text(if (installed) "已安装" else "安装") }
+                        TextButton(
+                            onClick = {
+                                MediaBadges.removeCustomShop(entry.url)
+                                statusText = "已移除自定义源「${entry.name}」"
+                            },
+                        ) {
+                            Text(
+                                text = "移除",
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
+            }
+            SettingsCard(SettingsCardPosition.SINGLE) {
+                SettingsRow(
+                    title = "移除自定义目录",
+                    subtitle = "清掉全部自定义商店条目，已安装的包不受影响",
+                    onClick = {
+                        MediaBadges.clearCustomShop()
+                        statusText = "自定义目录已移除"
+                    },
+                )
+            }
+        }
+
+        statusText?.let { status ->
+            Text(
+                text = status,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+    }
+}
+
+/**
+ * 徽章预览：示例文件名匹配预览 + 按名称搜索已安装包的徽章。
+ * 列表按类型分组展示，徽章图统一槽位尺寸，加载更多分页。
+ */
+@Composable
+private fun BadgePreviewPage() {
+    val settings by MediaBadges.settingsFlow.collectAsStateWithLifecycle()
+    val packs by MediaBadges.packsFlow.collectAsStateWithLifecycle()
+    val toggles by MediaBadges.togglesFlow.collectAsStateWithLifecycle()
+    var query by remember { mutableStateOf("") }
+    var visibleCount by remember { mutableIntStateOf(60) }
+
+    LaunchedEffect(Unit) { MediaBadges.ensureBuiltin() }
+    LaunchedEffect(query) { visibleCount = 60 }
+
+    val sampleRules = remember(packs, settings, toggles) {
+        MediaBadges.match(MediaBadges.PREVIEW_SAMPLE, limit = settings.perPageMax)
+    }
+    val hits = remember(query, packs) { MediaBadges.searchRules(query) }
+    val visibleHits = hits.take(visibleCount)
+    // 按类型分组展示（searchRules 已按类型顺序排好，groupBy 保持顺序）
+    val groupedVisible = remember(visibleHits) {
+        visibleHits.groupBy { MediaBadges.groupTypeRank(it.rule) }
+    }
+    val groupTotals = remember(hits) {
+        hits.groupingBy { MediaBadges.groupTypeRank(it.rule) }.eachCount()
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SettingsCard(SettingsCardPosition.SINGLE) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2197,16 +2921,12 @@ private fun MediaBadgesSection() {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp),
                 )
-                // packs/enabled 变化时重算预览匹配
-                val previewRules = remember(packs, enabled) {
-                    MediaBadges.match(MediaBadges.PREVIEW_SAMPLE)
-                }
-                if (previewRules.isEmpty()) {
+                if (sampleRules.isEmpty()) {
                     Text(
                         text = if (packs.isEmpty()) {
-                            "还没添加徽章包，添加后这里能看到效果"
+                            "还没安装徽章包，装上后这里能看到效果"
                         } else {
-                            "当前启用的包没有匹配到示例文件名的徽章"
+                            "当前包没有匹配到示例文件名的徽章"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2214,61 +2934,273 @@ private fun MediaBadgesSection() {
                     )
                 } else {
                     MediaBadgeRow(
-                        rules = previewRules,
-                        badgeHeight = 26.dp,
-                        modifier = Modifier.padding(top = 10.dp),
-                    )
-                }
-                statusText?.let { status ->
-                    Text(
-                        text = status,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        rules = sampleRules,
+                        badgeHeight = settings.badgeSizeDp.dp,
+                        doubleRow = settings.doubleRow,
+                        perRowMax = settings.perRowMax,
+                        perPageMax = settings.perPageMax,
+                        autoCarousel = settings.autoCarousel,
+                        carouselSec = settings.carouselSec,
+                        studioPercent = settings.studioPercent,
                         modifier = Modifier.padding(top = 10.dp),
                     )
                 }
             }
         }
-    }
 
-    if (showAddDialog) {
-        var input by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showAddDialog = false },
-            title = { Text("添加徽章包订阅") },
-            text = {
-                Column {
-                    Text(
-                        text = "粘贴徽章包 JSON 的订阅地址，拉取后会缓存在本地。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = input,
-                        onValueChange = { input = it },
-                        placeholder = { Text("https://…/badges.json") },
-                        singleLine = false,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 12.dp),
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showAddDialog = false
-                        addPack(input)
-                    },
-                    enabled = input.isNotBlank() && !busy,
-                ) { Text("添加") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddDialog = false }) { Text("取消") }
-            },
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text("搜索徽章名称，如 4K、HDR、杜比") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
         )
+        Text(
+            text = "共 ${hits.size} 枚，已显示 ${visibleHits.size} 枚",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+
+        if (hits.isEmpty()) {
+            Text(
+                text = if (packs.isEmpty()) {
+                    "还没安装徽章包，去徽章商店装一个再来预览"
+                } else {
+                    "没有搜到这个徽章，换个关键词试试"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+
+        groupedVisible.forEach { (rank, groupHits) ->
+            SettingsCard(SettingsCardPosition.SINGLE) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = (groupHits.firstOrNull()?.rule?.groupName
+                            ?.takeIf { it.isNotBlank() } ?: "未分组") +
+                            " · ${groupTotals[rank] ?: groupHits.size} 枚",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    groupHits.forEach { hit ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            // 预览列表同样统一槽位尺寸，大小整齐
+                            MediaBadgeImage(rule = hit.rule, height = 26.dp)
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(start = 12.dp),
+                            ) {
+                                Text(
+                                    text = hit.rule.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = hit.packName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (visibleHits.size < hits.size) {
+            SettingsCard(SettingsCardPosition.SINGLE) {
+                SettingsRow(
+                    title = "加载更多",
+                    subtitle = "还有 ${hits.size - visibleHits.size} 枚",
+                    onClick = { visibleCount += 60 },
+                )
+            }
+        }
     }
 }
+
+/** 分组与单枚开关：选包→分组开关/置顶，点组展开单枚规则开关。 */
+@Composable
+private fun BadgeGroupsPage() {
+    val packs by MediaBadges.packsFlow.collectAsStateWithLifecycle()
+    val toggles by MediaBadges.togglesFlow.collectAsStateWithLifecycle()
+    var selectedPackUrl by remember { mutableStateOf("") }
+    var expandedGroupId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) { MediaBadges.ensureBuiltin() }
+    LaunchedEffect(packs) {
+        if (packs.none { it.url == selectedPackUrl }) {
+            selectedPackUrl = MediaBadges.currentPack()?.url
+                ?: packs.firstOrNull()?.url.orEmpty()
+        }
+    }
+
+    val pack = packs.firstOrNull { it.url == selectedPackUrl }
+        ?: packs.firstOrNull()
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (pack == null) {
+            Text(
+                text = "还没安装徽章包，去徽章商店装一个再来设置分组开关。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+            return@Column
+        }
+
+        // 选包
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            packs.forEach { candidate ->
+                val selected = candidate.url == pack.url
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                        )
+                        .clickable {
+                            selectedPackUrl = candidate.url
+                            expandedGroupId = null
+                        }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = candidate.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = "关掉的分组/单枚徽章不再显示；置顶分组的徽章排在最前面。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+
+        pack.groups.forEach { group ->
+            val groupRules = remember(pack.url, group.id) {
+                pack.rules.filter { it.groupId == group.id }
+            }
+            // toggles 变化时重读开关状态
+            val groupEnabled = remember(toggles, pack.url, group.id) {
+                MediaBadges.isGroupEnabled(pack.url, group.id)
+            }
+            val groupPinned = remember(toggles, pack.url, group.id) {
+                MediaBadges.isGroupPinned(pack.url, group.id)
+            }
+            val expanded = expandedGroupId == group.id
+            SettingsCard(SettingsCardPosition.SINGLE) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    expandedGroupId = if (expanded) null else group.id
+                                }
+                                .padding(vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = group.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = "${groupRules.size} 枚 · 点按${if (expanded) "收起" else "展开"}单枚开关",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                MediaBadges.setGroupPinned(pack.url, group.id, !groupPinned)
+                            },
+                        ) { Text(if (groupPinned) "已置顶" else "置顶") }
+                        Switch(
+                            checked = groupEnabled,
+                            onCheckedChange = {
+                                MediaBadges.setGroupEnabled(pack.url, group.id, it)
+                            },
+                        )
+                    }
+                    if (expanded) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(top = 8.dp),
+                        ) {
+                            if (groupRules.isEmpty()) {
+                                Text(
+                                    text = "这个分组里没有徽章",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            groupRules.forEach { rule ->
+                                val ruleEnabled = MediaBadges.isRuleEnabled(rule)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    MediaBadgeImage(rule = rule, height = 22.dp)
+                                    Text(
+                                        text = rule.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(start = 12.dp),
+                                    )
+                                    Switch(
+                                        checked = ruleEnabled,
+                                        onCheckedChange = {
+                                            MediaBadges.setRuleEnabled(rule, it)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 
 /**
  * 「首页栏目」一节（照模板栏目行）：栏目名 + 第N栏 + 显示开关 + › 进选择视图，

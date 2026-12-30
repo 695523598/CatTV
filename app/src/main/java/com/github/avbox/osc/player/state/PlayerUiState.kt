@@ -98,6 +98,15 @@ class PlayerUiState {
         private set
     var videoQuality: String by mutableStateOf("")
         private set
+
+    /**
+     * 真实流规格词（影视徽章匹配用）：控制器周期刷新时从当前音视频轨
+     * Format 组装（编码/分辨率/帧率/HDR/位深/色域/音频编码/声道/语言），
+     * 拿不到就为空串，不编造。MPV 内核无 Exo Format 时为空，徽章退回
+     * 片名+分辨率派生词匹配。
+     */
+    var streamInfoText: String by mutableStateOf("")
+        private set
     var sysTime: String by mutableStateOf("")
         private set
     var batteryPercent: Int by mutableStateOf(-1)
@@ -504,6 +513,10 @@ class PlayerUiState {
 
     fun updateVideoQuality(value: String) {
         videoQuality = value
+    }
+
+    fun updateStreamInfoText(value: String) {
+        if (streamInfoText != value) streamInfoText = value
     }
 
     fun updateSeekHintText(value: String) {

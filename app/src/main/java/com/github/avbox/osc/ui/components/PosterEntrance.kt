@@ -67,18 +67,25 @@ object PosterEntranceSettings {
  * @param columns 本批列数（横滑分区传可见列数近似值即可）
  * @param playKey 同批标识：同 playKey 的卡片 AUTO 选同一种特效；playKey 变化才重播。
  *                滚动回收重组（同 playKey+index）不重播；index>30 直接落位防滚动卡顿。
+ *                列表页每次打开应传带本次会话的 playKey（如 "chart_xx_" + session），
+ *                否则进程内已播记录命中、第二次点进不播。
+ * @param batchSize 列表页分页批大小（如 20）：>0 时按批内序号播，
+ *                加载更多的新一批（index 20/40/…）也播，不被 index>30 跳过；
+ *                0 为首页横滑旧行为。
  */
 @Composable
 fun Modifier.posterEntrance(
     index: Int,
     columns: Int = 3,
     playKey: Any? = Unit,
+    batchSize: Int = 0,
 ): Modifier = posterEntrance(
     index = index,
     columns = columns,
     effect = PosterEntranceSettings.effect(),
     durationMs = PosterEntranceSettings.durationMs(),
     playKey = playKey,
+    batchSize = batchSize,
 )
 
 /** 海报入场动画（显式特效/时长，设置页预览用临时选中值走这里）。 */
@@ -89,6 +96,7 @@ fun Modifier.posterEntrance(
     effect: PosterEntranceEffect,
     durationMs: Int,
     playKey: Any?,
+    batchSize: Int = 0,
 ): Modifier {
     val resolved = if (effect == PosterEntranceEffect.AUTO) {
         val pool = PosterEntranceEffect.REAL_EFFECTS
@@ -96,12 +104,18 @@ fun Modifier.posterEntrance(
     } else {
         effect
     }
-    // 关闭、或首屏之外的卡片：直接落位不动画（横滑滚到的卡片不再逐张播，防卡顿）
-    if (resolved == PosterEntranceEffect.OFF || index > 30) return this
+    // 列表页分页：按批内序号播，加载更多新一批也播；
+    // 首页横滑（batchSize=0）首屏之外的卡片直接落位防滚动卡顿
+    val batchIndex = if (batchSize > 0) index % batchSize else index
+    if (resolved == PosterEntranceEffect.OFF ||
+        (batchSize <= 0 && index > 30)
+    ) {
+        return this
+    }
 
     val cols = columns.coerceAtLeast(1)
-    val row = index / cols
-    val col = index % cols
+    val row = batchIndex / cols
+    val col = batchIndex % cols
     val totalMs = durationMs.coerceIn(300, 2000)
     // 错峰延迟封顶总时长 25%，单卡动画占 75%，整批总时长约等于 durationMs
     val delayUnits = when (resolved) {
@@ -110,9 +124,9 @@ fun Modifier.posterEntrance(
         // 扇形：中心列先展开，向两侧扩散
         PosterEntranceEffect.FAN -> abs(col - (cols - 1) / 2f) * 2f + row * 0.5f
         // 两侧滑入：左右成对进场
-        PosterEntranceEffect.SIDE_SLIDE -> (index / 2).toFloat()
+        PosterEntranceEffect.SIDE_SLIDE -> (batchIndex / 2).toFloat()
         // 星环/落卡：逐张错峰
-        else -> index.toFloat()
+        else -> batchIndex.toFloat()
     }
     val delayMs = min(delayUnits * totalMs * 0.05f, totalMs * 0.25f).toInt()
     val animMs = (totalMs * 0.75f).toInt().coerceAtLeast(1)
@@ -146,11 +160,11 @@ fun Modifier.posterEntrance(
         when (resolved) {
             PosterEntranceEffect.STAR_RING -> {
                 // 星环汇聚：按黄金角分布在中心环绕位置，旋转着飞入落位
-                val angleRad = Math.toRadians(index * 137.5)
+                val angleRad = Math.toRadians(batchIndex * 137.5)
                 val radiusPx = 130f * unitPx * remain
                 translationX = (cos(angleRad) * radiusPx).toFloat()
                 translationY = (sin(angleRad) * radiusPx * 0.72f).toFloat()
-                rotationZ = remain * if (index % 2 == 0) 36f else -36f
+                rotationZ = remain * if (batchIndex % 2 == 0) 36f else -36f
                 val scale = 0.55f + 0.45f * p
                 scaleX = scale
                 scaleY = scale

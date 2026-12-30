@@ -389,9 +389,9 @@ fun PlayerTopBar(state: PlayerUiState, actions: PlayerActions) {
                     }
                 }
                 }
-                // 媒体徽章排：播放页左上角整行左对齐（顶栏下方、贴左边距），
-                // 严格跟随控制栏显隐——控制栏隐藏徽章一起隐藏，点屏幕唤出控制栏徽章一起出现，
-                // 不另设计时器。预览模式不显示；无匹配徽章不占位。
+                // 媒体徽章排：播放页左上角整行左对齐（顶栏下方、贴左边距）。
+                // 跟随播放控件开时与控制栏同显同隐；关时改走 PlayerOverlay 的
+                // 独立层常驻（本处不渲染，避免两份）。预览模式不显示；无匹配不占位。
                 if (state.controlsVisible && !state.previewMode) {
                     PlayerTopMediaBadges(
                         state = state,
@@ -414,34 +414,112 @@ private fun batteryIcon(state: PlayerUiState): Int = when {
 }
 
 /**
- * 媒体徽章排（播放页左上角）：复用媒体徽章包匹配，匹配文本=片名+集名+线路+
- * 备注+类型+分辨率，拿不到规格词就不显示，不造假。最多 6 个，FlowRow 自动换行，
- * 徽章高 22dp 字不大。显隐由调用处严格绑 controlsVisible（与控制栏同进同出）。
+ * 媒体徽章排（播放页左上角）：复用影视徽章包匹配。匹配文本以真实流规格词
+ * 打头（编码/帧率/HDR/音频/声道，控制器从当前音视频轨组装），再拼实际
+ * 分辨率派生词、播放地址容器扩展名、片名/集名/线路/备注/类型/语言/地区/
+ * 年份/状态等 VodInfo 真实字段，各种类型尽量都出（目标七八枚），
+ * 拿不到的规格不编造。规格词放最前，防匹配文本截断把规格挤掉。
+ * 展示全按影视徽章设置：播放器展示开关、大小、双排/每排最多/每页最多、
+ * 自动轮播分页、电影公司图标百分比。
+ * [standalone]=true 是 PlayerOverlay 的独立层（跟随播放控件关时常驻，
+ * 控制栏隐藏徽章仍在）；false 是顶栏内渲染（跟随开时与控制栏同显同隐）。
  */
 @Composable
-private fun PlayerTopMediaBadges(state: PlayerUiState, modifier: Modifier = Modifier) {
+internal fun PlayerTopMediaBadges(
+    state: PlayerUiState,
+    modifier: Modifier = Modifier,
+    standalone: Boolean = false,
+) {
+    val badgeSettings by MediaBadges.settingsFlow.collectAsState()
+    if (!badgeSettings.enabled || !badgeSettings.playerShow) return
+    if (standalone == badgeSettings.followControls) return
     val vod = state.sessionVod
-    val episodeName = vod?.let {
-        it.seriesMap?.get(it.playFlag)?.getOrNull(it.playIndex)?.name
-    }.orEmpty()
+    val episode = vod?.let {
+        it.seriesMap?.get(it.playFlag)?.getOrNull(it.playIndex)
+    }
+    val episodeName = episode?.name.orEmpty()
+    // 容器只取播放地址扩展名（m3u8=WEB 流、mkv/mp4/ts 等），不拿整条地址匹配防误伤
+    val containerWord = remember(episode?.url) {
+        val ext = episode?.url.orEmpty()
+            .substringBefore('?').substringBefore('#')
+            .substringAfterLast('.', "")
+            .lowercase()
+        when (ext) {
+            "m3u8" -> "WEB"
+            "mkv", "mp4", "m4v", "m2ts", "ts", "mov", "webm", "avi", "flv", "iso", "strm" -> ext
+            else -> ""
+        }
+    }
     val packs by MediaBadges.packsFlow.collectAsState()
-    val badgesEnabled by MediaBadges.enabledFlow.collectAsState()
+    val toggles by MediaBadges.togglesFlow.collectAsState()
+    val pageSize = if (badgeSettings.doubleRow) {
+        minOf(badgeSettings.perPageMax, badgeSettings.perRowMax * 2)
+    } else {
+        minOf(badgeSettings.perPageMax, badgeSettings.perRowMax)
+    }.coerceAtLeast(1)
+    // 轮播时多取几页的量（最多 4 页），不轮播只取一页
+    val matchLimit = if (badgeSettings.autoCarousel) {
+        (pageSize * 4).coerceAtMost(48)
+    } else {
+        pageSize
+    }
     val badgeRules = remember(
-        state.title, episodeName, vod?.playFlag, vod?.note, vod?.type,
-        state.videoSize, state.videoQuality, packs, badgesEnabled,
+        state.streamInfoText, containerWord, state.title, episodeName,
+        vod?.playFlag, vod?.note, vod?.type, vod?.lang, vod?.area, vod?.year,
+        vod?.state, vod?.en, vod?.playNote, vod?.sourceName,
+        state.videoSize, state.videoQuality, state.infoOsdLeft,
+        packs, toggles, badgeSettings,
     ) {
         val text = listOf(
+            // 真实流规格词打头：分辨率/编码/帧率/HDR/音频/声道各种类型都靠它
+            state.streamInfoText,
+            resolutionBadgeWords(state.videoSize, state.videoQuality),
+            containerWord,
             state.title, episodeName, vod?.playFlag.orEmpty(), vod?.note.orEmpty(),
-            vod?.type.orEmpty(), state.videoSize, state.videoQuality,
-        ).joinToString(" ")
-        MediaBadges.match(text, limit = 6)
+            vod?.type.orEmpty(), vod?.lang.orEmpty(), vod?.area.orEmpty(),
+            if ((vod?.year ?: 0) > 0) vod?.year.toString() else "",
+            vod?.state.orEmpty(), vod?.en.orEmpty(), vod?.playNote.orEmpty(),
+            vod?.sourceName.orEmpty(), state.videoSize, state.videoQuality,
+            // 信息面板的视频/音频两行作补充（面板开过才有，重复词无害）
+            state.infoOsdLeft.take(3).joinToString(" ") { it.second },
+        ).filter { it.isNotBlank() }.joinToString(" ")
+        MediaBadges.match(text, limit = matchLimit)
     }
     if (badgeRules.isNotEmpty()) {
         MediaBadgeRow(
             rules = badgeRules,
-            badgeHeight = 22.dp,
+            badgeHeight = badgeSettings.badgeSizeDp.dp,
+            doubleRow = badgeSettings.doubleRow,
+            perRowMax = badgeSettings.perRowMax,
+            perPageMax = badgeSettings.perPageMax,
+            autoCarousel = badgeSettings.autoCarousel,
+            carouselSec = badgeSettings.carouselSec,
+            studioPercent = badgeSettings.studioPercent,
             modifier = modifier,
         )
+    }
+}
+
+/**
+ * 实际分辨率派生规格词：videoSize（如 3840x2160）解析宽高映射到
+ * 2160p/4K、1440p/2K、1080p、720p、576p、480p、360p，让分辨率徽章
+ * 不靠片名带词也必出。宽高任一达标即算（宽银幕 3840x1600 算 4K，
+ * 竖屏 1080x1920 算 1080p）。解析不到退回 videoQuality 原文。
+ */
+private fun resolutionBadgeWords(videoSize: String, videoQuality: String): String {
+    val numbers = Regex("\\d+").findAll(videoSize).map { it.value.toInt() }.toList()
+    if (numbers.size < 2) return videoQuality
+    val width = numbers[0]
+    val height = numbers[1]
+    return when {
+        width >= 3800 || height >= 2100 -> "2160p 4K UHD"
+        width >= 2500 || height >= 1400 -> "1440p 2K QHD"
+        width >= 1900 || height >= 1000 -> "1080p FHD"
+        width >= 1200 || height >= 700 -> "720p HD"
+        height >= 540 -> "576p"
+        height >= 460 -> "480p SD"
+        height > 0 -> "360p"
+        else -> videoQuality
     }
 }
 

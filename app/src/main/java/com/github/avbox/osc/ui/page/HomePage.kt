@@ -273,6 +273,14 @@ fun HomePage(
     // TMDB 就绪状态回前台重读：填完 key 回首页，大海报 TMDB 来源立刻重查
     // （此前只随 heroSource 变化查，无 key 时查空后填 key 也不恢复）
     val heroTmdbReady = rememberTmdbReady()
+    // 进首页即预取添加栏目（平台/榜单/厂牌/动漫/综艺等），不等滑到才查；
+    // 隐藏栏目不预取，异步限并发不阻塞源站分区与看门狗
+    val visibleExtraSectionIds = remember(layoutSections) {
+        layoutSections.filter { !it.hidden }.map { it.id }.toSet()
+    }
+    LaunchedEffect(visibleExtraSectionIds, heroTmdbReady) {
+        if (heroTmdbReady) prefetchHomeExtraSections(visibleExtraSectionIds)
+    }
     LaunchedEffect(heroSource, immersiveHero, heroTmdbReady) {
         if (!immersiveHero || !heroIsTmdbSource) {
             heroTmdbVideos = emptyList()
