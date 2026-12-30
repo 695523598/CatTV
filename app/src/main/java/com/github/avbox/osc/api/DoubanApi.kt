@@ -16,10 +16,12 @@ import java.util.concurrent.ConcurrentHashMap
  * 2. GET https://movie.douban.com/j/subject_abstract?subject_id=id
  *    返回 {subject: {rate: "9.7", release_year: "1994", ...}}。
  *
- * 匹配从严：标题规范化后与片名（或别名）完全一致，且年份相等
- * （详情页没年份时要求同名结果只有一个），对不上宁可不显示，避免串片。
- * 结果按片名+年份内存缓存（含查不到），避免重复请求触发豆瓣风控。
- * 任何失败（风控要求登录、超时、解析不了）都返回 null 静默不显示。
+ * 匹配放宽（2026-12-30）：主名/别名/英文名及各自清理版（去国语/4K/季集等后缀、
+ * 繁简对齐，复用 TmdbPoster.nameCandidates）依次都试；suggest 结果按标题
+ * 完全一致/包含/相似度打分，年份相等加分、±1 容错、差太多扣分，
+ * 续集数字不一致重扣防串片（沙丘2≠沙丘3），过阈值才取，排前三名依次
+ * 查评分（新片条目可能还没评分，跳过查下一个）。
+ * 失败/风控只记 60 秒负缓存静默不显示，下次进页自动重试，不锁死。
  */
 object DoubanApi {
 
@@ -60,8 +62,17 @@ object DoubanApi {
             return cachedRating(name, year)
         }
         val result = try {
-            lookup(name, year) ?: altName?.takeIf { it.isNotBlank() && it != name }
-                ?.let { lookup(it, year) }
+            // 候选名都试：清理版优先（原名带后缀时 suggest 往往搜不到），
+            // 最多试 5 个防触发风控，查到评分立刻停
+            val candidates = TmdbPoster.nameCandidates(name, altName)
+                .sortedBy { if (it == name || it == altName) 1 else 0 }
+                .take(5)
+            var found: String? = null
+            for (candidate in candidates) {
+                found = lookup(candidate, candidates, year)
+                if (found != null) break
+            }
+            found
         } catch (e: Exception) {
             AppLog.e("DoubanApi", e)
             null
@@ -80,11 +91,14 @@ object DoubanApi {
         return cachedRating(name, year)
     }
 
-    private suspend fun lookup(query: String, year: Int): String? {
+    private suspend fun lookup(query: String, candidates: List<String>, year: Int): String? {
         val suggest = getText(SUGGEST_URL, "q" to query) ?: return null
-        val id = pickSubjectId(suggest, query, year) ?: return null
-        val abstract = getText(ABSTRACT_URL, "subject_id" to id) ?: return null
-        return parseRate(abstract)
+        // 排前三名依次查：第一名是新片条目还没评分时，继续试后面的同名条目
+        for (id in pickSubjectIds(suggest, candidates, year)) {
+            val abstract = getText(ABSTRACT_URL, "subject_id" to id) ?: continue
+            parseRate(abstract)?.let { return it }
+        }
+        return null
     }
 
     private suspend fun getText(url: String, param: Pair<String, String>): String? {
@@ -102,38 +116,109 @@ object DoubanApi {
     }
 
     /**
-     * 从 suggest 结果里挑条目：标题（或副标题）规范化后与查询完全一致，
-     * 且年份相等；详情页年份未知（<=0）时只接受同名结果恰好一个。
+     * 从 suggest 结果里按打分挑条目（最多 3 个 id，分数高在前）：
+     * 标题/副标题与任一候选名规范化后完全一致 100、包含按比例 70~95、
+     * 二元组相似度×85；年份相等 +10、±1 +4、未知 0、差 >1 年 -25；
+     * 续集数字（尾数/罗马数字）不一致 -40 防串片。
+     * 过线规则：有年份时总分 ≥70；年份差 >1 还要求标题完全一致；
+     * 无年份时总分 ≥85 且与第二名拉开 10 分（或完全一致且唯一）。
      */
-    internal fun pickSubjectId(json: String, query: String, year: Int): String? {
+    internal fun pickSubjectIds(json: String, candidates: List<String>, year: Int): List<String> {
         val root = try {
             JsonParser.parseString(json)
         } catch (e: Exception) {
-            return null // 风控时返回的是 HTML 登录提示，不是 JSON
+            return emptyList() // 风控时返回的是 HTML 登录提示，不是 JSON
         }
-        if (!root.isJsonArray) return null
-        val wanted = normalize(query)
-        val matches = root.asJsonArray.mapNotNull { element ->
+        if (!root.isJsonArray) return emptyList()
+        val wanted = candidates.map { TmdbApi.normalizeForMatch(it) }
+            .filter { it.isNotEmpty() }.distinct()
+        if (wanted.isEmpty()) return emptyList()
+        data class Scored(val id: String, val score: Double, val exact: Boolean, val yearDiff: Int)
+        val scored = root.asJsonArray.mapNotNull { element ->
             if (!element.isJsonObject) return@mapNotNull null
             val item = element.asJsonObject
-            val title = item.get("title")?.takeIf { it.isJsonPrimitive }?.asString
-            val subTitle = item.get("sub_title")?.takeIf { it.isJsonPrimitive }?.asString
-            if (normalize(title.orEmpty()) != wanted &&
-                normalize(subTitle.orEmpty()) != wanted
-            ) {
-                return@mapNotNull null
-            }
             val id = item.get("id")?.takeIf { it.isJsonPrimitive }?.asString
                 ?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val titles = listOf("title", "sub_title").mapNotNull { key ->
+                item.get(key)?.takeIf { it.isJsonPrimitive }?.asString
+                    ?.let { TmdbApi.normalizeForMatch(it) }?.takeIf { it.isNotEmpty() }
+            }
+            if (titles.isEmpty()) return@mapNotNull null
+            var best = 0.0
+            var exact = false
+            for (title in titles) {
+                for (want in wanted) {
+                    val score = titleScore(title, want)
+                    if (score > best) best = score
+                    if (title == want) exact = true
+                }
+            }
+            if (best <= 0.0) return@mapNotNull null
+            // 续集数字不一致重扣：沙丘3 不能串到沙丘2
+            val wantSequel = wanted.firstNotNullOfOrNull { sequelNumber(it) }
+            val titleSequel = titles.firstNotNullOfOrNull { sequelNumber(it) }
+            if (wantSequel != null && titleSequel != null && wantSequel != titleSequel) {
+                best -= 40.0
+            }
             val itemYear = item.get("year")?.takeIf { it.isJsonPrimitive }?.asString
-                ?.toIntOrNull() ?: 0
-            id to itemYear
+                ?.filter { it.isDigit() }?.take(4)?.toIntOrNull() ?: 0
+            val yearDiff = if (year > 0 && itemYear > 0) kotlin.math.abs(year - itemYear) else -1
+            best += when {
+                yearDiff == 0 -> 10.0
+                yearDiff == 1 -> 4.0
+                yearDiff > 1 -> -25.0
+                else -> 0.0
+            }
+            Scored(id, best, exact, yearDiff)
+        }.sortedByDescending { it.score }
+        if (scored.isEmpty()) return emptyList()
+        val top = scored.first()
+        val pass = when {
+            year > 0 && top.yearDiff > 1 -> top.exact && top.score >= 70.0
+            year > 0 -> top.score >= 70.0
+            else -> top.score >= 85.0 &&
+                (scored.size == 1 || top.exact && scored[1].score < top.score ||
+                    top.score - scored[1].score >= 10.0)
         }
-        return if (year > 0) {
-            matches.firstOrNull { it.second == year }?.first
-        } else {
-            matches.singleOrNull()?.first
+        if (!pass) return emptyList()
+        // 只保留与第一名同档的候选（差 15 分内），依次试查评分
+        return scored.filter { it.score >= top.score - 15.0 && it.score >= 60.0 }
+            .take(3).map { it.id }
+    }
+
+    /** 标题打分：完全一致 100；包含按长度比 70~95（短标题 <2 字不算包含）；否则二元组相似度×85。 */
+    private fun titleScore(title: String, want: String): Double {
+        if (title == want) return 100.0
+        val shorter = minOf(title.length, want.length)
+        val longer = maxOf(title.length, want.length)
+        if (shorter >= 2 && (title.contains(want) || want.contains(title))) {
+            return 70.0 + 25.0 * shorter / longer
         }
+        return bigramSimilarity(title, want) * 85.0
+    }
+
+    private fun bigramSimilarity(a: String, b: String): Double {
+        if (a.length < 2 || b.length < 2) return if (a == b) 1.0 else 0.0
+        val gramsA = a.windowed(2).toSet()
+        val gramsB = b.windowed(2).toSet()
+        val common = gramsA.intersect(gramsB).size
+        return 2.0 * common / (gramsA.size + gramsB.size)
+    }
+
+    /** 尾部续集数字：阿拉伯数字或罗马数字（II/III/IV/V…），没有返回 null。 */
+    private fun sequelNumber(normalized: String): Int? {
+        val digits = normalized.takeLastWhile { it.isDigit() }
+        if (digits.isNotEmpty() && digits.length < normalized.length) {
+            return digits.toIntOrNull()
+        }
+        val roman = mapOf(
+            "ii" to 2, "iii" to 3, "iv" to 4, "v" to 5,
+            "vi" to 6, "vii" to 7, "viii" to 8, "ix" to 9, "x" to 10,
+        )
+        for ((suffix, value) in roman.entries.sortedByDescending { it.key.length }) {
+            if (normalized.length > suffix.length && normalized.endsWith(suffix)) return value
+        }
+        return null
     }
 
     internal fun parseRate(json: String): String? {

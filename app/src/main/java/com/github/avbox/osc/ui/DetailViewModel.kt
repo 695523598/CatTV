@@ -234,13 +234,15 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
                     ?: return@withTimeoutOrNull MdbListApi.Result(emptyList(), null)
                 hitVote = hit.voteAverage
                 val byTmdb = MdbListApi.ratings(apiKey, hit.mediaType, hit.id)
-                if (byTmdb.ratings.isNotEmpty()) {
+                // 全套都要：缺来源或缺分级时用 IMDb id 兜底补查并合并
+                if (!MdbListApi.missingCore(byTmdb) && byTmdb.ageRating != null) {
                     byTmdb
                 } else {
                     val imdbId = TmdbPoster.resolveImdbId(hit)
                     if (imdbId == null) byTmdb
-                    else MdbListApi.ratingsByImdb(apiKey, imdbId)
-                        .takeIf { it.ratings.isNotEmpty() } ?: byTmdb
+                    else MdbListApi.mergeResults(
+                        byTmdb, MdbListApi.ratingsByImdb(apiKey, imdbId),
+                    )
                 }
             } ?: MdbListApi.Result(emptyList(), null)
             if (mdbRatingsKey != key) return@launch
@@ -251,8 +253,17 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
                     ?: hitVote,
             ) ?: seededRatings.firstOrNull { it.label == "TMDB" }
             if (result.ratings.isNotEmpty()) {
-                _mdbRatings.value = mergeTmdbFallback(result.ratings, fallback)
-                _ageRating.value = result.ageRating
+                // 新结果为准，种子缓存只补新结果缺的来源；分级空时保留种子的，
+                // 任一来源缺失不影响其他来源显示
+                val merged = MdbListApi.mergeResults(
+                    result, MdbListApi.Result(seededRatings, seeded?.ageRating),
+                )
+                _mdbRatings.value = mergeTmdbFallback(merged.ratings, fallback)
+                _ageRating.value = merged.ageRating
+                // 还缺核心来源/分级就清 key，下次进页再补查，不锁死
+                if (MdbListApi.missingCore(merged) || merged.ageRating == null) {
+                    mdbRatingsKey = null
+                }
             } else {
                 // MDBList 查不到/失败：保留种子与 TMDB 保底徽章，不清空；
                 // 清掉 key，下次进详情页重新查（网络恢复后其他评分能补上）
@@ -283,7 +294,14 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
             val rating = withTimeoutOrNull(25_000) {
                 DoubanApi.rating(name, altName, year)
             }
-            if (doubanRatingKey == key && rating != null) _doubanRating.value = rating
+            if (doubanRatingKey == key) {
+                if (rating != null) {
+                    _doubanRating.value = rating
+                } else {
+                    // 查不到/风控：清 key，下次进详情页重试，不锁死
+                    doubanRatingKey = null
+                }
+            }
         }
     }
 

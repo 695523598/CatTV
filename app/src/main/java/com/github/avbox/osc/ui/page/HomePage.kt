@@ -720,6 +720,7 @@ private fun PartitionSection(
             else -> baseWidth
         }
     }
+    val visibleVideos = remember(videos) { videos.filterNot { isJunkHomeVideo(it) } }
     Column(modifier = modifier.padding(vertical = 8.dp)) {
         Row(
             modifier = Modifier
@@ -793,7 +794,7 @@ private fun PartitionSection(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                itemsIndexed(videos) { index, video ->
+                itemsIndexed(visibleVideos) { index, video ->
                     VodCard(
                         video = video,
                         onClick = { onCardClick(video) },
@@ -803,7 +804,7 @@ private fun PartitionSection(
                     )
                 }
                 item(key = "more_$title") {
-                    LaunchedEffect(videos.size) { onLoadMore() }
+                    LaunchedEffect(visibleVideos.size) { onLoadMore() }
                 }
             }
         }
@@ -905,4 +906,19 @@ private fun HomeCapsule(
             )
         }
     }
+}
+
+/** 保守过滤首页垃圾条目：标题全是符号/颜文字，或无海报且标题异常（符号开头、有效字太少）。 */
+private fun isJunkHomeVideo(video: Movie.Video): Boolean {
+    val title = video.name?.trim().orEmpty()
+    if (title.isEmpty()) return true
+    val meaningful = title.count { it.isLetterOrDigit() }
+    if (meaningful == 0) return true
+    val hasPoster = !video.pic.isNullOrBlank()
+    if (!hasPoster) {
+        // 如「\( 'ω')/当配...」：符号开头且有效字 <=3
+        if (!title.first().isLetterOrDigit() && meaningful <= 3) return true
+        if (meaningful <= 1) return true
+    }
+    return false
 }

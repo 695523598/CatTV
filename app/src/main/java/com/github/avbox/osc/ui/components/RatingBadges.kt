@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -39,7 +40,7 @@ import com.github.avbox.osc.util.HomeSettings
 /**
  * 评分徽章行（首页沉浸海报与详情页共用）：渐变小徽章，居中自动换行。
  *
- * 仿参考截图的紧凑排布：分级徽章（年龄段色块 + 白底分级名拼在一起）在最前，
+ * 仿模板图的排布：分级徽章（年龄段色块 + 白底分级名拼在一起）单独一行居中在徽章行正上方，
  * 接着 IMDb 黄底黑字、TMDB 青绿底黑字、豆绿底白字、Trakt 紫色圆对勾、
  * 烂番茄/爆米花用 emoji、MC 绿底白字，徽章后跟加粗数字，尺寸不大不小。
  * 有哪个显示哪个，全部没有时不占位。
@@ -69,26 +70,33 @@ fun RatingBadgesRow(
         }
     } || badges.any { it.label !in knownLabels }
     if (!hasVisible) return
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(metrics.itemSpacing, Alignment.CenterHorizontally),
-        verticalArrangement = Arrangement.spacedBy(metrics.rowSpacing),
+    // 分级标单独一行居中，放在评分徽章行正上方中间（仿模板图），
+    // 徽章多换行时分级仍居中不被挤到边上；隐藏设置照常生效
+    val showAge = !ageRating.isNullOrEmpty() &&
+        HomeSettings.RatingBadgeKind.Age !in hidden
+    Column(
         modifier = modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(metrics.rowSpacing),
     ) {
-        order.forEach { kind ->
-            if (kind in hidden) return@forEach
-            when (kind) {
-                HomeSettings.RatingBadgeKind.Age ->
-                    if (!ageRating.isNullOrEmpty()) {
-                        AgeRatingBadge(ageRating = ageRating, metrics = metrics)
-                    }
-                else -> byLabel[kind.label]?.let { badge ->
+        if (showAge) {
+            AgeRatingBadge(ageRating = ageRating!!, metrics = metrics)
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(metrics.itemSpacing, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(metrics.rowSpacing),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            order.forEach { kind ->
+                if (kind in hidden || kind == HomeSettings.RatingBadgeKind.Age) return@forEach
+                byLabel[kind.label]?.let { badge ->
                     SolidRatingBadge(badge = badge, metrics = metrics)
                 }
             }
-        }
-        // 未知来源（以后新增的评分）不丢，排在最后照常显示
-        badges.filter { it.label !in knownLabels }.forEach { badge ->
-            SolidRatingBadge(badge = badge, metrics = metrics)
+            // 未知来源（以后新增的评分）不丢，排在最后照常显示
+            badges.filter { it.label !in knownLabels }.forEach { badge ->
+                SolidRatingBadge(badge = badge, metrics = metrics)
+            }
         }
     }
 }

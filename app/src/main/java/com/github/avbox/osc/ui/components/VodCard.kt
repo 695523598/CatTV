@@ -20,6 +20,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
@@ -36,7 +40,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.github.avbox.osc.api.RatingLookup
 import com.github.avbox.osc.bean.Movie
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import com.github.avbox.osc.util.HomeSettings
 
 enum class VodCardStyle { Overlay, Stacked }
@@ -806,7 +813,7 @@ private fun TicketStubCard(
                         maxLines = 1,
                     )
                 }
-                val badge = if (showBadge) ratingBadgeText(video.note) else null
+                val badge = if (showBadge) rememberRatingBadgeText(video) else null
                 if (badge != null) {
                     Text(
                         text = badge,
@@ -1731,9 +1738,34 @@ private fun CloseUpCard(
 }
 
 
+private val ratingBadgeSemaphore = Semaphore(3)
+
+/** 源自带评分优先；没有就异步查 TMDB/豆瓣补（限并发、走缓存、不阻塞列表），查不到为 null。 */
+@Composable
+private fun rememberRatingBadgeText(video: Movie.Video): String? {
+    var asyncBadge by remember(video.name, video.en, video.year) { mutableStateOf<String?>(null) }
+    val noteBadge = ratingBadgeText(video.note)
+    LaunchedEffect(video.name, video.en, video.year, noteBadge) {
+        if (noteBadge != null || video.name.isNullOrBlank()) return@LaunchedEffect
+        RatingLookup.cached(video.name, video.en, video.year)?.let { cached ->
+            asyncBadge = cached.badges.firstOrNull { it.label == "TMDB" }?.valueText
+                ?: cached.badges.firstOrNull { it.label.contains("豆") }?.valueText
+                ?: cached.badges.firstOrNull()?.valueText
+            if (asyncBadge != null) return@LaunchedEffect
+        }
+        val result = ratingBadgeSemaphore.withPermit {
+            runCatching { RatingLookup.lookup(video.name, video.en, video.year) }.getOrNull()
+        } ?: return@LaunchedEffect
+        asyncBadge = result.badges.firstOrNull { it.label == "TMDB" }?.valueText
+            ?: result.badges.firstOrNull { it.label.contains("豆") }?.valueText
+            ?: result.badges.firstOrNull()?.valueText
+    }
+    return noteBadge ?: asyncBadge
+}
+
 @Composable
 private fun RatingBadge(video: Movie.Video, modifier: Modifier = Modifier) {
-    val badge = ratingBadgeText(video.note) ?: return
+    val badge = rememberRatingBadgeText(video) ?: return
     Text(
         text = badge,
         style = MaterialTheme.typography.labelMedium,

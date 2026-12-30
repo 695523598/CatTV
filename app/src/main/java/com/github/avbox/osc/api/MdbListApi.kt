@@ -141,11 +141,12 @@ object MdbListApi {
                 "imdb" -> Rating("IMDb", oneDecimal(foldToTen(value)))
                 "tmdb" -> Rating("TMDB", oneDecimal(foldToTen(value)))
                 "trakt" -> Rating("Trakt", oneDecimal(foldToTen(value)))
-                "tomatoes", "rotten", "rottentomatoes", "rt" ->
+                "tomatoes", "rotten", "rottentomatoes", "rt", "rotten_tomatoes" ->
                     Rating("烂番茄", percentText(value))
-                "popcorn", "tomatoesaudience", "audience" ->
+                "popcorn", "tomatoesaudience", "audience", "rottentomatoesaudience",
+                "tomatoes_audience", "rt_audience" ->
                     Rating("爆米花", percentText(value))
-                "metacritic", "meta" -> Rating("MC", value.toInt().toString())
+                "metacritic", "meta" -> Rating("MC", mcText(value))
                 // Letterboxd 参考图没有，不显示
                 else -> continue
             }
@@ -163,9 +164,22 @@ object MdbListApi {
             return null
         }
         if (!root.isJsonObject) return null
-        val parental = root.asJsonObject.get("parental")
-            ?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
-        val age = parental.get("age")?.takeIf { it.isJsonPrimitive } ?: return null
+        val obj = root.asJsonObject
+        // parental 可能是对象或数组；age 也可能叫 rating/certification，
+        // 或直接挂在根上 age_rating，逐个兜底别漏分级
+        val parental = obj.get("parental")?.let { element ->
+            when {
+                element.isJsonObject -> element.asJsonObject
+                element.isJsonArray -> element.asJsonArray
+                    .firstOrNull { it.isJsonObject }?.asJsonObject
+                else -> null
+            }
+        }
+        val age = listOf("age", "rating", "certification").firstNotNullOfOrNull { key ->
+            parental?.get(key)?.takeIf { it.isJsonPrimitive }
+        } ?: listOf("age_rating", "certification").firstNotNullOfOrNull { key ->
+            obj.get(key)?.takeIf { it.isJsonPrimitive }
+        } ?: return null
         val text = if (age.asJsonPrimitive.isNumber) {
             val n = age.asInt
             if (n <= 0) return null
@@ -179,8 +193,33 @@ object MdbListApi {
     // MDBList 的 tmdb/trakt 实际回 0-100（如 79.0），折成 0-10 一位小数（7.9）
     private fun foldToTen(value: Double): Double = if (value > 10.0) value / 10.0 else value
 
-    private fun percentText(value: Double): String =
-        if (value <= 10.0) "${(value * 10).toInt()}%" else "${value.toInt()}%"
+    // 烂番茄/爆米花可能是 0-100、0-10 或 0-1 小数，统一成百分比
+    private fun percentText(value: Double): String = when {
+        value <= 1.0 -> "${(value * 100).toInt()}%"
+        value <= 10.0 -> "${(value * 10).toInt()}%"
+        else -> "${value.toInt()}%"
+    }
+
+    // MC 正常 0-100；偶见 0-10 折算回百分制
+    private fun mcText(value: Double): String =
+        if (value <= 10.0) (value * 10).toInt().toString() else value.toInt().toString()
+
+    /** 全套核心来源标签，缺哪个就值得用 IMDb id 兜底补查一次。 */
+    val CORE_LABELS = listOf("IMDb", "TMDB", "Trakt", "烂番茄", "爆米花", "MC")
+
+    fun missingCore(result: Result): Boolean =
+        CORE_LABELS.any { label -> result.ratings.none { it.label == label } }
+
+    /** 合并两次查询：primary 为准，secondary 只补 primary 缺的来源与分级。 */
+    fun mergeResults(primary: Result, secondary: Result): Result {
+        val byLabel = LinkedHashMap<String, Rating>()
+        primary.ratings.forEach { byLabel[it.label] = it }
+        secondary.ratings.forEach { byLabel.putIfAbsent(it.label, it) }
+        return Result(
+            byLabel.values.sortedBy { CORE_LABELS.indexOf(it.label) },
+            primary.ageRating ?: secondary.ageRating,
+        )
+    }
 
     private fun oneDecimal(value: Double): String =
         String.format(Locale.US, "%.1f", value)

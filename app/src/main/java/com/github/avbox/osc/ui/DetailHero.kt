@@ -549,12 +549,12 @@ private fun DetailHeroInfoBlock(
             .clipToBounds(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // 元信息小字一行居中：⭐评分 | 年份 | 地区 | 类型 | 分级徽章
-        if (ratingText != null || metaTail.isNotEmpty() || !ageRating.isNullOrEmpty()) {
+        // 元信息小字一行居中：⭐评分 | 年份 | 地区 | 类型（分级移到徽章行上方，不重复）
+        if (ratingText != null || metaTail.isNotEmpty()) {
             DetailHeroRatingLine(
                 rating = ratingText,
                 tail = metaTail,
-                ageRating = ageRating,
+                ageRating = null,
                 color = captionColor,
             )
         }
@@ -632,11 +632,11 @@ private fun DetailHeroInfoBlock(
                 flat = flat,
             )
         }
-        // 实色小评分徽章居中一排（与首页共用，分级已在元信息行不重复）
-        if (ratingBadges.isNotEmpty()) {
+        // 分级标居中在评分徽章行正上方（与首页共用同一布置），只有分级也显示
+        if (ratingBadges.isNotEmpty() || !ageRating.isNullOrEmpty()) {
             RatingBadgesRow(
                 badges = ratingBadges,
-                ageRating = null,
+                ageRating = ageRating,
                 modifier = Modifier.padding(top = 10.dp),
             )
         }

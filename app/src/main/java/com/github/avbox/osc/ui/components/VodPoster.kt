@@ -1,6 +1,15 @@
 package com.github.avbox.osc.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,7 +41,10 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.request.transitionFactory
 import coil3.transition.Transition
+import com.github.avbox.osc.api.TmdbPoster
 import com.github.avbox.osc.bean.TMDB_SOURCE_KEY
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import com.github.avbox.osc.bean.TmdbPosterCache
 import com.github.avbox.osc.util.VodImages
 import com.github.avbox.osc.util.TmdbImages
@@ -111,9 +123,14 @@ internal fun posterSeedColor(name: String?): Int {
 
 internal fun posterFirstChar(name: String?): String {
     val text = name?.trim().orEmpty()
-    if (text.isEmpty()) return UnnamedPosterKey
-    return text.take(if (text[0].isHighSurrogate()) 2 else 1)
+    // 跳过符号/颜文字开头，取第一个汉字或字母数字；没有就用占位符
+    val idx = text.indexOfFirst { it.isLetterOrDigit() }
+    if (idx < 0) return UnnamedPosterKey
+    val rest = text.substring(idx)
+    return rest.take(if (rest[0].isHighSurrogate()) 2 else 1)
 }
+
+private val posterResolveSemaphore = Semaphore(4)
 
 @Composable
 internal fun VodPoster(
@@ -141,7 +158,13 @@ internal fun VodPoster(
     // 开启：TMDB 小图优先；关闭：站点封面优先，缺图时才用 TMDB 补。
     val smallPosterScrape by HomeSettings.smallPosterScrapeFlow.collectAsStateWithLifecycle()
     val preferTmdb = preferLarge || smallPosterScrape
+    // 小海报刮削全覆盖：缓存里没有 TMDB 海报时异步现查（限并发、不阻塞列表），
+    // 源图为空/刮削开启时查到直接用；源图加载失败时也用它补。
+    var resolvedTmdbUrl by remember(name, year, altName) { mutableStateOf<String?>(null) }
+    var resolveTried by remember(name, year, altName) { mutableStateOf(false) }
+    val effectiveTmdbUrl = tmdbUrl ?: resolvedTmdbUrl
     var showFallback by remember(pic) { mutableStateOf(false) }
+    var retryCount by remember(pic, name) { mutableStateOf(0) }
     var posterUrl by remember(pic, siteUrl, tmdbUrl, preferTmdb) {
         mutableStateOf(
             if (preferTmdb) {
@@ -150,6 +173,41 @@ internal fun VodPoster(
                 siteUrl?.takeIf { it.isNotEmpty() } ?: tmdbUrl
             },
         )
+    }
+    LaunchedEffect(name, year, altName, pic, preferTmdb, tmdbUrl) {
+        if (!resolveTmdb || name.isNullOrBlank() || sourceKey == TMDB_SOURCE_KEY) return@LaunchedEffect
+        if (tmdbUrl != null || resolvedTmdbUrl != null || resolveTried) return@LaunchedEffect
+        // 源图已有且刮削关时先不查，等源图失败再补（见 onState）；其余情况直接刮
+        if (!preferTmdb && !pic.isNullOrEmpty()) return@LaunchedEffect
+        resolveTried = true
+        val path = posterResolveSemaphore.withPermit {
+            runCatching { TmdbPoster.resolvePoster(name, year, altName) }.getOrNull()
+        }
+        if (!path.isNullOrEmpty()) {
+            resolvedTmdbUrl = tmdbUrlOf(path, size)
+            if (posterUrl.isNullOrEmpty() || preferTmdb || showFallback) {
+                posterUrl = resolvedTmdbUrl
+                showFallback = false
+            }
+        }
+    }
+    // 源图失败后补查 TMDB（刮削关时上面没查的那批）
+    LaunchedEffect(showFallback, name, year, altName) {
+        if (!showFallback || !resolveTmdb || name.isNullOrBlank() || sourceKey == TMDB_SOURCE_KEY) return@LaunchedEffect
+        if (effectiveTmdbUrl != null) {
+            if (posterUrl != effectiveTmdbUrl) { posterUrl = effectiveTmdbUrl; showFallback = false }
+            return@LaunchedEffect
+        }
+        if (resolveTried) return@LaunchedEffect
+        resolveTried = true
+        val path = posterResolveSemaphore.withPermit {
+            runCatching { TmdbPoster.resolvePoster(name, year, altName) }.getOrNull()
+        }
+        if (!path.isNullOrEmpty()) {
+            resolvedTmdbUrl = tmdbUrlOf(path, size)
+            posterUrl = resolvedTmdbUrl
+            showFallback = false
+        }
     }
     val context = LocalPlatformContext.current
     val request = remember(context, posterUrl, preferLarge) {
@@ -185,13 +243,22 @@ internal fun VodPoster(
             onState = { state ->
                 if (state is AsyncImagePainter.State.Error) {
                     val fallback = when {
-                        tmdbUrl != null && posterUrl == tmdbUrl -> siteUrl
+                        effectiveTmdbUrl != null && posterUrl == effectiveTmdbUrl -> siteUrl
                         // 刮削关闭时站点封面加载失败，用 TMDB 补图
-                        !preferTmdb && tmdbUrl != null && posterUrl != tmdbUrl -> tmdbUrl
+                        !preferTmdb && effectiveTmdbUrl != null && posterUrl != effectiveTmdbUrl -> effectiveTmdbUrl
                         posterUrl != pic -> pic
                         else -> null
                     }
-                    if (fallback != null && fallback != posterUrl) posterUrl = fallback else showFallback = true
+                    when {
+                        fallback != null && fallback != posterUrl -> posterUrl = fallback
+                        // 同一地址失败先重试一次（加 cache-buster 参数绕过失败缓存）
+                        retryCount == 0 && !posterUrl.isNullOrEmpty() -> {
+                            retryCount = 1
+                            val u = posterUrl!!
+                            posterUrl = u + if (u.contains('?')) "&_retry=1" else "?_retry=1"
+                        }
+                        else -> showFallback = true
+                    }
                 } else {
                     showFallback = false
                     if (state is AsyncImagePainter.State.Success) onImage?.invoke(state.result.image)
@@ -211,26 +278,56 @@ internal fun tmdbUrlOf(posterPath: String, size: PosterSize): String = when (siz
 
 @Composable
 private fun PosterFallback(name: String?) {
+    val seed = Color(posterSeedColor(name))
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(posterSeedColor(name))),
+            .background(
+                Brush.verticalGradient(
+                    listOf(seed.copy(alpha = 0.85f), seed.copy(alpha = 0.45f), Color.Black.copy(alpha = 0.55f)),
+                ),
+            ),
         contentAlignment = Alignment.Center,
     ) {
-        val charHeight = minOf(maxWidth, maxHeight) * POSTER_CHAR_WIDTH_RATIO
-        val charSize = with(LocalDensity.current) { charHeight.toSp() }
-        Text(
-            text = posterFirstChar(name),
-            style = TextStyle(
-                color = Color.White,
-                fontSize = charSize,
-                lineHeight = charSize,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center,
-                platformStyle = PlatformTextStyle(includeFontPadding = false),
-            ),
-            maxLines = 1,
-            modifier = Modifier.padding(2.dp),
-        )
+        val title = name?.trim().orEmpty().ifEmpty { "未命名" }
+        val titleSize = with(LocalDensity.current) { (minOf(maxWidth, maxHeight) * 0.14f).toSp() }
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(minOf(maxWidth, maxHeight) * 0.28f)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.22f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "▶",
+                    color = Color.White.copy(alpha = 0.9f),
+                    style = TextStyle(
+                        fontSize = titleSize,
+                        lineHeight = titleSize,
+                        textAlign = TextAlign.Center,
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    ),
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = title,
+                style = TextStyle(
+                    color = Color.White,
+                    fontSize = titleSize,
+                    lineHeight = titleSize * 1.25f,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                ),
+                maxLines = 4,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+        }
     }
 }

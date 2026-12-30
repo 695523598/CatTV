@@ -91,10 +91,10 @@ private val HeroTitleSlotHeight = 64.dp
 private val HeroOverviewSlotHeight = 48.dp // 顶部间距 8 + 两行简介 40
 private val HeroDotsSlotHeight = 30.dp // 顶部间距 12 + 点高 6 + 底部留白 12
 
-/** 徽章槽位高度：顶部间距 8 + 预留行数（放大档可能换到 3 行）。 */
+/** 徽章槽位高度：顶部间距 8 + 预留行数（分级单独一行 + 徽章行，放大档徽章可能换到 3 行）。 */
 private fun heroBadgesSlotHeight(scalePercent: Int): Dp {
     val scale = scalePercent / 100f
-    val rows = if (scale > 1.2f) 3 else 2
+    val rows = if (scale > 1.2f) 4 else 3
     return (8f + rows * 18f * scale + (rows - 1) * 4f * scale).dp
 }
 
@@ -287,7 +287,7 @@ fun HeroSpotlight(
 }
 
 /**
- * 海报下部信息区（仿参考截图分布）：艺术字标题 → 分级+评分徽章 → 两行简介，
+ * 海报下部信息区（仿参考截图分布）：艺术字标题 → 分级（居中一行）→ 评分徽章 → 两行简介，
  * 指示点在调用处紧随其后。有 TMDB 官方 logo 就显示艺术字图，没有回退粗体文字标题；
  * 简介优先 TMDB overview，其次源自带 des。三个槽位高度恒定，异步数据只淡入不改布局。
  */

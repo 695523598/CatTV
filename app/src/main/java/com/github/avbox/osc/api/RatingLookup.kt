@@ -83,10 +83,14 @@ object RatingLookup {
         }
     }
 
+    /** 能否落盘：有真徽章就存（离线先显示），但只剩豆瓣+TMDB 保底不存，防锁死。 */
+    private fun persistable(result: Result, apiKey: String): Boolean =
+        result.badges.isNotEmpty() && !(apiKey.isNotEmpty() && result.badges.none {
+            it.label != "豆瓣" && !(result.tmdbFallback && it.label == "TMDB")
+        })
+
     private fun writePersisted(key: String, result: Result, apiKey: String) {
-        // 填了 MDBList key 却只查到豆瓣（MDBList/TMDB 那条失败）时不落盘，
-        // 否则豆瓣单徽章会被缓存 7 天，开 VPN/网络恢复后其他评分也出不来
-        if (result.isEmpty || isIncomplete(result, apiKey)) return
+        if (!persistable(result, apiKey)) return
         try {
             KV.put(
                 PERSIST_PREFIX + key.hashCode(),
@@ -108,7 +112,7 @@ object RatingLookup {
             return if (isIncomplete(hit, apiKey) && retryDue(key)) null else hit
         }
         // 内存没有就读落盘缓存，先显示上次查到的
-        return readPersisted(key)?.takeIf { !isIncomplete(it.result, apiKey) }
+        return readPersisted(key)?.takeIf { persistable(it.result, apiKey) }
             ?.result?.also { cache[key] = it }
     }
 
@@ -119,7 +123,7 @@ object RatingLookup {
         val key = cacheKey(name, altName, year, apiKey)
         cache[key]?.takeIf { !(isIncomplete(it, apiKey) && retryDue(key)) }?.let { return it }
         // 有落盘缓存先返回显示，超过 6 小时在后台刷新一份新的
-        readPersisted(key)?.takeIf { !isIncomplete(it.result, apiKey) }?.let { persisted ->
+        readPersisted(key)?.takeIf { persistable(it.result, apiKey) }?.let { persisted ->
             cache[key] = persisted.result
             if (System.currentTimeMillis() - persisted.at > REFRESH_AFTER_MS) {
                 inFlight.computeIfAbsent(key) {
@@ -160,14 +164,18 @@ object RatingLookup {
                                 MdbListApi.Result(emptyList(), null) to null
                             } else {
                                 val byTmdb = MdbListApi.ratings(apiKey, hit.mediaType, hit.id)
-                                val result = if (byTmdb.ratings.isNotEmpty()) {
+                                // 全套都要：TMDB id 查到一部分、缺来源或缺分级时，
+                                // 再用 IMDb id 兜底补查并合并缺的，缺一不影响其他显示
+                                val result = if (!MdbListApi.missingCore(byTmdb) &&
+                                    byTmdb.ageRating != null
+                                ) {
                                     byTmdb
                                 } else {
-                                    // TMDB id 查不到评分时，用 IMDb id 再兜底查一次
                                     val imdbId = TmdbPoster.resolveImdbId(hit)
                                     if (imdbId == null) byTmdb
-                                    else MdbListApi.ratingsByImdb(apiKey, imdbId)
-                                        .takeIf { it.ratings.isNotEmpty() } ?: byTmdb
+                                    else MdbListApi.mergeResults(
+                                        byTmdb, MdbListApi.ratingsByImdb(apiKey, imdbId),
+                                    )
                                 }
                                 result to hit.voteAverage
                             }
@@ -247,8 +255,13 @@ object RatingLookup {
      */
     private fun isIncomplete(result: Result, apiKey: String): Boolean =
         result.logoPath.isNullOrEmpty() || result.overview.isNullOrBlank() ||
+            // 豆瓣没查到也算不完整：60 秒后重试补豆瓣，不被缓存锁死
+            // （豆瓣自身有 60 秒负缓存，不会连环请求触发风控）
+            result.badges.none { it.label == "豆瓣" } ||
+            // 分级没查到同样重试补（填了 key 才有分级来源）
+            (apiKey.isNotEmpty() && result.ageRating.isNullOrEmpty()) ||
             // 只有豆瓣 + TMDB 保底徽章仍算不完整：MDBList 其他评分没查到，
-            // 60 秒后重试且不落盘，网络恢复后 IMDb/烂番茄等还能补上
+            // 60 秒后重试，网络恢复后 IMDb/烂番茄等还能补上
             (apiKey.isNotEmpty() && result.badges.none {
                 it.label != "豆瓣" && !(result.tmdbFallback && it.label == "TMDB")
             })
