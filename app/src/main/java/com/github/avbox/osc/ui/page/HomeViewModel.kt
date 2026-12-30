@@ -196,7 +196,7 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
                     configReloading = false
                     loadHome()
                 } else if (it is AppBootstrap.Boot.Error) {
-                    // 配置加载失败：停转圈出失败态（弹窗重试/离线由 MainScreen 管），
+                    // 配置加载失败：停转圈出页面内失败态，不弹窗，
                     // 不让 pageLoading 永远 true 把首页盖成黑屏。
                     if (_rec.value.state == PartitionState.Loading) {
                         _rec.value = Rec(PartitionState.Error, emptyList())
@@ -258,6 +258,20 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
         loadingSourceKey = if (home.key.isNullOrEmpty()) null else home.key
         AppLog.i("echo--sort-loadHome: key=${loadingSourceKey} name=${home.name} srcCount=${_sources.value.size}")
         _currentSource.value = home
+        if (_sources.value.isEmpty()) {
+            // 没源（没缓存/配置还没拉到）：直接出空状态页，不转圈等看门狗；
+            // 后台补拉成功发 Ready 会再走 loadHome 补齐
+            _pageLoading.value = false
+            sortsLoaded.value = true
+            _sortLoadFailed.value = false
+            _rec.value = Rec(PartitionState.Empty, emptyList())
+            _partitions.value = emptyList()
+            val staleLoaders = ArrayList(loaders.values)
+            loaders.clear()
+            staleLoaders.forEach { it.release() }
+            loadGeneration++
+            return
+        }
         _pageLoading.value = true
         sortsLoaded.value = false
         _sortLoadFailed.value = false

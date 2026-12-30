@@ -69,11 +69,11 @@ class SpiderLoader {
     suspend fun loadJar(useCache: Boolean, spider: String): String? = suspendCancellableCoroutine { cont ->
         loadJar(useCache, spider, object : ApiConfig.LoadConfigCallback {
             override fun success() {
-                cont.resume(null)
+                if (cont.isActive) cont.resume(null)
             }
 
             override fun error(msg: String?) {
-                cont.resume(msg)
+                if (cont.isActive) cont.resume(msg)
             }
         }, 0, jarLoadEpoch.current())
     }
@@ -294,57 +294,100 @@ class SpiderLoader {
         jarUrl = jarUrl.replace("img+", "")
         AppLog.i("echo-load jar start:" + jarUrl)
         val requestUrl = jarUrl
-        downloadJarAsync(requestUrl, isJarInImg, cache, object : JarDownloadCallback {
-            private fun retryLoad(reason: String): Boolean {
-                if (retryCount >= LOAD_JAR_MAX_RETRY) return false
-                if (isJarLoadStale(epoch)) {
-                    AppLog.debugI("echo-switch: abort stale jar retry")
-                    return false
+        if (retryCount == 0 && cache.exists()) {
+            // 有缓存 jar 先装载可用，后台再下载更新，不堵首页；
+            // md5 不匹配/缓存过期也不等下载，jar 源到位后自动切新版
+            loadJarAsync(cache, object : JarLoadCallback {
+                override fun complete(success: Boolean) {
+                    if (isJarLoadStale(epoch)) {
+                        callback.error(str(R.string.toast_jar_load_failed))
+                        return
+                    }
+                    if (success) {
+                        callback.success()
+                        downloadJarAsync(requestUrl, isJarInImg, cache, object : JarDownloadCallback {
+                            override fun complete(file: File?, error: String?) {
+                                if (file == cache) {
+                                    loadJarAsync(file, object : JarLoadCallback {
+                                        override fun complete(success: Boolean) {
+                                            AppLog.i("echo---jar background update load=" + success)
+                                        }
+                                    }, epoch)
+                                }
+                            }
+                        }, epoch)
+                    } else {
+                        // 缓存 jar 坏了：删掉走正常下载装载
+                        if (cache.exists()) cache.delete()
+                        downloadAndLoadJar(spider, requestUrl, isJarInImg, cache, callback, retryCount, epoch)
+                    }
                 }
-                if (cache.exists() && !cache.delete()) {
-                    AppLog.i("echo---delete bad jar cache failed:" + cache.absolutePath)
-                }
-                AppLog.i("echo---retry load jar reason:" + reason + " url:" + requestUrl + " retry:" + (retryCount + 1))
-                loadJar(false, spider, callback, retryCount + 1, epoch)
-                return true
-            }
+            }, epoch)
+            return
+        }
+        downloadAndLoadJar(spider, requestUrl, isJarInImg, cache, callback, retryCount, epoch)
+    }
 
-            override fun complete(file: File?, error: String?) {
-                if (file == cache) {
-                    loadJarAsync(file, object : JarLoadCallback {
-                        override fun complete(success: Boolean) {
-                            if (success) {
-                                AppLog.i("echo---load-jar-success")
-                                callback.success()
-                            } else {
-                                AppLog.e("echo---jar Loader returned false")
-                                if (retryLoad("loader_false")) return
-                                callback.error(str(R.string.toast_jar_load_failed))
+    private fun downloadAndLoadJar(
+        spider: String,
+        requestUrl: String,
+        isJarInImg: Boolean,
+        cache: File,
+        callback: ApiConfig.LoadConfigCallback,
+        retryCount: Int,
+        epoch: Long,
+    ) {
+            downloadJarAsync(requestUrl, isJarInImg, cache, object : JarDownloadCallback {
+                private fun retryLoad(reason: String): Boolean {
+                    if (retryCount >= LOAD_JAR_MAX_RETRY) return false
+                    if (isJarLoadStale(epoch)) {
+                        AppLog.debugI("echo-switch: abort stale jar retry")
+                        return false
+                    }
+                    if (cache.exists() && !cache.delete()) {
+                        AppLog.i("echo---delete bad jar cache failed:" + cache.absolutePath)
+                    }
+                    AppLog.i("echo---retry load jar reason:" + reason + " url:" + requestUrl + " retry:" + (retryCount + 1))
+                    loadJar(false, spider, callback, retryCount + 1, epoch)
+                    return true
+                }
+
+                override fun complete(file: File?, error: String?) {
+                    if (file == cache) {
+                        loadJarAsync(file, object : JarLoadCallback {
+                            override fun complete(success: Boolean) {
+                                if (success) {
+                                    AppLog.i("echo---load-jar-success")
+                                    callback.success()
+                                } else {
+                                    AppLog.e("echo---jar Loader returned false")
+                                    if (retryLoad("loader_false")) return
+                                    callback.error(str(R.string.toast_jar_load_failed))
+                                }
                             }
-                        }
-                    }, epoch)
-                    return
-                }
-                if (!TextUtils.isEmpty(error)) {
-                    AppLog.i("echo---jar Request failed: " + error)
-                }
-                if (cache.exists()) {
-                    loadJarAsync(cache, object : JarLoadCallback {
-                        override fun complete(success: Boolean) {
-                            if (success) {
-                                callback.success()
-                            } else {
-                                if (retryLoad("request_error")) return
-                                callback.error(str(R.string.toast_network_error))
+                        }, epoch)
+                        return
+                    }
+                    if (!TextUtils.isEmpty(error)) {
+                        AppLog.i("echo---jar Request failed: " + error)
+                    }
+                    if (cache.exists()) {
+                        loadJarAsync(cache, object : JarLoadCallback {
+                            override fun complete(success: Boolean) {
+                                if (success) {
+                                    callback.success()
+                                } else {
+                                    if (retryLoad("request_error")) return
+                                    callback.error(str(R.string.toast_network_error))
+                                }
                             }
-                        }
-                    }, epoch)
-                    return
+                        }, epoch)
+                        return
+                    }
+                    if (retryLoad("request_error")) return
+                    callback.error(str(R.string.toast_network_error))
                 }
-                if (retryLoad("request_error")) return
-                callback.error(str(R.string.toast_network_error))
-            }
-        }, epoch)
+            }, epoch)
     }
 
     fun getCSP(sourceBean: SourceBean): Spider {

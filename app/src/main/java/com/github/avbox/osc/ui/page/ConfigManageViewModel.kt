@@ -372,7 +372,13 @@ class ConfigManageViewModel(
             .any { HistoryHelper.apiLineUrl(it) == url }
 
     private fun switchToVod(item: SubscribeSource) {
-        if (_activeUrl.value == item.url) return
+        if (_activeUrl.value == item.url) {
+            // 同地址但源列表为空（上次没拉到）：点选触发后台重拉，不点不动
+            if (ApiConfig.get().getSourceBeanList().isEmpty()) {
+                AppBootstrap.reloadConfigInBackground()
+            }
+            return
+        }
         val followLive = applyVodSource(item)
         _activeUrl.value = item.url
         if (followLive) {

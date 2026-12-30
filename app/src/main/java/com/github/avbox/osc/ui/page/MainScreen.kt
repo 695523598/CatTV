@@ -52,7 +52,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ShortNavigationBar
 import androidx.compose.material3.ShortNavigationBarItem
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -90,12 +89,10 @@ import com.github.avbox.osc.R
 import com.github.avbox.osc.server.ControlManager
 import com.github.avbox.osc.ui.LivePlayActivity
 import com.github.avbox.osc.ui.SearchActivity
-import com.github.avbox.osc.ui.components.AVBoxAlertDialog
 import com.github.avbox.osc.ui.components.AppWallpaper
 import com.github.avbox.osc.ui.components.LocalWallpaperActive
 import com.github.avbox.osc.util.WallpaperState
 import com.github.avbox.osc.ui.components.LocalTopBarGlassPauseRecording
-import com.github.avbox.osc.ui.components.LocalSheetDismissThen
 import com.github.avbox.osc.ui.components.LocalSheetHost
 import com.github.avbox.osc.ui.components.SheetHost
 import com.github.avbox.osc.ui.components.SheetHostState
@@ -173,35 +170,9 @@ private fun SearchCircleButton(sizeDp: Int, modifier: Modifier = Modifier) {
 @Composable
 fun MainScreen() {
     LaunchedEffect(Unit) { AppBootstrap.start() }
-    val boot by AppBootstrap.state.collectAsState()
-    Box(modifier = Modifier.fillMaxSize()) {
-        MainContent()
-        if (boot is AppBootstrap.Boot.Error) {
-            BootErrorDialog((boot as AppBootstrap.Boot.Error).msg)
-        }
-    }
-}
-
-@Composable
-private fun BootErrorDialog(msg: String) {
-    AVBoxAlertDialog(
-        onDismissRequest = {},
-        dismissible = false,
-        title = { Text(stringResource(R.string.config_load_failed)) },
-        text = { Text(msg) },
-        confirmButton = {
-            val dismissThen = LocalSheetDismissThen.current
-            TextButton(onClick = { dismissThen { AppBootstrap.retry() } }) {
-                Text(stringResource(R.string.common_retry))
-            }
-        },
-        dismissButton = {
-            val dismissThen = LocalSheetDismissThen.current
-            TextButton(onClick = { dismissThen { AppBootstrap.continueOffline() } }) {
-                Text(stringResource(R.string.common_cancel))
-            }
-        },
-    )
+    // 配置加载失败不再弹窗堵人：有缓存进缓存首页，没缓存进空状态页，
+    // 后台补拉成功自动补齐（见 AppBootstrap.startInit）
+    MainContent()
 }
 
 @Composable
