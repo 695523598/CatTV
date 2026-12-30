@@ -145,6 +145,8 @@ fun FloatingNavBar(
     labelFontSp: Int = 11,
     labelBold: Boolean = false,
     labelColorArgb: Int = 0,
+    /** 导航栏自定义背景色，0 = 跟随主题。 */
+    barColorArgb: Int = 0,
     barCrossDp: Int = NavMetrics.BAR_CROSS_DP,
     iconSizeDp: Float = 24f,
     iconSpacingDp: Int = 0,
@@ -159,9 +161,20 @@ fun FloatingNavBar(
     val isHorizontal = axis == NavAxis.Horizontal
 
     val accentColor = MaterialTheme.colorScheme.primary
-    val containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(
-        alpha = if (isBlurEnabled) 0.4f * config.containerAlphaScale else 1f
-    )
+    // 自定义导航栏色：玻璃模式保留半透明质感但带所选色调，实色模式整色。
+    val containerColor = if (barColorArgb != 0) {
+        Color(barColorArgb).copy(
+            alpha = if (isBlurEnabled) {
+                (0.55f * config.containerAlphaScale).coerceIn(0.35f, 0.85f)
+            } else {
+                1f
+            }
+        )
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer.copy(
+            alpha = if (isBlurEnabled) 0.4f * config.containerAlphaScale else 1f
+        )
+    }
 
     val tabsBackdrop = rememberLayerBackdrop()
     val density = LocalDensity.current
@@ -361,6 +374,7 @@ fun FloatingNavBar(
                     labelFontSp = labelFontSp,
                     labelBold = labelBold,
                     labelColorArgb = labelColorArgb,
+                    barColorArgb = barColorArgb,
                     iconSizeDp = iconSizeDp,
                     iconSpacingDp = iconSpacingDp,
                 )
@@ -377,6 +391,7 @@ fun FloatingNavBar(
                     labelFontSp = labelFontSp,
                     labelBold = labelBold,
                     labelColorArgb = labelColorArgb,
+                    barColorArgb = barColorArgb,
                     iconSizeDp = iconSizeDp,
                     iconSpacingDp = iconSpacingDp,
                 )
@@ -512,8 +527,20 @@ fun FloatingNavBar(
                     onDrawSurface = {
                         val progress = if (isBlurEnabled) dampedDragAnimation.pressProgress else 0f
                         drawRect(
-                            if (isLightTheme) Color.Black.copy(0.1f)
-                            else Color.White.copy(0.1f),
+                            if (barColorArgb != 0) {
+                                // 选中胶囊用与栏色对比的深/浅色，保证看得见
+                                if (com.github.avbox.osc.ui.theme.NavCustomState
+                                        .isLightBarColor(barColorArgb)
+                                ) {
+                                    Color.Black.copy(0.14f)
+                                } else {
+                                    Color.White.copy(0.18f)
+                                }
+                            } else if (isLightTheme) {
+                                Color.Black.copy(0.1f)
+                            } else {
+                                Color.White.copy(0.1f)
+                            },
                             alpha = 1f - progress
                         )
                         drawRect(Color.Black.copy(alpha = 0.03f * progress))
@@ -541,6 +568,7 @@ private fun RowScope.NavSlotsRow(
     labelFontSp: Int = 11,
     labelBold: Boolean = false,
     labelColorArgb: Int = 0,
+    barColorArgb: Int = 0,
     iconSizeDp: Float = 24f,
     iconSpacingDp: Int = 0,
 ) {
@@ -557,6 +585,7 @@ private fun RowScope.NavSlotsRow(
                 labelFontSp = labelFontSp,
                 labelBold = labelBold,
                 labelColorArgb = labelColorArgb,
+                barColorArgb = barColorArgb,
                 iconSizeDp = iconSizeDp,
                 modifier = Modifier.fillMaxHeight().weight(1f),
             )
@@ -570,6 +599,7 @@ private fun RowScope.NavSlotsRow(
                 labelFontSp = labelFontSp,
                 labelBold = labelBold,
                 labelColorArgb = labelColorArgb,
+                barColorArgb = barColorArgb,
                 iconSizeDp = iconSizeDp,
                 modifier = Modifier.fillMaxHeight().weight(1f),
             )
@@ -589,6 +619,7 @@ private fun ColumnScope.NavSlotsColumn(
     labelFontSp: Int = 11,
     labelBold: Boolean = false,
     labelColorArgb: Int = 0,
+    barColorArgb: Int = 0,
     iconSizeDp: Float = 24f,
     iconSpacingDp: Int = 0,
 ) {
@@ -605,6 +636,7 @@ private fun ColumnScope.NavSlotsColumn(
                 labelFontSp = labelFontSp,
                 labelBold = labelBold,
                 labelColorArgb = labelColorArgb,
+                barColorArgb = barColorArgb,
                 iconSizeDp = iconSizeDp,
                 modifier = Modifier.fillMaxWidth().height(NavMetrics.SLOT_MAIN_DP.dp),
             )
@@ -618,6 +650,7 @@ private fun ColumnScope.NavSlotsColumn(
                 labelFontSp = labelFontSp,
                 labelBold = labelBold,
                 labelColorArgb = labelColorArgb,
+                barColorArgb = barColorArgb,
                 iconSizeDp = iconSizeDp,
                 modifier = Modifier.fillMaxWidth().height(NavMetrics.SLOT_MAIN_DP.dp),
             )
@@ -636,14 +669,29 @@ private fun NavTabItem(
     labelFontSp: Int = 11,
     labelBold: Boolean = false,
     labelColorArgb: Int = 0,
+    barColorArgb: Int = 0,
     iconSizeDp: Float = 24f,
 ) {
     val scale = LocalNavTabScale.current
     val customColor = if (labelColorArgb != 0) Color(labelColorArgb) else null
-    val iconColor = customColor ?: if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+    // 自定义栏色时图标/文字按栏色深浅自动适配（浅底深字、深底白字），
+    // 未选中降透明度；用户单独设了文字颜色时以文字颜色为准。
+    val onBarColor = if (barColorArgb != 0) {
+        if (com.github.avbox.osc.ui.theme.NavCustomState.isLightBarColor(barColorArgb)) {
+            Color.Black
+        } else {
+            Color.White
+        }
+    } else {
+        null
+    }
+    val iconColor = customColor ?: onBarColor?.let {
+        if (selected) it else it.copy(alpha = 0.65f)
+    } ?: if (selected) MaterialTheme.colorScheme.onSecondaryContainer
     else MaterialTheme.colorScheme.onSurfaceVariant
-    val textColor = customColor ?: if (selected) MaterialTheme.colorScheme.onSecondaryContainer
-    else MaterialTheme.colorScheme.onSurfaceVariant
+    val textColor = customColor ?: onBarColor
+        ?: if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+        else MaterialTheme.colorScheme.onSurfaceVariant
     Column(
         modifier = modifier
             .clip(ContinuousCapsule)

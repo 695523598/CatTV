@@ -295,6 +295,7 @@ fun HeroSpotlight(
 private fun HeroSpotlightCaption(video: Movie.Video, ratings: RatingLookup.Result?) {
     val scalePercent by HomeSettings.ratingBadgeScalePercentFlow.collectAsStateWithLifecycle()
     val artTitle by HomeSettings.artTitleFlow.collectAsStateWithLifecycle()
+    val ageStyle by HomeSettings.ageRatingStyleFlow.collectAsStateWithLifecycle()
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -357,7 +358,9 @@ private fun HeroSpotlightCaption(video: Movie.Video, ratings: RatingLookup.Resul
             contentAlignment = Alignment.TopCenter,
         ) {
             val hasBadges = ratings != null &&
-                (ratings.badges.isNotEmpty() || !ratings.ageRating.isNullOrEmpty())
+                (ratings.badges.isNotEmpty() ||
+                    (!ratings.ageRating.isNullOrEmpty() &&
+                        ageStyle != HomeSettings.AgeRatingStyle.Hidden))
             val badgesAlpha by animateFloatAsState(
                 targetValue = if (hasBadges) 1f else 0f,
                 animationSpec = tween(300),
@@ -388,6 +391,7 @@ private fun HeroSpotlightCaption(video: Movie.Video, ratings: RatingLookup.Resul
                 RatingBadgesRow(
                     badges = ratings!!.badges,
                     ageRating = ratings.ageRating,
+                    mediaType = ratings.mediaType,
                     modifier = Modifier
                         .alpha(badgesAlpha)
                         .padding(start = 16.dp, end = 16.dp),

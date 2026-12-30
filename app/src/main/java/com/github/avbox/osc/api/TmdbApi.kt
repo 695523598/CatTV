@@ -219,7 +219,32 @@ object TmdbApi {
         return builder.toString()
     }
 
+    data class TmdbCompany(val id: Int, val name: String, val originCountry: String)
+
     interface TmdbClient {
+        /** 厂牌页：本周热门（movie/tv）。 */
+        suspend fun trending(
+            apiKey: String,
+            apiBaseUrl: String,
+            mediaType: String,
+        ): List<TmdbSearchHit> = emptyList()
+
+        /** 厂牌页：按公司名现查 TMDB 公司（不内置编造的公司 ID）。 */
+        suspend fun searchCompany(
+            apiKey: String,
+            apiBaseUrl: String,
+            query: String,
+        ): List<TmdbCompany> = emptyList()
+
+        /** 厂牌页：按出品公司 discover，热门排序分页。 */
+        suspend fun discoverByCompany(
+            apiKey: String,
+            apiBaseUrl: String,
+            mediaType: String,
+            companyId: Int,
+            page: Int,
+        ): List<TmdbSearchHit> = emptyList()
+
         suspend fun testApi(apiKey: String, apiBaseUrl: String): Boolean
         suspend fun testImage(imageBaseUrl: String): Boolean
         suspend fun search(apiKey: String, apiBaseUrl: String, query: String): List<TmdbSearchHit>
@@ -398,13 +423,14 @@ object TmdbApi {
         return ranked.first().first
     }
 
-    fun parseSearchHits(json: String): List<TmdbSearchHit> {
+    fun parseSearchHits(json: String, defaultMediaType: String = ""): List<TmdbSearchHit> {
         val root = parseJsonObject(json) ?: return emptyList()
         val results = root.arrayOrNull(RESULTS_KEY) ?: return emptyList()
         return results.mapNotNull { element ->
             if (!element.isJsonObject) return@mapNotNull null
             val item = element.asJsonObject
             val mediaType = item.stringOrNull("media_type").orEmpty()
+                .ifEmpty { defaultMediaType }
             if (mediaType != MEDIA_MOVIE && mediaType != MEDIA_TV) return@mapNotNull null
             val id = item.intOrNull("id") ?: return@mapNotNull null
             val isTv = mediaType == MEDIA_TV
@@ -773,6 +799,74 @@ object TmdbApi {
             val hits = parseSearchHits(text)
             if (hits.isEmpty()) AppLog.i("echo-tmdb empty path=search q=$query body=${text.take(180)}")
             return hits
+        }
+
+        override suspend fun trending(
+            apiKey: String,
+            apiBaseUrl: String,
+            mediaType: String,
+        ): List<TmdbSearchHit> {
+            val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/trending/" + mediaType + "/week"
+            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), authInit(apiKey) {
+                params("language", searchLanguage())
+            })
+            val text = String(response.body, Charsets.UTF_8)
+            if (response.code !in HTTP_SUCCESS_MIN..HTTP_SUCCESS_MAX) {
+                AppLog.i("echo-tmdb http path=trending code=${response.code}")
+                throw HttpException(response.code)
+            }
+            return parseSearchHits(text, mediaType)
+        }
+
+        override suspend fun searchCompany(
+            apiKey: String,
+            apiBaseUrl: String,
+            query: String,
+        ): List<TmdbCompany> {
+            val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/search/company"
+            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), authInit(apiKey) {
+                params("query", query)
+            })
+            val text = String(response.body, Charsets.UTF_8)
+            if (response.code !in HTTP_SUCCESS_MIN..HTTP_SUCCESS_MAX) {
+                AppLog.i("echo-tmdb http path=search-company code=${response.code}")
+                throw HttpException(response.code)
+            }
+            val root = parseJsonObject(text) ?: return emptyList()
+            val results = root.arrayOrNull(RESULTS_KEY) ?: return emptyList()
+            return results.mapNotNull { element ->
+                if (!element.isJsonObject) return@mapNotNull null
+                val item = element.asJsonObject
+                val id = item.intOrNull("id") ?: return@mapNotNull null
+                TmdbCompany(
+                    id = id,
+                    name = item.stringOrNull("name").orEmpty(),
+                    originCountry = item.stringOrNull("origin_country").orEmpty(),
+                )
+            }
+        }
+
+        override suspend fun discoverByCompany(
+            apiKey: String,
+            apiBaseUrl: String,
+            mediaType: String,
+            companyId: Int,
+            page: Int,
+        ): List<TmdbSearchHit> {
+            val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/discover/" + mediaType
+            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), authInit(apiKey) {
+                params("with_companies", companyId.toString())
+                params("sort_by", "popularity.desc")
+                params("include_adult", "false")
+                params("language", searchLanguage())
+                params("page", page.coerceAtLeast(1).toString())
+            })
+            val text = String(response.body, Charsets.UTF_8)
+            if (response.code !in HTTP_SUCCESS_MIN..HTTP_SUCCESS_MAX) {
+                AppLog.i("echo-tmdb http path=discover-company code=${response.code}")
+                throw HttpException(response.code)
+            }
+            return parseSearchHits(text, mediaType)
         }
 
         override suspend fun images(apiKey: String, apiBaseUrl: String, mediaType: String, id: Int): List<String> {

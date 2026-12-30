@@ -24,6 +24,12 @@ data class PlaybackSettingsConfig(
     val exoCacheSizeMb: Int,
     val preloadNextEpisode: Boolean,
     val autoSkipSegments: Boolean,
+    val skipRecognizeOpening: Boolean,
+    val skipRecognizeEnding: Boolean,
+    val skipAutoOpening: Boolean,
+    val skipAutoEnding: Boolean,
+    val skipShowPrompt: Boolean,
+    val skipTvmazeMatch: Boolean,
     val preloadDuration: Int,
     val anime4kEnabled: Boolean,
     val anime4kDeblur: Boolean,
@@ -52,6 +58,12 @@ object PlaybackSettingsState {
         exoCacheSizeMb = KV.get(KVKeys.EXO_CACHE_SIZE_MB, KVKeys.EXO_CACHE_SIZE_MB_DEFAULT),
         preloadNextEpisode = KV.get(KVKeys.PRELOAD_NEXT_EPISODE, false),
         autoSkipSegments = KV.get(KVKeys.AUTO_SKIP_SEGMENTS, KVKeys.AUTO_SKIP_SEGMENTS_DEFAULT),
+        skipRecognizeOpening = KV.get(KVKeys.SKIP_RECOGNIZE_OPENING, true),
+        skipRecognizeEnding = KV.get(KVKeys.SKIP_RECOGNIZE_ENDING, true),
+        skipAutoOpening = KV.get(KVKeys.SKIP_AUTO_OPENING, false),
+        skipAutoEnding = KV.get(KVKeys.SKIP_AUTO_ENDING, false),
+        skipShowPrompt = KV.get(KVKeys.SKIP_SHOW_PROMPT, true),
+        skipTvmazeMatch = KV.get(KVKeys.SKIP_TVMAZE_MATCH, true),
         preloadDuration = KV.get(KVKeys.PRELOAD_DURATION, KVKeys.PRELOAD_DURATION_DEFAULT),
         anime4kEnabled = KV.get(KVKeys.ANIME4K_ENABLED, false),
         anime4kDeblur = KV.get(KVKeys.ANIME4K_DEBLUR, false),
@@ -162,6 +174,48 @@ object PlaybackSettingsState {
         set(value) {
             KV.put(KVKeys.AUTO_SKIP_SEGMENTS, value)
             current = current.copy(autoSkipSegments = value)
+        }
+
+    var skipRecognizeOpening: Boolean
+        get() = current.skipRecognizeOpening
+        set(value) {
+            KV.put(KVKeys.SKIP_RECOGNIZE_OPENING, value)
+            current = current.copy(skipRecognizeOpening = value)
+        }
+
+    var skipRecognizeEnding: Boolean
+        get() = current.skipRecognizeEnding
+        set(value) {
+            KV.put(KVKeys.SKIP_RECOGNIZE_ENDING, value)
+            current = current.copy(skipRecognizeEnding = value)
+        }
+
+    var skipAutoOpening: Boolean
+        get() = current.skipAutoOpening
+        set(value) {
+            KV.put(KVKeys.SKIP_AUTO_OPENING, value)
+            current = current.copy(skipAutoOpening = value)
+        }
+
+    var skipAutoEnding: Boolean
+        get() = current.skipAutoEnding
+        set(value) {
+            KV.put(KVKeys.SKIP_AUTO_ENDING, value)
+            current = current.copy(skipAutoEnding = value)
+        }
+
+    var skipShowPrompt: Boolean
+        get() = current.skipShowPrompt
+        set(value) {
+            KV.put(KVKeys.SKIP_SHOW_PROMPT, value)
+            current = current.copy(skipShowPrompt = value)
+        }
+
+    var skipTvmazeMatch: Boolean
+        get() = current.skipTvmazeMatch
+        set(value) {
+            KV.put(KVKeys.SKIP_TVMAZE_MATCH, value)
+            current = current.copy(skipTvmazeMatch = value)
         }
 
     var preloadDuration: Int

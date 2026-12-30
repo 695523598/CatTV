@@ -239,6 +239,7 @@ internal fun DetailHero(
     val mdbRatings by vm.mdbRatings.collectAsState()
     val doubanRating by vm.doubanRating.collectAsState()
     val ageRating by vm.ageRating.collectAsState()
+    val ageMediaType by vm.ageMediaType.collectAsState()
     val ratingHint by vm.ratingHint.collectAsState()
     // 徽章顺序：IMDb、TMDB、豆瓣、Trakt、烂番茄、爆米花、MC，有哪个显示哪个
     val ratingBadges = buildList {
@@ -328,6 +329,7 @@ internal fun DetailHero(
                     ratingText = ratingText,
                     ratingBadges = ratingBadges,
                     ageRating = ageRating,
+                    ageMediaType = ageMediaType,
                     ratingHint = ratingHint,
                     metaTail = metaTail,
                     qualityText = qualityText,
@@ -425,6 +427,7 @@ internal fun DetailHero(
             ratingText = ratingText,
             ratingBadges = ratingBadges,
             ageRating = ageRating,
+            ageMediaType = ageMediaType,
             ratingHint = ratingHint,
             metaTail = metaTail,
             qualityText = qualityText,
@@ -493,6 +496,7 @@ private fun DetailHeroInfoBlock(
     ratingText: String?,
     ratingBadges: List<MdbListApi.Rating>,
     ageRating: String?,
+    ageMediaType: String? = null,
     ratingHint: String? = null,
     metaTail: String,
     qualityText: String?,
@@ -525,6 +529,7 @@ private fun DetailHeroInfoBlock(
                 rating = ratingText,
                 tail = metaTail,
                 ageRating = ageRating,
+                ageMediaType = ageMediaType,
                 color = captionColor,
             )
         }
@@ -764,7 +769,13 @@ private fun DetailHeroTitleText(title: String, color: Color) {
 /** 元信息小字：⭐评分 | 年份 | 地区 | 类型 | 分级徽章，居中可两行，字不大。 */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun DetailHeroRatingLine(rating: String?, tail: String, ageRating: String?, color: Color) {
+private fun DetailHeroRatingLine(
+    rating: String?,
+    tail: String,
+    ageRating: String?,
+    ageMediaType: String? = null,
+    color: Color,
+) {
     val segments = tail.split(MetaSeparator).map { it.trim() }.filter { it.isNotEmpty() }
     androidx.compose.foundation.layout.FlowRow(
         modifier = Modifier.fillMaxWidth(),
@@ -802,8 +813,10 @@ private fun DetailHeroRatingLine(rating: String?, tail: String, ageRating: Strin
         // 元信息太长时整组一起换行，不留孤零零的「|」；评分图标设置里
         // 隐藏了分级时整组不显示，也不留尾巴分隔符
         val hiddenBadges by HomeSettings.ratingBadgeHiddenFlow.collectAsStateWithLifecycle()
+        val ageStyle by HomeSettings.ageRatingStyleFlow.collectAsStateWithLifecycle()
         if (!ageRating.isNullOrEmpty() &&
-            HomeSettings.RatingBadgeKind.Age !in hiddenBadges
+            HomeSettings.RatingBadgeKind.Age !in hiddenBadges &&
+            ageStyle != HomeSettings.AgeRatingStyle.Hidden
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (rating != null || segments.isNotEmpty()) {
@@ -814,7 +827,7 @@ private fun DetailHeroRatingLine(rating: String?, tail: String, ageRating: Strin
                         maxLines = 1,
                     )
                 }
-                AgeRatingBadge(ageRating = ageRating)
+                AgeRatingBadge(ageRating = ageRating, mediaType = ageMediaType)
             }
         }
     }

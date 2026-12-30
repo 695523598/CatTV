@@ -38,6 +38,8 @@ object RatingLookup {
         val overview: String? = null,
         // TMDB 徽章是否为详情 vote_average 保底（MDBList 无数据时）；旧落盘缓存缺字段为 false
         val tmdbFallback: Boolean = false,
+        // 命中条目媒体类型 movie/show，美国分级样式按电影/剧集映射用；旧缓存缺字段为 null
+        val mediaType: String? = null,
     ) {
         val isEmpty: Boolean
             get() = badges.isEmpty() && ageRating.isNullOrEmpty() &&
@@ -156,12 +158,12 @@ object RatingLookup {
                 // MDBList 结果 + 命中条目自带 vote_average（保底徽章用，不多发请求）
                 val mdbDeferred = async {
                     if (apiKey.isEmpty()) {
-                        MdbListApi.Result(emptyList(), null) to null
+                        Triple(MdbListApi.Result(emptyList(), null), null, null)
                     } else {
                         try {
                             val hit = TmdbPoster.resolveHit(name, year, altName)
                             if (hit == null) {
-                                MdbListApi.Result(emptyList(), null) to null
+                                Triple(MdbListApi.Result(emptyList(), null), null, null)
                             } else {
                                 val byTmdb = MdbListApi.ratings(apiKey, hit.mediaType, hit.id)
                                 // 全套都要：TMDB id 查到一部分、缺来源或缺分级时，
@@ -177,11 +179,11 @@ object RatingLookup {
                                         byTmdb, MdbListApi.ratingsByImdb(apiKey, imdbId, hit.mediaType),
                                     )
                                 }
-                                result to hit.voteAverage
+                                Triple(result, hit.voteAverage, hit.mediaType)
                             }
                         } catch (e: Exception) {
                             AppLog.e("RatingLookup", e)
-                            MdbListApi.Result(emptyList(), null) to null
+                            Triple(MdbListApi.Result(emptyList(), null), null, null)
                         }
                     }
                 }
@@ -212,7 +214,7 @@ object RatingLookup {
                         null
                     }
                 }
-                val (mdb, hitVote) = mdbDeferred.await()
+                val (mdb, hitVote, hitMediaType) = mdbDeferred.await()
                 val douban = doubanDeferred.await()
                 val logoPath = logoDeferred.await()
                 val detail = detailDeferred.await()
@@ -232,7 +234,7 @@ object RatingLookup {
                     douban?.let { add(MdbListApi.Rating("豆瓣", it)) }
                     addAll(mdb.ratings.filter { it.label != "IMDb" && it.label != "TMDB" })
                 }
-                Result(badges, mdb.ageRating, logoPath, overview, fallbackBadge != null)
+                Result(badges, mdb.ageRating, logoPath, overview, fallbackBadge != null, hitMediaType)
             }
         }
         // 超时不缓存，下次停稳还能重试；正常完成（含查不到）才写缓存

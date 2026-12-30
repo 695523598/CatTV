@@ -1,0 +1,363 @@
+package com.github.avbox.osc.api
+
+import com.github.avbox.osc.player.PlaySkipSegment
+import com.github.avbox.osc.util.AppLog
+import com.github.avbox.osc.util.KV
+import com.github.avbox.osc.util.net.RatingHttp
+import kotlinx.coroutines.CancellationException
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * 智能跳过识别：源没给 playerContent skips 时，外部查片头/片尾时间段。
+ *
+ * 数据源（均免 key）：
+ * - TheIntroDB v4 `GET https://api.theintrodb.org/v4/media`
+ *   参数 tmdb_id / tvdb_id / imdb_id 三选一，剧集再带 season + episode，
+ *   可选 duration_ms 按相近片长匹配；返回 intro / credits 数组，
+ *   元素 {start_ms, end_ms}，null 分别表示从开头 / 到结尾。
+ * - TVmaze 公开 API `GET https://api.tvmaze.com/search/shows?q=`
+ *   剧名补充匹配：拿 externals（thetvdb / imdb）和剧集列表补季集，
+ *   剧集资料来自 TVmaze · CC BY-SA。
+ *
+ * 隐私：只发送剧名、季集和外部 id，不发送播放链接、源地址或用户信息。
+ * 全程异步、失败静默返回空，不阻塞开播；同剧同集结果落盘缓存
+ * （查到 7 天、没查到 6 小时），不重复请求。
+ */
+object SkipSegmentLookup {
+
+    private const val INTRO_DB_URL = "https://api.theintrodb.org/v4/media"
+    private const val TVMAZE_SEARCH_URL = "https://api.tvmaze.com/search/shows"
+    private const val CACHE_PREFIX = "cache_skip_segments_"
+    private const val CACHE_HIT_MS = 7L * 24 * 60 * 60 * 1000
+    private const val CACHE_MISS_MS = 6L * 60 * 60 * 1000
+
+    /** 片头段合理上限：结束点超过 15 分钟大概率是错数据，宁可不跳。 */
+    private const val OPENING_MAX_END_MS = 15L * 60 * 1000
+
+    /** 片尾段合理上限长度 20 分钟。 */
+    private const val ENDING_MAX_LEN_MS = 20L * 60 * 1000
+
+    data class Query(
+        val name: String,
+        val enName: String?,
+        val year: Int,
+        val episodeName: String?,
+        /** 当前集在选集列表中的下标（0 起），集号解析不到时的兜底。 */
+        val playIndex: Int,
+        /** 选集总数，<=1 视为电影/单集。 */
+        val seriesCount: Int,
+        val durationMs: Long,
+        val recognizeOpening: Boolean,
+        val recognizeEnding: Boolean,
+        val tvmazeMatch: Boolean,
+    )
+
+    private data class TvMazeMatch(
+        val tvdbId: Int?,
+        val imdbId: String?,
+        val season: Int?,
+        val episode: Int?,
+    )
+
+    suspend fun lookup(query: Query): List<PlaySkipSegment> {
+        if (!query.recognizeOpening && !query.recognizeEnding) return emptyList()
+        val name = query.name.trim()
+        if (name.isEmpty()) return emptyList()
+        return try {
+            lookupInternal(query, name)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.i("echo-skip-lookup failed msg=${e.message}")
+            emptyList()
+        }
+    }
+
+    private suspend fun lookupInternal(query: Query, name: String): List<PlaySkipSegment> {
+        val parsed = parseSeasonEpisode(query.episodeName)
+        var season = parsed.first
+            ?: TmdbApi.parseSeasonHint(name)
+            ?: TmdbApi.parseSeasonHint(query.enName)
+        var episode = parsed.second
+        val looksLikeSeries = query.seriesCount > 1 || episode != null || season != null
+
+        val cacheKey = CACHE_PREFIX + listOf(
+            normalize(name), query.year.toString(),
+            (season ?: 0).toString(), (episode ?: (query.playIndex + 1)).toString(),
+            if (query.recognizeOpening) "o" else "-",
+            if (query.recognizeEnding) "e" else "-",
+        ).joinToString("_")
+        readCache(cacheKey)?.let { return it }
+
+        // 1) TMDB 命中拿 tmdb id（复用评分/海报的片名+年份匹配与缓存）。
+        val hit = TmdbPoster.resolveHit(name, query.year, query.enName)
+        val isTv = when {
+            hit != null -> hit.mediaType == TmdbApi.MEDIA_TV
+            else -> looksLikeSeries
+        }
+        if (isTv) {
+            if (season == null) season = 1
+            if (episode == null && query.seriesCount > 1) episode = query.playIndex + 1
+        }
+
+        // 2) 缺 id / 缺季集时 TVmaze 补充匹配（只发剧名，不发播放链接）。
+        var tvdbId: Int? = null
+        var imdbId: String? = null
+        val needTvMaze = query.tvmazeMatch && isTv &&
+            (hit == null || parsed.first == null || parsed.second == null)
+        if (needTvMaze) {
+            val match = tvMazeMatch(query, name, season, episode)
+            if (match != null) {
+                tvdbId = match.tvdbId
+                imdbId = match.imdbId
+                if (parsed.first == null && match.season != null) season = match.season
+                if (parsed.second == null && match.episode != null) episode = match.episode
+            }
+        }
+        if (hit == null && tvdbId == null && imdbId.isNullOrEmpty()) {
+            storeCache(cacheKey, emptyList())
+            return emptyList()
+        }
+        if (isTv && (season == null || episode == null)) {
+            storeCache(cacheKey, emptyList())
+            return emptyList()
+        }
+
+        // 3) TheIntroDB 查段。
+        val segments = fetchIntroDb(
+            tmdbId = hit?.id,
+            tvdbId = tvdbId,
+            imdbId = imdbId,
+            season = if (isTv) season else null,
+            episode = if (isTv) episode else null,
+            durationMs = query.durationMs,
+            recognizeOpening = query.recognizeOpening,
+            recognizeEnding = query.recognizeEnding,
+        )
+        AppLog.i(
+            "echo-skip-lookup name=$name tv=$isTv s=$season e=$episode " +
+                "segments=" + segments.joinToString { "${it.type}[${it.startMs}-${it.endMs}]" }
+        )
+        storeCache(cacheKey, segments)
+        return segments
+    }
+
+    private suspend fun fetchIntroDb(
+        tmdbId: Int?,
+        tvdbId: Int?,
+        imdbId: String?,
+        season: Int?,
+        episode: Int?,
+        durationMs: Long,
+        recognizeOpening: Boolean,
+        recognizeEnding: Boolean,
+    ): List<PlaySkipSegment> {
+        val response = RatingHttp.getRaw(INTRO_DB_URL) {
+            when {
+                tmdbId != null && tmdbId > 0 -> params("tmdb_id", tmdbId.toString())
+                tvdbId != null && tvdbId > 0 -> params("tvdb_id", tvdbId.toString())
+                !imdbId.isNullOrEmpty() -> params("imdb_id", imdbId)
+            }
+            if (season != null) params("season", season.toString())
+            if (episode != null) params("episode", episode.toString())
+            if (durationMs > 0L) params("duration_ms", durationMs.toString())
+        }
+        if (response.code !in 200..299) {
+            AppLog.i("echo-skip-lookup introdb http code=${response.code}")
+            return emptyList()
+        }
+        val root = JSONObject(String(response.body, Charsets.UTF_8))
+        val result = mutableListOf<PlaySkipSegment>()
+        if (recognizeOpening) {
+            pickSegment(root.optJSONArray("intro"), durationMs)?.let { (start, end) ->
+                if (end in 1..OPENING_MAX_END_MS) {
+                    result.add(PlaySkipSegment(PlaySkipSegment.TYPE_OPENING, start, end))
+                }
+            }
+        }
+        if (recognizeEnding) {
+            pickSegment(root.optJSONArray("credits"), durationMs)?.let { (start, end) ->
+                val saneStart = durationMs <= 0L || start >= durationMs / 2
+                if (saneStart && end - start in 1..ENDING_MAX_LEN_MS) {
+                    result.add(PlaySkipSegment(PlaySkipSegment.TYPE_ENDING, start, end))
+                }
+            }
+        }
+        return result.sortedBy { it.startMs }
+    }
+
+    /** 取数组里第一条有效段；start_ms null=0，end_ms null=片长（未知时用极大值，seek 前夹到片长）。 */
+    private fun pickSegment(array: JSONArray?, durationMs: Long): Pair<Long, Long>? {
+        if (array == null) return null
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val start = if (obj.isNull("start_ms")) 0L else obj.optLong("start_ms", -1L)
+            val end = if (obj.isNull("end_ms")) {
+                if (durationMs > 0L) durationMs else Long.MAX_VALUE / 4
+            } else {
+                obj.optLong("end_ms", -1L)
+            }
+            if (start >= 0L && end > start) return start to end
+        }
+        return null
+    }
+
+    // ---------- TVmaze 剧名补充匹配 ----------
+
+    private suspend fun tvMazeMatch(
+        query: Query,
+        name: String,
+        knownSeason: Int?,
+        knownEpisode: Int?,
+    ): TvMazeMatch? {
+        val queries = listOfNotNull(
+            query.enName?.trim()?.takeIf { it.isNotEmpty() },
+            name,
+        ).distinct()
+        var bestShow: JSONObject? = null
+        var bestScore = Double.NEGATIVE_INFINITY
+        for (q in queries) {
+            val response = RatingHttp.getRaw(TVMAZE_SEARCH_URL) { params("q", q) }
+            if (response.code !in 200..299) continue
+            val array = JSONArray(String(response.body, Charsets.UTF_8))
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val show = item.optJSONObject("show") ?: continue
+                val showName = show.optString("name")
+                var score = item.optDouble("score", 0.0)
+                if (normalize(showName) == normalize(q)) score += 10.0
+                else if (normalize(showName).contains(normalize(q)) ||
+                    normalize(q).contains(normalize(showName))
+                ) score += 3.0
+                else continue // 名字对不上宁可不用，避免串剧
+                val premieredYear = show.optString("premiered").take(4).toIntOrNull()
+                if (query.year > 0 && premieredYear != null) {
+                    if (kotlin.math.abs(premieredYear - query.year) <= 1) score += 2.0 else score -= 2.0
+                }
+                if (score > bestScore) {
+                    bestScore = score
+                    bestShow = show
+                }
+            }
+            if (bestShow != null) break
+        }
+        val show = bestShow ?: return null
+        val externals = show.optJSONObject("externals")
+        val tvdbId = externals?.optInt("thetvdb", 0)?.takeIf { it > 0 }
+        val imdbId = externals?.optString("imdb")?.takeIf { it.startsWith("tt") }
+        var season = knownSeason
+        var episode = knownEpisode
+        val episodeName = query.episodeName?.trim().orEmpty()
+        val needEpisodes = (season == null || episode == null) &&
+            (episodeName.isNotEmpty() || episode != null)
+        val showId = show.optInt("id", 0)
+        if (needEpisodes && showId > 0) {
+            val response = RatingHttp.getRaw("https://api.tvmaze.com/shows/$showId/episodes")
+            if (response.code in 200..299) {
+                val episodes = JSONArray(String(response.body, Charsets.UTF_8))
+                // 集名对上直接拿季集；只有集号时看该集号是否只出现在同一季。
+                var seasonsForEpisode = mutableSetOf<Int>()
+                for (i in 0 until episodes.length()) {
+                    val ep = episodes.optJSONObject(i) ?: continue
+                    val epSeason = ep.optInt("season", 0).takeIf { it > 0 } ?: continue
+                    val epNumber = ep.optInt("number", 0).takeIf { it > 0 } ?: continue
+                    if (episodeName.isNotEmpty() &&
+                        normalize(ep.optString("name")) == normalize(episodeName)
+                    ) {
+                        season = epSeason
+                        episode = epNumber
+                        seasonsForEpisode.clear()
+                        break
+                    }
+                    if (episode != null && epNumber == episode) seasonsForEpisode.add(epSeason)
+                }
+                if (season == null && seasonsForEpisode.size == 1) {
+                    season = seasonsForEpisode.first()
+                }
+            }
+        }
+        AppLog.i("echo-skip-lookup tvmaze show=${show.optString("name")} tvdb=$tvdbId s=$season e=$episode")
+        return TvMazeMatch(tvdbId, imdbId, season, episode)
+    }
+
+    // ---------- 季集解析 ----------
+
+    /** 从集名解析 (季, 集)：S01E02 / 第3集 / 第十二话 / EP5 / 纯数字。 */
+    internal fun parseSeasonEpisode(episodeName: String?): Pair<Int?, Int?> {
+        val text = episodeName?.trim().orEmpty()
+        if (text.isEmpty()) return null to null
+        Regex("""(?i)S(\d{1,2})\s*E(\d{1,4})""").find(text)?.let {
+            return it.groupValues[1].toIntOrNull() to it.groupValues[2].toIntOrNull()
+        }
+        var episode: Int? = null
+        Regex("""第\s*([0-9]+|[一二三四五六七八九十百]+)\s*[集话回]""").find(text)?.let {
+            episode = numberToken(it.groupValues[1])
+        }
+        if (episode == null) {
+            Regex("""(?i)(?:EP|E)\s*\.?\s*(\d{1,4})""").find(text)?.let {
+                episode = it.groupValues[1].toIntOrNull()
+            }
+        }
+        if (episode == null && text.all { it.isDigit() }) {
+            episode = text.toIntOrNull()
+        }
+        return TmdbApi.parseSeasonHint(text) to episode
+    }
+
+    private fun numberToken(token: String): Int? =
+        token.toIntOrNull() ?: TmdbApi.cnNumberToInt(token)
+
+    private fun normalize(text: String): String =
+        text.lowercase().filter { it.isLetterOrDigit() }
+
+    // ---------- 缓存 ----------
+
+    private fun readCache(key: String): List<PlaySkipSegment>? {
+        val raw = KV.get<String>(key) ?: return null
+        return try {
+            val obj = JSONObject(raw)
+            val at = obj.optLong("at", 0L)
+            val array = obj.optJSONArray("segments") ?: JSONArray()
+            val segments = mutableListOf<PlaySkipSegment>()
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val type = item.optString("type")
+                val start = item.optLong("start", -1L)
+                val end = item.optLong("end", -1L)
+                if ((type == PlaySkipSegment.TYPE_OPENING ||
+                        type == PlaySkipSegment.TYPE_ENDING) && start >= 0L && end > start
+                ) {
+                    segments.add(PlaySkipSegment(type, start, end))
+                }
+            }
+            val ttl = if (segments.isEmpty()) CACHE_MISS_MS else CACHE_HIT_MS
+            if (System.currentTimeMillis() - at > ttl) null else segments
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun storeCache(key: String, segments: List<PlaySkipSegment>) {
+        try {
+            val array = JSONArray()
+            for (segment in segments) {
+                array.put(
+                    JSONObject()
+                        .put("type", segment.type)
+                        .put("start", segment.startMs)
+                        .put("end", segment.endMs)
+                )
+            }
+            KV.put(
+                key,
+                JSONObject()
+                    .put("at", System.currentTimeMillis())
+                    .put("segments", array)
+                    .toString()
+            )
+        } catch (e: Exception) {
+            AppLog.i("echo-skip-lookup cache store failed msg=${e.message}")
+        }
+    }
+}

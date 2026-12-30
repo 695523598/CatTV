@@ -10,7 +10,19 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -21,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,7 +45,9 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ShortNavigationBar
 import androidx.compose.material3.ShortNavigationBarItem
@@ -44,13 +59,20 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.platform.LocalContext
@@ -67,6 +89,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.github.avbox.osc.R
 import com.github.avbox.osc.server.ControlManager
 import com.github.avbox.osc.ui.LivePlayActivity
+import com.github.avbox.osc.ui.SearchActivity
 import com.github.avbox.osc.ui.components.AVBoxAlertDialog
 import com.github.avbox.osc.ui.components.AppWallpaper
 import com.github.avbox.osc.ui.components.LocalWallpaperActive
@@ -96,6 +119,7 @@ import kotlinx.coroutines.launch
 
 private enum class AppTab(@StringRes val labelRes: Int, @DrawableRes val icon: Int) {
     HOME(R.string.tab_home, R.drawable.ic_tab_home),
+    STUDIO(R.string.tab_studio, R.drawable.ic_tab_studio),
     RECORDS(R.string.tab_records, R.drawable.ic_tab_records),
     FOLLOWING(R.string.tab_following, R.drawable.ic_tab_following),
     SETTINGS(R.string.tab_mine, R.drawable.ic_tab_mine),
@@ -103,10 +127,47 @@ private enum class AppTab(@StringRes val labelRes: Int, @DrawableRes val icon: I
 
 private fun NavEntry.toTab(): AppTab? = when (this) {
     NavEntry.HOME -> AppTab.HOME
+    NavEntry.STUDIO -> AppTab.STUDIO
     NavEntry.RECORDS -> AppTab.RECORDS
     NavEntry.FOLLOWING -> AppTab.FOLLOWING
     NavEntry.SETTINGS -> AppTab.SETTINGS
     NavEntry.LIVE -> null
+}
+
+/** 底部导航右侧独立圆形搜索按钮（放大镜从首页顶部挪下来）。 */
+@Composable
+private fun SearchCircleButton(sizeDp: Int, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    // 与导航栏同色：自定义栏色时搜索圆按钮跟随，图标按深浅适配。
+    val barColorArgb = NavCustomState.config.barColorArgb
+    val containerColor = if (barColorArgb != 0) {
+        Color(barColorArgb).copy(alpha = 0.92f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f)
+    }
+    val contentColor = if (barColorArgb != 0) {
+        if (NavCustomState.isLightBarColor(barColorArgb)) Color.Black else Color.White
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    Box(
+        modifier = modifier
+            .size(sizeDp.dp)
+            .shadow(6.dp, CircleShape)
+            .clip(CircleShape)
+            .background(containerColor)
+            .clickable {
+                context.startActivity(Intent(context, SearchActivity::class.java))
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Search,
+            contentDescription = stringResource(R.string.common_search),
+            tint = contentColor,
+            modifier = Modifier.size(24.dp),
+        )
+    }
 }
 
 @Composable
@@ -148,6 +209,33 @@ private fun MainContent() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val navCustom = NavCustomState.config
+    // 自定义导航栏色（0 = 跟随主题）：实色栏/侧栏整色，图标文字按深浅适配。
+    val navBarColor = if (navCustom.barColorArgb != 0) Color(navCustom.barColorArgb) else null
+    val navOnBarColor = navBarColor?.let {
+        if (NavCustomState.isLightBarColor(navCustom.barColorArgb)) Color.Black else Color.White
+    }
+    val navItemColors = if (navOnBarColor != null) {
+        NavigationBarItemDefaults.colors(
+            selectedIconColor = navOnBarColor,
+            selectedTextColor = navOnBarColor,
+            indicatorColor = navOnBarColor.copy(alpha = 0.18f),
+            unselectedIconColor = navOnBarColor.copy(alpha = 0.65f),
+            unselectedTextColor = navOnBarColor.copy(alpha = 0.65f),
+        )
+    } else {
+        NavigationBarItemDefaults.colors()
+    }
+    val navRailItemColors = if (navOnBarColor != null) {
+        NavigationRailItemDefaults.colors(
+            selectedIconColor = navOnBarColor,
+            selectedTextColor = navOnBarColor,
+            indicatorColor = navOnBarColor.copy(alpha = 0.18f),
+            unselectedIconColor = navOnBarColor.copy(alpha = 0.65f),
+            unselectedTextColor = navOnBarColor.copy(alpha = 0.65f),
+        )
+    } else {
+        NavigationRailItemDefaults.colors()
+    }
     val pageTabs = navCustom.entries.mapNotNull { it.toTab() }
         .ifEmpty { listOf(AppTab.HOME, AppTab.SETTINGS) }
     val pagerState = rememberPagerState(
@@ -238,6 +326,57 @@ private fun MainContent() {
 
     val navAxis = NavMetrics.axisFor(currentWindowWidthClass())
     val railMode = navAxis == NavAxis.Vertical
+    // 底部导航上滑隐藏、下滑出现（带阈值防抖；切页回显；侧栏模式不隐藏）
+    var navVisible by remember { mutableStateOf(true) }
+    var navScrollAccum by remember { mutableFloatStateOf(0f) }
+    val navHideThresholdPx = with(LocalDensity.current) { 36.dp.toPx() }
+    val navScrollConnection = remember(navHideThresholdPx) {
+        object : NestedScrollConnection {
+            private fun accumulate(deltaY: Float) {
+                if (deltaY == 0f) return
+                // 方向反转时清零，避免来回小抖动误触发
+                if ((deltaY > 0f) != (navScrollAccum > 0f)) navScrollAccum = 0f
+                navScrollAccum += deltaY
+                when {
+                    navScrollAccum < -navHideThresholdPx -> {
+                        navVisible = false
+                        navScrollAccum = 0f
+                    }
+                    navScrollAccum > navHideThresholdPx -> {
+                        navVisible = true
+                        navScrollAccum = 0f
+                    }
+                }
+            }
+
+            override fun onPostScroll(
+                consumed: androidx.compose.ui.geometry.Offset,
+                available: androidx.compose.ui.geometry.Offset,
+                source: NestedScrollSource,
+            ): androidx.compose.ui.geometry.Offset {
+                // consumed.y<0 内容上滚隐藏，>0 下滚出现
+                accumulate(consumed.y)
+                // 已到顶还往下拉（available.y>0 未消费）保持显示
+                if (available.y > 0f) navVisible = true
+                return androidx.compose.ui.geometry.Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(pagerState.targetPage) {
+        navVisible = true
+        navScrollAccum = 0f
+    }
+    val navHideOffset by animateDpAsState(
+        targetValue = if (navVisible || railMode) 0.dp else 110.dp,
+        animationSpec = tween(280),
+        label = "navHideOffset",
+    )
+    val navHideAlpha by animateFloatAsState(
+        targetValue = if (navVisible || railMode) 1f else 0f,
+        animationSpec = tween(220),
+        label = "navHideAlpha",
+    )
+
     val surfaceNavVisible = !liquidGlassEnabled
     val navBarsPadding = WindowInsets.navigationBars.asPaddingValues()
     val navBarCrossDp = (NavMetrics.BAR_CROSS_DP * navCustom.navHeightPct / 100)
@@ -300,12 +439,25 @@ private fun MainContent() {
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 bottomBar = {
                     if (surfaceNavVisible && !railMode) {
+                      Row(
+                        modifier = Modifier
+                            .offset(y = navHideOffset)
+                            .graphicsLayer { alpha = navHideAlpha }
+                            .fillMaxWidth()
+                            .padding(
+                                end = 12.dp,
+                                bottom = navBarsPadding.calculateBottomPadding(),
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                      ) {
                         ShortNavigationBar(
-                            containerColor = if (wallpaper.active) {
-                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            },
+                            modifier = Modifier.weight(1f),
+                            containerColor = navBarColor?.copy(alpha = 0.92f)
+                                ?: if (wallpaper.active) {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
                         ) {
                             navCustom.entries.forEach { entry ->
                                 if (entry == NavEntry.LIVE) {
@@ -323,6 +475,7 @@ private fun MainContent() {
                                                 )
                                             },
                                             label = null,
+                                            colors = navItemColors,
                                         )
                                     }
                                 } else {
@@ -361,16 +514,21 @@ private fun MainContent() {
                                         } else {
                                             null
                                         },
+                                        colors = navItemColors,
                                     )
                                 }
                             }
                         }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        SearchCircleButton(sizeDp = 52)
+                      }
                     }
                 },
             ) { innerPadding ->
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .nestedScroll(navScrollConnection)
                         .then(
                             if (liquidGlassEnabled) {
                                 Modifier.layerBackdrop(liquidBackdrop, liquidBackdropBounds, pauseGlassRecording)
@@ -397,6 +555,7 @@ private fun MainContent() {
                         CompositionLocalProvider(LocalLifecycleOwner provides pageLifecycleOwner) {
                             when (pageTabs.getOrElse(page) { AppTab.HOME }) {
                                 AppTab.HOME -> HomePage(homeViewModel, pageContentPadding)
+                                AppTab.STUDIO -> StudioPage(contentPadding = pageContentPadding)
                                 AppTab.RECORDS -> RecordsPage(contentPadding = pageContentPadding)
                                 AppTab.FOLLOWING -> FollowingPage(contentPadding = pageContentPadding)
                                 AppTab.SETTINGS -> SettingsPage(contentPadding = pageContentPadding)
@@ -422,6 +581,8 @@ private fun MainContent() {
                     modifier = if (navAxis == NavAxis.Horizontal) {
                         Modifier
                             .align(Alignment.BottomCenter)
+                            .offset(y = navHideOffset)
+                            .graphicsLayer { alpha = navHideAlpha }
                             .fillMaxWidth()
                             .windowInsetsPadding(WindowInsets.navigationBars)
                             .padding(horizontal = 16.dp)
@@ -434,7 +595,14 @@ private fun MainContent() {
                             .padding(start = NavMetrics.MARGIN_DP.dp)
                     },
                 ) {
-                    FloatingNavBar(
+                    if (navAxis == NavAxis.Horizontal) {
+                      Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                      ) {
+                        FloatingNavBar(
+                        modifier = Modifier.weight(1f),
                         backdrop = liquidBackdrop,
                         axis = navAxis,
                         selectedTabIndex = { pagerState.targetPage },
@@ -448,10 +616,34 @@ private fun MainContent() {
                         labelFontSp = navCustom.labelFontSp,
                         labelBold = navCustom.labelBold,
                         labelColorArgb = navCustom.labelColorArgb,
+                        barColorArgb = navCustom.barColorArgb,
                         barCrossDp = navBarCrossDp,
                         iconSizeDp = 24f * navCustom.navIconPct / 100f,
                         iconSpacingDp = navCustom.iconSpacingDp,
-                    )
+                        )
+                        SearchCircleButton(sizeDp = navBarCrossDp.coerceIn(48, 64))
+                      }
+                    } else {
+                        FloatingNavBar(
+                            backdrop = liquidBackdrop,
+                            axis = navAxis,
+                            selectedTabIndex = { pagerState.targetPage },
+                            onTabSelected = selectTab,
+                            tabs = glassTabs,
+                            config = liquidGlassConfig,
+                            interactive = { true },
+                            actionItem = if (liveVisible) liveActionItem else null,
+                            onActionClick = openLive,
+                            actionSlotIndex = liveSlotIndex,
+                            labelFontSp = navCustom.labelFontSp,
+                            labelBold = navCustom.labelBold,
+                            labelColorArgb = navCustom.labelColorArgb,
+                            barColorArgb = navCustom.barColorArgb,
+                            barCrossDp = navBarCrossDp,
+                            iconSizeDp = 24f * navCustom.navIconPct / 100f,
+                            iconSpacingDp = navCustom.iconSpacingDp,
+                        )
+                    }
                 }
             }
             if (surfaceNavVisible && railMode) {
@@ -460,7 +652,8 @@ private fun MainContent() {
                         .align(Alignment.CenterStart)
                         .fillMaxHeight()
                         .windowInsetsPadding(WindowInsets.systemBars),
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    containerColor = navBarColor?.copy(alpha = 0.92f)
+                        ?: MaterialTheme.colorScheme.surfaceContainerHigh,
                 ) {
                     navCustom.entries.forEach { entry ->
                         if (entry == NavEntry.LIVE) {
@@ -475,6 +668,7 @@ private fun MainContent() {
                                         )
                                     },
                                     label = { Text(liveActionItem.label) },
+                                    colors = navRailItemColors,
                                 )
                             }
                         } else {
@@ -500,9 +694,24 @@ private fun MainContent() {
                                         },
                                     )
                                 },
+                                colors = navRailItemColors,
                             )
                         }
                     }
+                    NavigationRailItem(
+                        selected = false,
+                        onClick = {
+                            context.startActivity(Intent(context, SearchActivity::class.java))
+                        },
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Filled.Search,
+                                contentDescription = stringResource(R.string.common_search),
+                            )
+                        },
+                        label = { Text(stringResource(R.string.common_search)) },
+                        colors = navRailItemColors,
+                    )
                 }
             }
             SheetHost(sheetHost)

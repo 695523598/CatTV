@@ -42,7 +42,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -87,7 +86,6 @@ import com.github.avbox.osc.bean.MovieSort
 import com.github.avbox.osc.net.SiteSearch
 import com.github.avbox.osc.ui.ConfigManageActivity
 import com.github.avbox.osc.ui.PartitionListActivity
-import com.github.avbox.osc.ui.SearchActivity
 import com.github.avbox.osc.ui.components.AVBoxBottomSheet
 import com.github.avbox.osc.ui.components.AVBoxOptionMenuAction
 import com.github.avbox.osc.ui.components.AppTopBarScaffold
@@ -264,10 +262,10 @@ fun HomePage(
         actions = {
             val navCustom = NavCustomState.config
             val topButtonDp = (40f * navCustom.topButtonPct / 100f).dp
-            val searchButtonDp = (40f * navCustom.searchButtonPct / 100f).dp
+            // 放大镜已挪到底部导航右侧圆按钮，顶部只留搜索设置入口
             Row(
                 modifier = Modifier
-                    .height(maxOf(topButtonDp, searchButtonDp))
+                    .height(topButtonDp)
                     .glassTopBarSurface(ContinuousCapsule, MaterialTheme.colorScheme.surfaceBright),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -281,21 +279,6 @@ fun HomePage(
                         painter = painterResource(R.drawable.ic_more_vert),
                         contentDescription = stringResource(R.string.search_settings),
                         tint = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(searchButtonDp)
-                        .clickable {
-                            context.startActivity(Intent(context, SearchActivity::class.java))
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Search,
-                        contentDescription = stringResource(R.string.common_search),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size((24f * navCustom.searchIconPct / 100f).dp),
                     )
                 }
             }

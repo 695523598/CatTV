@@ -44,6 +44,23 @@ object HomeSettings {
         MC("mc", "MC"),
     }
 
+    /**
+     * 影视分级标识样式：台湾连体拼色 / 美国单块小标 / 不显示。
+     * Hidden 为总开关：详情页、首页、点播角标都不显示分级，
+     * 优先级高于评分图标里单独隐藏「分级」一项。
+     */
+    enum class AgeRatingStyle(val key: String, val label: String) {
+        Taiwan("taiwan", "台湾样式"),
+        Us("us", "美国样式"),
+        Hidden("hidden", "不显示"),
+    }
+
+    /** 点播分级角标显示时长：常驻 / 显示 10 秒后淡出。 */
+    enum class AgeRatingCornerDuration(val key: String, val label: String) {
+        Resident("resident", "常驻显示"),
+        Fade10s("fade_10s", "显示 10 秒后淡出"),
+    }
+
 
     private const val KEY_LAYOUT = "home_layout"
 
@@ -170,6 +187,50 @@ object HomeSettings {
         order.add(to, kind)
         ratingBadgeOrder = order
     }
+
+    /** 影视分级标识样式，默认台湾样式（与此前连体拼色效果一致，升级不变样）。 */
+    var ageRatingStyle: AgeRatingStyle
+        get() = AgeRatingStyle.entries.firstOrNull {
+            it.key == KV.get(KVKeys.AGE_RATING_STYLE, AgeRatingStyle.Taiwan.key)
+        } ?: AgeRatingStyle.Taiwan
+        set(value) {
+            KV.put(KVKeys.AGE_RATING_STYLE, value.key)
+            mutableAgeRatingStyle.value = value
+        }
+
+    private val mutableAgeRatingStyle = MutableStateFlow(ageRatingStyle)
+
+    val ageRatingStyleFlow: StateFlow<AgeRatingStyle> = mutableAgeRatingStyle
+
+    /** 点播分级角标开关，默认开（照模板）；样式选「不显示」时角标也不显示。 */
+    var ageRatingCornerBadge: Boolean
+        get() = KV.get(KVKeys.AGE_RATING_CORNER_BADGE, true)
+        set(value) {
+            KV.put(KVKeys.AGE_RATING_CORNER_BADGE, value)
+            mutableAgeRatingCornerBadge.value = value
+        }
+
+    private val mutableAgeRatingCornerBadge = MutableStateFlow(ageRatingCornerBadge)
+
+    val ageRatingCornerBadgeFlow: StateFlow<Boolean> = mutableAgeRatingCornerBadge
+
+    /** 点播分级角标显示时长，默认常驻显示。 */
+    var ageRatingCornerDuration: AgeRatingCornerDuration
+        get() = AgeRatingCornerDuration.entries.firstOrNull {
+            it.key == KV.get(
+                KVKeys.AGE_RATING_CORNER_DURATION,
+                AgeRatingCornerDuration.Resident.key,
+            )
+        } ?: AgeRatingCornerDuration.Resident
+        set(value) {
+            KV.put(KVKeys.AGE_RATING_CORNER_DURATION, value.key)
+            mutableAgeRatingCornerDuration.value = value
+        }
+
+    private val mutableAgeRatingCornerDuration = MutableStateFlow(ageRatingCornerDuration)
+
+    val ageRatingCornerDurationFlow: StateFlow<AgeRatingCornerDuration> =
+        mutableAgeRatingCornerDuration
 
     private const val KEY_SMALL_POSTER_SCRAPE = "home_small_poster_scrape"
     private const val KEY_IMMERSIVE_HERO = "home_immersive_hero"

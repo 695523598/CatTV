@@ -4,6 +4,8 @@ import android.os.Looper
 import android.text.TextUtils
 import com.github.avbox.osc.R
 import com.github.avbox.osc.api.ApiConfig
+import com.github.avbox.osc.api.RatingLookup
+import com.github.avbox.osc.api.SkipSegmentLookup
 import com.github.avbox.osc.base.App
 import com.github.avbox.osc.bean.ParseBean
 import com.github.avbox.osc.bean.SourceBean
@@ -16,6 +18,7 @@ import com.github.avbox.osc.sourcedata.SourceHelper
 import com.github.avbox.osc.sourcedata.SourceViewModel
 import com.github.avbox.osc.util.AppLog
 import com.github.avbox.osc.util.KV
+import com.github.avbox.osc.util.HomeSettings
 import com.github.avbox.osc.util.KVKeys
 import com.github.avbox.osc.util.LanguageManager
 import com.github.avbox.osc.player.state.NearEndRules
@@ -84,6 +87,17 @@ class PlaybackController {
     private var pendingSkip: PlaySkipSegment? = null
     private var skipCountdownJob: Job? = null
 
+    /** 智能识别（源没给 skips 时外部查段）任务与本集已尝试标记，避免重复查。 */
+    private var skipLookupJob: Job? = null
+    private var skipLookupAttemptedKey: String? = null
+
+    /** 源 playerContent 已给跳过段时以源为准，不再外部识别。 */
+    private var sourceSkipsProvided: Boolean = false
+
+    // 点播分级角标：当前片分级查询任务与最近一次结果（视图后 attach 时补推）
+    private var ageRatingJob: Job? = null
+    private var lastAgeRating: Triple<String?, String?, Boolean> = Triple(null, null, false)
+
     private var subtitleCacheKey: String? = null
     private var playSubtitle: String? = null
     private var playLyric: String? = null
@@ -98,6 +112,10 @@ class PlaybackController {
         // 新一集先清旧跳过段，防止新 playerContent 回来前误跳；回来后 setPlaySkips 重新装。
         abortSkipCountdown()
         playSkips.clear()
+        skipLookupJob?.cancel()
+        skipLookupJob = null
+        skipLookupAttemptedKey = null
+        sourceSkipsProvided = false
         cancelInFlight()
         timeouts.cancelPendingCompletionDrop()
         resolver.resetGen()
@@ -126,6 +144,49 @@ class PlaybackController {
         ApiConfig.get().setCurrentPlaySourceKey(sourceKey)
         initPlayerCfg()
         _persistedPlayerCfg.value = vod?.playerCfg
+        refreshAgeRatingBadge()
+    }
+
+    /**
+     * 点播分级角标数据：按片名+英文名+年份走 RatingLookup（与详情页共用缓存，
+     * 详情页查过的基本零请求）。开关关/样式不显示时不查不推；
+     * 查完无分级 resolved=true，播放页显示「未分级」。仅点播 session 走这里，直播不进。
+     */
+    private fun refreshAgeRatingBadge() {
+        ageRatingJob?.cancel()
+        if (!HomeSettings.ageRatingCornerBadge ||
+            HomeSettings.ageRatingStyle == HomeSettings.AgeRatingStyle.Hidden
+        ) {
+            lastAgeRating = Triple(null, null, false)
+            view?.setAgeRating(null, null, false)
+            return
+        }
+        val current = vod
+        val name = current?.name?.trim().orEmpty()
+        if (name.isEmpty()) {
+            lastAgeRating = Triple(null, null, true)
+            view?.setAgeRating(null, null, true)
+            return
+        }
+        // 先推缓存（详情页查过的立刻显示），没有缓存先标记未查完不闪「未分级」
+        val cached = RatingLookup.cached(name, current?.en, current?.year ?: 0)
+        if (cached != null) {
+            lastAgeRating = Triple(cached.ageRating, cached.mediaType, true)
+            view?.setAgeRating(cached.ageRating, cached.mediaType, true)
+        } else {
+            lastAgeRating = Triple(null, null, false)
+            view?.setAgeRating(null, null, false)
+        }
+        val sessionKey = currentSession?.playbackKey()
+        ageRatingJob = scope.launch {
+            val result = runCatching {
+                RatingLookup.lookup(name, current?.en, current?.year ?: 0)
+            }.getOrNull() ?: return@launch
+            // 切集/换片后旧结果不串进来（同片不同集 playbackKey 不同也重查，命中缓存便宜）
+            if (currentSession?.playbackKey() != sessionKey) return@launch
+            lastAgeRating = Triple(result.ageRating, result.mediaType, true)
+            view?.setAgeRating(result.ageRating, result.mediaType, true)
+        }
     }
 
     fun initPlayerCfg() {
@@ -321,6 +382,12 @@ class PlaybackController {
     /** 每次 playerContent 结果回来时调用：装新段并重置「本集已处理」记录（换源同理）。 */
     fun setPlaySkips(segments: List<PlaySkipSegment>) {
         abortSkipCountdown()
+        // 源给了段就以源为准，取消正在跑的外部识别；没给才允许智能识别补段。
+        sourceSkipsProvided = segments.isNotEmpty()
+        if (sourceSkipsProvided) {
+            skipLookupJob?.cancel()
+            skipLookupJob = null
+        }
         playSkips.setSegments(segments)
         if (segments.isNotEmpty()) {
             AppLog.i("echo-play-skips: " + segments.joinToString { "${it.type}[${it.startMs}-${it.endMs}]" })
@@ -356,6 +423,9 @@ class PlaybackController {
 
     fun attachViewBridge(bridge: PlaybackViewBridge) {
         this.view = bridge
+        // 视图后 attach（预载/页面重建）时补推最近一次分级结果
+        val (rating, mediaType, resolved) = lastAgeRating
+        bridge.setAgeRating(rating, mediaType, resolved)
     }
 
     private val timeouts: PlaybackTimeouts = PlaybackTimeouts(object : PlaybackTimeouts.Callback {
@@ -731,6 +801,7 @@ class PlaybackController {
      * 先处理 playerContent 的片头/片尾跳过段，再处理原有 et 片尾提前切集。
      */
     fun onNearEndProgress(positionMs: Long, durationMs: Long) {
+        maybeLookupSkipSegments(durationMs)
         maybeSkipSegment(positionMs, durationMs)
         if (!st.skipEndPending) return
         val et = playerCfg?.optInt("et", 0) ?: 0
@@ -738,12 +809,96 @@ class PlaybackController {
         onPlaybackCompleted()
     }
 
+    /**
+     * 源没给 skips 且识别开关开时，异步外部查片头/片尾段（TheIntroDB，
+     * 缺季集时 TVmaze 补充匹配）。不阻塞开播；查到装入同一套胶囊逻辑，
+     * 若已播过段尾 peekAt 自然不触发。本集只尝试一次，结果另有落盘缓存。
+     */
+    private fun maybeLookupSkipSegments(durationMs: Long) {
+        if (sourceSkipsProvided || !playSkips.isEmpty() || skipLookupJob?.isActive == true) return
+        val master: Boolean = KV.get(KVKeys.AUTO_SKIP_SEGMENTS, KVKeys.AUTO_SKIP_SEGMENTS_DEFAULT)
+        if (!master) return
+        val recognizeOpening: Boolean = KV.get(KVKeys.SKIP_RECOGNIZE_OPENING, true)
+        val recognizeEnding: Boolean = KV.get(KVKeys.SKIP_RECOGNIZE_ENDING, true)
+        if (!recognizeOpening && !recognizeEnding) return
+        val current = vod ?: return
+        val name = current.name?.trim().orEmpty()
+        if (name.isEmpty()) return
+        val attemptKey = listOf(
+            currentSession?.playbackKey().orEmpty(),
+            current.playFlag.orEmpty(),
+            current.playIndex.toString(),
+            name,
+        ).joinToString("|")
+        if (skipLookupAttemptedKey == attemptKey) return
+        skipLookupAttemptedKey = attemptKey
+        val sessionKey = currentSession?.playbackKey()
+        val seriesList = current.seriesMap?.get(current.playFlag)
+        val episodeName = currentSeries(current.playFlag, current.playIndex)?.name
+            ?: current.playNote.takeIf { it.isNotBlank() }
+        skipLookupJob = scope.launch {
+            val segments = SkipSegmentLookup.lookup(
+                SkipSegmentLookup.Query(
+                    name = name,
+                    enName = current.en,
+                    year = current.year,
+                    episodeName = episodeName,
+                    playIndex = current.playIndex,
+                    seriesCount = seriesList?.size ?: 0,
+                    durationMs = durationMs,
+                    recognizeOpening = recognizeOpening,
+                    recognizeEnding = recognizeEnding,
+                    tvmazeMatch = KV.get(KVKeys.SKIP_TVMAZE_MATCH, true),
+                )
+            )
+            // 切集/换源/源段后到时旧结果不串进来
+            if (currentSession?.playbackKey() != sessionKey) return@launch
+            if (sourceSkipsProvided || !playSkips.isEmpty() || segments.isEmpty()) return@launch
+            playSkips.setSegments(segments)
+            AppLog.i(
+                "echo-play-skips-recognized: " +
+                    segments.joinToString { "${it.type}[${it.startMs}-${it.endMs}]" }
+            )
+        }
+    }
+
+    private fun skipAutoFor(segment: PlaySkipSegment): Boolean =
+        if (segment.isOpening) KV.get(KVKeys.SKIP_AUTO_OPENING, false)
+        else KV.get(KVKeys.SKIP_AUTO_ENDING, false)
+
     private fun maybeSkipSegment(positionMs: Long, durationMs: Long) {
         if (playSkips.isEmpty() || pendingSkip != null) return
         val enabled: Boolean = KV.get(KVKeys.AUTO_SKIP_SEGMENTS, KVKeys.AUTO_SKIP_SEGMENTS_DEFAULT)
         if (!enabled) return
         val segment = playSkips.peekAt(positionMs) ?: return
-        startSkipCountdown(segment)
+        when {
+            // 自动跳开：不倒计时直接 seek（显示跳过提示只管胶囊/toast）
+            skipAutoFor(segment) -> {
+                playSkips.markDone(segment)
+                performSkip(segment)
+            }
+            // 自动跳关 + 提示开：倒计时胶囊，可点取消
+            KV.get(KVKeys.SKIP_SHOW_PROMPT, true) -> startSkipCountdown(segment)
+            // 自动跳关 + 提示关：不跳，本集该段不再处理
+            else -> playSkips.markDone(segment)
+        }
+    }
+
+    private fun performSkip(segment: PlaySkipSegment) {
+        val durationMs = view?.duration() ?: 0L
+        // end 超过总时长（或识别段 end 为极大值）时夹到总时长，与自然播完一致。
+        if (durationMs <= 0L && segment.endMs > OPENING_SANE_MAX_MS) return
+        val target = if (durationMs > 0L) minOf(segment.endMs, durationMs) else segment.endMs
+        AppLog.i("echo-play-skip: ${segment.type} -> $target dur=$durationMs")
+        view?.seekTo(target)
+        if (KV.get(KVKeys.SKIP_SHOW_PROMPT, true)) {
+            view?.toast(
+                str(
+                    if (segment.isOpening) R.string.player_skipped_opening
+                    else R.string.player_skipped_ending
+                )
+            )
+        }
     }
 
     private fun skipCountdownText(segment: PlaySkipSegment, seconds: Int): String = str(
@@ -778,7 +933,15 @@ class PlaybackController {
                 val enabled: Boolean =
                     KV.get(KVKeys.AUTO_SKIP_SEGMENTS, KVKeys.AUTO_SKIP_SEGMENTS_DEFAULT)
                 val positionMs = bridge.currentPosition()
-                if (!enabled || positionMs < segment.startMs || positionMs >= segment.endMs) {
+                if (enabled && skipAutoFor(segment) &&
+                    positionMs >= segment.startMs && positionMs < segment.endMs
+                ) {
+                    finishPendingSkip(segment, skip = true)
+                    return@launch
+                }
+                if (!enabled || !KV.get(KVKeys.SKIP_SHOW_PROMPT, true) ||
+                    positionMs < segment.startMs || positionMs >= segment.endMs
+                ) {
                     // 关了开关、手动拖出区间、或已自然播过段尾：不跳，本集不再弹。
                     finishPendingSkip(segment, skip = false)
                     return@launch
@@ -813,12 +976,7 @@ class PlaybackController {
         playSkips.markDone(segment)
         view?.hideSkipCountdownCapsule()
         if (!skip) return
-        val durationMs = view?.duration() ?: 0L
-        // end 超过总时长时夹到总时长，与自然播完一致（触发完成/切下一集），不额外造逻辑。
-        val target = if (durationMs > 0L) minOf(segment.endMs, durationMs) else segment.endMs
-        AppLog.i("echo-play-skip: ${segment.type} -> $target dur=$durationMs")
-        view?.seekTo(target)
-        view?.toast(str(if (segment.isOpening) R.string.player_skipped_opening else R.string.player_skipped_ending))
+        performSkip(segment)
     }
 
     /** 切集/换源/退出播放时静默取消倒计时（段随后整体重置，不记已处理）。 */
@@ -1407,6 +1565,9 @@ class PlaybackController {
         /** 跳过倒计时胶囊时长（秒）与检查步长（毫秒）。 */
         private const val SKIP_COUNTDOWN_SECONDS = 3
         private const val SKIP_COUNTDOWN_STEP_MS = 200L
+
+        /** 片长未知时允许直接 seek 的段尾上限（识别段 credits end 可能为极大值）。 */
+        private const val OPENING_SANE_MAX_MS = 15L * 60 * 1000
 
         @JvmStatic
         fun str(resId: Int, vararg args: Any?): String {

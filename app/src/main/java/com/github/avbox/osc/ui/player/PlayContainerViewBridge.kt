@@ -58,6 +58,10 @@ class PlayContainerViewBridge(private val container: PlayContainer) : PlaybackVi
         container.hideSkipCapsule()
     }
 
+    override fun setAgeRating(rating: String?, mediaType: String?, resolved: Boolean) {
+        container.setAgeRating(rating, mediaType, resolved)
+    }
+
     override fun isPlaying(): Boolean = container.kernelView?.isPlaying == true
 
     override fun duration(): Long = container.kernelView?.duration ?: 0L

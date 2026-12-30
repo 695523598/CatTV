@@ -45,7 +45,8 @@ private const val DecodeSoft = "软解码" // i18n: keep
 
 /**
  * 播放器设置页：照参考图分组卡片式（分组小标题 + 一张深色圆角卡装整组行）。
- * 分组：内核与画面 / 解码与输出 / 预载与缓存 / 播放行为。
+ * 分组：内核与画面 / 解码与输出 / 预载与缓存 / 播放行为 / 智能跳过片头片尾。
+ * 「片头片尾自动跳过」是总开关；智能跳过组管源没给时间段时的外部识别与跳法。
  * 现有选项全部保留，持久化键不变；参考图里我们没有的功能不造假开关。
  */
 @Composable
@@ -258,6 +259,56 @@ fun PlaySettingsScreen(onNavigateBack: () -> Unit) {
                         subtitle = stringResource(R.string.settings_music_page_subtitle),
                         checked = UiSettingsState.config.musicAutoOpenPage,
                         onCheckedChange = { UiSettingsState.musicAutoOpenPage = it },
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(28.dp))
+
+            SettingsGroup(title = stringResource(R.string.settings_smart_skip_group)) {
+                SettingsCard(SettingsCardPosition.SINGLE) {
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.settings_skip_recognize_opening),
+                        checked = config.skipRecognizeOpening,
+                        enabled = config.autoSkipSegments,
+                        onCheckedChange = { PlaybackSettingsState.skipRecognizeOpening = it },
+                    )
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.settings_skip_recognize_ending),
+                        checked = config.skipRecognizeEnding,
+                        enabled = config.autoSkipSegments,
+                        onCheckedChange = { PlaybackSettingsState.skipRecognizeEnding = it },
+                    )
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.settings_skip_auto_opening),
+                        checked = config.skipAutoOpening,
+                        enabled = config.autoSkipSegments,
+                        onCheckedChange = { PlaybackSettingsState.skipAutoOpening = it },
+                    )
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.settings_skip_auto_ending),
+                        checked = config.skipAutoEnding,
+                        enabled = config.autoSkipSegments,
+                        onCheckedChange = { PlaybackSettingsState.skipAutoEnding = it },
+                    )
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.settings_skip_show_prompt),
+                        checked = config.skipShowPrompt,
+                        enabled = config.autoSkipSegments,
+                        onCheckedChange = { PlaybackSettingsState.skipShowPrompt = it },
+                    )
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.settings_skip_tvmaze_match),
+                        subtitle = stringResource(R.string.settings_skip_tvmaze_match_subtitle),
+                        checked = config.skipTvmazeMatch,
+                        enabled = config.autoSkipSegments,
+                        onCheckedChange = { PlaybackSettingsState.skipTvmazeMatch = it },
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_skip_tvmaze_credit),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                     )
                 }
             }

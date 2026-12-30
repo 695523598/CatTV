@@ -76,6 +76,20 @@ object KVKeys {
     const val PRELOAD_NEXT_EPISODE = "preload_next_episode"
     const val AUTO_SKIP_SEGMENTS = "auto_skip_segments"
     const val AUTO_SKIP_SEGMENTS_DEFAULT = true
+    // 智能跳过片头片尾（源没给 skips 时外部识别）：识别默认开、自动跳默认关、
+    // 显示跳过提示默认开、TVmaze 剧名补充匹配默认开（照模板默认值）
+    const val SKIP_RECOGNIZE_OPENING = "skip_recognize_opening"
+    const val SKIP_RECOGNIZE_ENDING = "skip_recognize_ending"
+    const val SKIP_AUTO_OPENING = "skip_auto_opening"
+    const val SKIP_AUTO_ENDING = "skip_auto_ending"
+    const val SKIP_SHOW_PROMPT = "skip_show_prompt"
+    const val SKIP_TVMAZE_MATCH = "skip_tvmaze_match"
+    // 影视分级标识样式：taiwan / us / hidden，默认 taiwan（与此前连体拼色一致）
+    const val AGE_RATING_STYLE = "age_rating_style"
+    // 点播画面右下角分级角标开关，默认开
+    const val AGE_RATING_CORNER_BADGE = "age_rating_corner_badge"
+    // 角标显示时长：resident 常驻 / fade_10s 显示 10 秒后淡出，默认常驻
+    const val AGE_RATING_CORNER_DURATION = "age_rating_corner_duration"
     const val ISO_LPCM = "player_iso_lpcm"
     const val ISO_LPCM_DEFAULT = true
     const val ISO_TRUEHD_CORE = "player_iso_truehd_core"
@@ -126,9 +140,11 @@ object KVKeys {
     const val LIQUID_GLASS_TRANSLUCENCY = "liquid_glass_translucency"
     const val LIQUID_GLASS_DISPERSION = "liquid_glass_dispersion"
     const val NAV_CUSTOM_ENTRIES = "nav_custom_entries"
+    const val NAV_STUDIO_MIGRATED = "nav_studio_migrated"
     const val NAV_LABEL_FONT_SP = "nav_label_font_sp"
     const val NAV_LABEL_BOLD = "nav_label_bold"
     const val NAV_LABEL_COLOR = "nav_label_color"
+    const val NAV_BAR_COLOR = "nav_bar_color"
     const val NAV_HEIGHT_PCT = "nav_height_pct"
     const val NAV_ICON_PCT = "nav_icon_pct"
     const val NAV_ICON_SPACING_DP = "nav_icon_spacing_dp"

@@ -21,6 +21,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.alpha
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -37,7 +41,9 @@ import com.github.avbox.osc.R
 import com.github.avbox.osc.player.state.ParamsChoice
 import com.github.avbox.osc.player.state.PlayerActions
 import com.github.avbox.osc.player.state.PlayerUiState
+import com.github.avbox.osc.ui.components.AgeRatingCornerBadge
 import com.github.avbox.osc.util.AppLog
+import com.github.avbox.osc.util.HomeSettings
 import com.github.avbox.osc.player.gesture.VideoGestureHandler
 import com.github.avbox.osc.player.gesture.VideoGestureSession
 import kotlin.math.roundToInt
@@ -86,6 +92,10 @@ fun PlayerOverlay(
         ) {
             PlayerBottomBar(state, actions)
         }
+        // 点播分级角标：右下角，样式跟随分级标识设置，缺分级显示「未分级」。
+        // 常驻模式控制栏隐藏也显示；淡出模式开播/切集/唤出控制栏时显示，
+        // 控制栏隐藏后 10 秒淡出。跳过胶囊出现时角标上移一格不重叠。
+        AgeRatingCornerLayer(state)
         // 片头/片尾跳过倒计时胶囊：不随控制栏显隐，右下角避开底部控制栏与弹幕区。
         if (state.skipCapsuleText.isNotEmpty()) {
             SkipCountdownCapsule(
@@ -168,6 +178,70 @@ fun PlayerOverlay(
                 .onFailure { AppLog.e("echo-osd-refresh-failed: $it") }
             delay(1000)
         }
+    }
+}
+
+/**
+ * 点播分级角标层。仅点播（previewMode 不显示，直播不走此 overlay），
+ * 开关关或样式「不显示」时不渲染；分级还没查完（未 resolved）先不显示，
+ * 查完无分级才显示「未分级」，避免开播先闪未分级再跳成真分级。
+ */
+@Composable
+private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.AgeRatingCornerLayer(
+    state: PlayerUiState,
+) {
+    val cornerBadge by HomeSettings.ageRatingCornerBadgeFlow.collectAsStateWithLifecycle()
+    val ageStyle by HomeSettings.ageRatingStyleFlow.collectAsStateWithLifecycle()
+    val duration by HomeSettings.ageRatingCornerDurationFlow.collectAsStateWithLifecycle()
+    val enabled = cornerBadge &&
+        ageStyle != HomeSettings.AgeRatingStyle.Hidden &&
+        !state.previewMode &&
+        state.ageRatingResolved
+    var fadeVisible by remember { mutableStateOf(true) }
+    // 淡出计时：切集（title 变）/分级到达/唤出控制栏都重新显示；
+    // 控制栏可见期间不计时，隐藏后 10 秒淡出
+    LaunchedEffect(
+        state.title,
+        state.ageRating,
+        state.ageRatingResolved,
+        state.controlsVisible,
+        duration,
+        enabled,
+    ) {
+        if (!enabled) return@LaunchedEffect
+        fadeVisible = true
+        if (duration == HomeSettings.AgeRatingCornerDuration.Fade10s &&
+            !state.controlsVisible
+        ) {
+            delay(10_000)
+            fadeVisible = false
+        }
+    }
+    val visible = enabled &&
+        (duration == HomeSettings.AgeRatingCornerDuration.Resident || fadeVisible)
+    val badgeAlpha by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = tween(400),
+        label = "ageRatingCornerAlpha",
+    )
+    if (badgeAlpha <= 0f) return
+    BoxWithConstraintsBadge(state, badgeAlpha)
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.BoxWithConstraintsBadge(
+    state: PlayerUiState,
+    badgeAlpha: Float,
+) {
+    // 跳过倒计时胶囊同在右下角（bottom 84dp），出现时角标上移避开
+    val bottomPadding = if (state.skipCapsuleText.isNotEmpty()) 132.dp else 84.dp
+    androidx.compose.foundation.layout.Box(
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .padding(end = playerEdgePadding(), bottom = bottomPadding)
+            .alpha(badgeAlpha),
+    ) {
+        AgeRatingCornerBadge(ageRating = state.ageRating, mediaType = state.ageMediaType)
     }
 }
 

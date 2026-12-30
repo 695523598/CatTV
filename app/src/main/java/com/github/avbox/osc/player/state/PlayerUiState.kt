@@ -77,6 +77,21 @@ class PlayerUiState {
 
     var title: String by mutableStateOf("")
         private set
+
+    /** 点播分级角标数据：分级原文（空=未分级）+ 媒体类型 movie/show。 */
+    var ageRating: String? by mutableStateOf(null)
+        private set
+    var ageMediaType: String? by mutableStateOf(null)
+        private set
+    // 是否已为当前片查过分级（查完无分级才显示「未分级」，没查完不闪）
+    var ageRatingResolved: Boolean by mutableStateOf(false)
+        private set
+
+    fun setAgeRating(rating: String?, mediaType: String?, resolved: Boolean) {
+        ageRating = rating
+        ageMediaType = mediaType
+        ageRatingResolved = resolved
+    }
     var videoSize: String by mutableStateOf(VideoSizeGate.UNKNOWN)
         private set
     var videoRect: VideoRect by mutableStateOf(VideoRect(0, 0, 0, 0))

@@ -130,6 +130,9 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
     val doubanRating = _doubanRating.asStateFlow()
     private val _ageRating = MutableStateFlow<String?>(null)
     val ageRating = _ageRating.asStateFlow()
+    // 命中条目媒体类型 movie/show，美国分级样式映射用
+    private val _ageMediaType = MutableStateFlow<String?>(null)
+    val ageMediaType = _ageMediaType.asStateFlow()
     // 评分缺失原因小字提示（没填 key/key 无效/额度用完/连不上），齐全时为 null
     private val _ratingHint = MutableStateFlow<String?>(null)
     val ratingHint = _ratingHint.asStateFlow()
@@ -201,6 +204,7 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
         if (name.isNullOrBlank()) {
             _mdbRatings.value = emptyList()
             _ageRating.value = null
+            _ageMediaType.value = null
             _ratingHint.value = null
             mdbRatingsKey = null
             return
@@ -216,6 +220,7 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
         )
         _mdbRatings.value = mergeTmdbFallback(seededRatings, fallbackSeed)
         _ageRating.value = seeded?.ageRating
+        _ageMediaType.value = seeded?.mediaType
         if (apiKey.isEmpty()) {
             // 没填 key 时明确告诉用户缺什么、去哪填，而不是静默只剩 TMDB+豆瓣
             _ratingHint.value = "填 MDBList key 显示 IMDb/烂番茄/MC 完整评分（配置管理 → TMDB）"
@@ -235,10 +240,12 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
         }
         viewModelScope.launch {
             var hitVote: Double? = null
+            var hitMediaType: String? = null
             val result = withTimeoutOrNull(25_000) {
                 val hit = TmdbPoster.resolveHit(name, year, altName)
                     ?: return@withTimeoutOrNull MdbListApi.Result(emptyList(), null)
                 hitVote = hit.voteAverage
+                hitMediaType = hit.mediaType
                 val byTmdb = MdbListApi.ratings(apiKey, hit.mediaType, hit.id)
                 // 全套都要：缺来源或缺分级时用 IMDb id 兜底补查并合并
                 if (!MdbListApi.missingCore(byTmdb) && byTmdb.ageRating != null) {
@@ -275,6 +282,7 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
                 )
                 _mdbRatings.value = mergeTmdbFallback(merged.ratings, fallback)
                 _ageRating.value = merged.ageRating
+                if (hitMediaType != null) _ageMediaType.value = hitMediaType
                 if (!MdbListApi.missingCore(merged)) _ratingHint.value = null
                 // 还缺核心来源/分级就清 key，下次进页再补查，不锁死
                 if (MdbListApi.missingCore(merged) || merged.ageRating == null) {

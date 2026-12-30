@@ -231,6 +231,12 @@ fun HomeDisplaySettingsScreen(
                 CategoryStyleSection(selectedStyle = categoryStyle)
             }
 
+            // 分级与徽章：分级标识样式（台湾/美国/不显示）+ 点播分级角标，
+            // 与下方评分图标、媒体徽章同属一类，设置主页入口滚动定位到评分图标节不变
+            SettingsGroup(title = "分级与徽章") {
+                AgeRatingSettingsSection()
+            }
+
             SettingsGroup(
                 title = "评分图标",
                 modifier = Modifier
@@ -1295,6 +1301,56 @@ private val CardViewStyleOptions = listOf(
         R.string.settings_card_view_close_up_desc,
     ),
 )
+
+/**
+ * 「分级与徽章」一节：影视分级标识样式单选（台湾/美国/不显示）、
+ * 点播分级角标开关与显示时长（常驻 / 10 秒后淡出）。
+ * 「不显示」为总开关：详情页、首页、点播角标都不显示分级，
+ * 此时角标开关与时长置灰不可改。
+ */
+@Composable
+private fun AgeRatingSettingsSection() {
+    val ageStyle by HomeSettings.ageRatingStyleFlow.collectAsStateWithLifecycle()
+    val cornerBadge by HomeSettings.ageRatingCornerBadgeFlow.collectAsStateWithLifecycle()
+    val cornerDuration by HomeSettings.ageRatingCornerDurationFlow.collectAsStateWithLifecycle()
+    val cornerEnabled = cornerBadge && ageStyle != HomeSettings.AgeRatingStyle.Hidden
+    SettingsCard(SettingsCardPosition.FIRST) {
+        SettingsOptionMenuRow(
+            title = "影视分级标识",
+            subtitle = when (ageStyle) {
+                HomeSettings.AgeRatingStyle.Taiwan -> "连体拼色，如 15+ 辅15级"
+                HomeSettings.AgeRatingStyle.Us -> "单块小标，如 PG-13、TV-MA"
+                HomeSettings.AgeRatingStyle.Hidden -> "详情页、首页、播放画面都不显示分级"
+            },
+            options = HomeSettings.AgeRatingStyle.entries.map { it.label },
+            selectedIndex = ageStyle.ordinal,
+            onSelect = { index ->
+                HomeSettings.ageRatingStyle = HomeSettings.AgeRatingStyle.entries[index]
+            },
+        )
+    }
+    SettingsCard(SettingsCardPosition.MIDDLE) {
+        SettingsSwitchRow(
+            title = "点播分级角标",
+            subtitle = "仅在点播画面右下角显示，缺少分级时显示未分级",
+            checked = cornerBadge,
+            enabled = ageStyle != HomeSettings.AgeRatingStyle.Hidden,
+            onCheckedChange = { HomeSettings.ageRatingCornerBadge = it },
+        )
+    }
+    SettingsCard(SettingsCardPosition.LAST) {
+        SettingsOptionMenuRow(
+            title = "角标显示时长",
+            options = HomeSettings.AgeRatingCornerDuration.entries.map { it.label },
+            selectedIndex = cornerDuration.ordinal,
+            enabled = cornerEnabled,
+            onSelect = { index ->
+                HomeSettings.ageRatingCornerDuration =
+                    HomeSettings.AgeRatingCornerDuration.entries[index]
+            },
+        )
+    }
+}
 
 /**
  * 「媒体徽章」一节（影视徽章包）：总开关、已添加包列表（名称/规则数/

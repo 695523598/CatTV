@@ -115,6 +115,7 @@ fun ThemeSettingsScreen(onNavigateBack: () -> Unit) {
     val config = AppThemeState.config
     val isCustom = config.source == ThemeSource.CUSTOM
     var seedPickerOpen by remember { mutableStateOf(false) }
+    var navBarPickerOpen by remember { mutableStateOf(false) }
     val glassConfig = LiquidGlassState.config
     var blurValue by remember(glassConfig.blurDp) { mutableStateOf(glassConfig.blurDp.roundToInt().toFloat()) }
     var distortionValue by remember(glassConfig.distortionDp) { mutableStateOf(glassConfig.distortionDp.roundToInt().toFloat()) }
@@ -273,6 +274,9 @@ fun ThemeSettingsScreen(onNavigateBack: () -> Unit) {
                     NavCustomEditor()
                 }
                 SettingsCard(SettingsCardPosition.MIDDLE) {
+                    NavBarColorRow(onCustomClick = { navBarPickerOpen = true })
+                }
+                SettingsCard(SettingsCardPosition.MIDDLE) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -429,6 +433,21 @@ fun ThemeSettingsScreen(onNavigateBack: () -> Unit) {
 
             Spacer(Modifier.height(36.dp))
         }
+    }
+
+    if (navBarPickerOpen) {
+        ThemeColorPickerSheet(
+            title = stringResource(R.string.theme_nav_bar_color),
+            initialColor = if (NavCustomState.config.barColorArgb != 0) {
+                NavCustomState.config.barColorArgb
+            } else {
+                0xFF6750A4.toInt()
+            },
+            onConfirm = { argb ->
+                NavCustomState.barColorArgb = argb
+            },
+            onDismiss = { navBarPickerOpen = false },
+        )
     }
 
     if (seedPickerOpen) {
@@ -782,6 +801,7 @@ private fun PresetSeedCard(
 
 private fun NavEntry.labelRes(): Int = when (this) {
     NavEntry.HOME -> R.string.tab_home
+    NavEntry.STUDIO -> R.string.tab_studio
     NavEntry.RECORDS -> R.string.tab_records
     NavEntry.LIVE -> R.string.common_live
     NavEntry.FOLLOWING -> R.string.tab_following
@@ -790,6 +810,7 @@ private fun NavEntry.labelRes(): Int = when (this) {
 
 private fun NavEntry.iconRes(): Int = when (this) {
     NavEntry.HOME -> R.drawable.ic_tab_home
+    NavEntry.STUDIO -> R.drawable.ic_tab_studio
     NavEntry.RECORDS -> R.drawable.ic_tab_records
     NavEntry.LIVE -> R.drawable.ic_live_fab
     NavEntry.FOLLOWING -> R.drawable.ic_tab_following
@@ -1064,6 +1085,130 @@ private fun NavCustomEditor() {
                         },
                     ),
                 ) {}
+            }
+        }
+    }
+}
+
+/**
+ * 导航栏颜色：跟随主题（默认）/ 预置色板 / 自定义取色。
+ * 选回跟随主题即恢复默认；生效范围底部导航栏 + 搜索圆按钮（见 MainScreen/FloatingNavBar）。
+ */
+@Composable
+private fun NavBarColorRow(onCustomClick: () -> Unit) {
+    val current = NavCustomState.config.barColorArgb
+    val presets = listOf(
+        0xFF111111.toInt(), // 黑
+        0xFFFFFFFF.toInt(), // 白
+        0xFF1B2A4A.toInt(), // 深蓝
+        0xFF123B2F.toInt(), // 墨绿
+        0xFF5C1A24.toInt(), // 酒红
+        0xFFD6336C.toInt(), // 粉
+        0xFF4B2E83.toInt(), // 紫
+        0xFFE07A00.toInt(), // 橙
+        0xFF0E7490.toInt(), // 青
+        0xFF3A3A3C.toInt(), // 灰
+    )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.theme_nav_bar_color),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = stringResource(R.string.theme_nav_bar_color_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            FilterChip(
+                selected = current == 0,
+                onClick = { NavCustomState.barColorArgb = 0 },
+                label = { Text(stringResource(R.string.theme_nav_bar_color_follow)) },
+                colors = MaterialTheme.colorScheme.filterChipColors(),
+            )
+            presets.forEach { argb ->
+                val selected = current == argb
+                Surface(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .clickable { NavCustomState.barColorArgb = argb },
+                    shape = CircleShape,
+                    color = Color(argb),
+                    border = BorderStroke(
+                        width = if (selected) 2.dp else 1.dp,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.outline
+                        },
+                    ),
+                ) {
+                    if (selected) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = null,
+                                tint = if (NavCustomState.isLightBarColor(argb)) {
+                                    Color.Black
+                                } else {
+                                    Color.White
+                                },
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            val customSelected = current != 0 && current !in presets
+            Surface(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .clickable { onCustomClick() },
+                shape = CircleShape,
+                color = if (customSelected) {
+                    Color(current)
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant
+                },
+                border = BorderStroke(
+                    width = if (customSelected) 2.dp else 1.dp,
+                    color = if (customSelected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.outline
+                    },
+                ),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "+",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (customSelected) {
+                            if (NavCustomState.isLightBarColor(current)) {
+                                Color.Black
+                            } else {
+                                Color.White
+                            }
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+            }
+            TextButton(onClick = onCustomClick) {
+                Text(stringResource(R.string.theme_custom_color))
             }
         }
     }

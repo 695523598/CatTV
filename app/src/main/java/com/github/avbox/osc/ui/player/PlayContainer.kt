@@ -445,6 +445,10 @@ class PlayContainer(activity: Activity) : FrameLayout(activity), CustomAdapt, Pl
         if (isAttached()) uiState().hideSkipCapsule()
     }
 
+    fun setAgeRating(rating: String?, mediaType: String?, resolved: Boolean) {
+        if (isAttached()) uiState().setAgeRating(rating, mediaType, resolved)
+    }
+
     fun errorWithRetry(err: String, finish: Boolean, playbackError: Boolean = false) =
         overlays.errorWithRetry(err, finish, playbackError)
 

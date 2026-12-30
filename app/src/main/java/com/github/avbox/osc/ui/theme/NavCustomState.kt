@@ -9,6 +9,7 @@ import com.github.avbox.osc.util.KVKeys
 /** 底部导航可自定义条目。LIVE 是动作入口（打开直播页），其余是分页。 */
 enum class NavEntry(val id: String) {
     HOME("home"),
+    STUDIO("studio"),
     RECORDS("records"),
     LIVE("live"),
     FOLLOWING("following"),
@@ -28,6 +29,8 @@ data class NavCustomConfig(
     val labelBold: Boolean,
     /** 0 = 跟随主题色。 */
     val labelColorArgb: Int,
+    /** 导航栏背景色，0 = 跟随主题（默认，升级不变样）。 */
+    val barColorArgb: Int,
     val navHeightPct: Int,
     val navIconPct: Int,
     val iconSpacingDp: Int,
@@ -38,11 +41,11 @@ data class NavCustomConfig(
 
 object NavCustomState {
 
+    /** 新默认：首页 | 厂牌 | 历史（记录）| 我的；直播/追剧仍可在导航编辑里添加。 */
     val DEFAULT_ENTRIES: List<NavEntry> = listOf(
         NavEntry.HOME,
+        NavEntry.STUDIO,
         NavEntry.RECORDS,
-        NavEntry.LIVE,
-        NavEntry.FOLLOWING,
         NavEntry.SETTINGS,
     )
 
@@ -71,15 +74,12 @@ object NavCustomState {
     val config: NavCustomConfig get() = current
 
     private fun load(): NavCustomConfig = NavCustomConfig(
-        entries = sanitize(
-            KV.get(KVKeys.NAV_CUSTOM_ENTRIES, "")
-                .split(",")
-                .mapNotNull { NavEntry.fromId(it.trim()) },
-        ),
+        entries = loadEntries(),
         labelFontSp = KV.get(KVKeys.NAV_LABEL_FONT_SP, DEFAULT_FONT_SP)
             .coerceIn(FONT_RANGE.first, FONT_RANGE.last),
         labelBold = KV.get(KVKeys.NAV_LABEL_BOLD, false),
         labelColorArgb = KV.get(KVKeys.NAV_LABEL_COLOR, 0),
+        barColorArgb = KV.get(KVKeys.NAV_BAR_COLOR, 0),
         navHeightPct = snapPct(KV.get(KVKeys.NAV_HEIGHT_PCT, 100)),
         navIconPct = snapPct(KV.get(KVKeys.NAV_ICON_PCT, 100)),
         iconSpacingDp = snapSpacing(KV.get(KVKeys.NAV_ICON_SPACING_DP, 0)),
@@ -87,6 +87,30 @@ object NavCustomState {
         searchButtonPct = snapPct(KV.get(KVKeys.SEARCH_BUTTON_PCT, 100)),
         searchIconPct = snapPct(KV.get(KVKeys.SEARCH_ICON_PCT, 100)),
     )
+
+    /**
+     * 厂牌迁移：没存过配置的用新默认；存过的老配置只迁移一次，
+     * 把厂牌插入第二位（超 5 个时从尾部去掉非「我的」、非厂牌的一项），
+     * 之后用户在导航编辑里移除厂牌不会再被塞回来。
+     */
+    private fun loadEntries(): List<NavEntry> {
+        val raw = KV.get(KVKeys.NAV_CUSTOM_ENTRIES, "")
+        if (raw.isBlank()) return DEFAULT_ENTRIES
+        val stored = raw.split(",").mapNotNull { NavEntry.fromId(it.trim()) }
+        if (KV.get(KVKeys.NAV_STUDIO_MIGRATED, false)) return sanitize(stored)
+        KV.put(KVKeys.NAV_STUDIO_MIGRATED, true)
+        if (NavEntry.STUDIO in stored) return sanitize(stored)
+        val migrated = stored.toMutableList()
+        migrated.add(minOf(1, migrated.size), NavEntry.STUDIO)
+        while (migrated.size > MAX_ENTRIES) {
+            val drop = migrated.indexOfLast { it != NavEntry.SETTINGS && it != NavEntry.STUDIO }
+            if (drop < 0) break
+            migrated.removeAt(drop)
+        }
+        val clean = sanitize(migrated)
+        KV.put(KVKeys.NAV_CUSTOM_ENTRIES, clean.joinToString(",") { it.id })
+        return clean
+    }
 
     /** 去重、限 1~5 个、至少留一个分页、「我的」不可移除（防改完进不去设置）。 */
     fun sanitize(list: List<NavEntry>): List<NavEntry> {
@@ -130,6 +154,13 @@ object NavCustomState {
         set(value) {
             KV.put(KVKeys.NAV_LABEL_COLOR, value)
             current = current.copy(labelColorArgb = value)
+        }
+
+    var barColorArgb: Int
+        get() = current.barColorArgb
+        set(value) {
+            KV.put(KVKeys.NAV_BAR_COLOR, value)
+            current = current.copy(barColorArgb = value)
         }
 
     var navHeightPct: Int
@@ -185,6 +216,17 @@ object NavCustomState {
         labelFontSp = DEFAULT_FONT_SP
         labelBold = false
         labelColorArgb = 0
+    }
+
+    /** 自定义导航栏色是否为浅色（决定图标/文字用深字还是白字，保证对比度）。 */
+    fun isLightBarColor(argb: Int): Boolean {
+        if (argb == 0) return false
+        val r = ((argb shr 16) and 0xFF) / 255.0
+        val g = ((argb shr 8) and 0xFF) / 255.0
+        val b = (argb and 0xFF) / 255.0
+        fun lin(c: Double) = if (c <= 0.03928) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
+        val luminance = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+        return luminance > 0.35
     }
 
     fun resetSizes() {

@@ -55,6 +55,8 @@ import com.github.avbox.osc.util.HomeSettings
 fun RatingBadgesRow(
     badges: List<MdbListApi.Rating>,
     ageRating: String? = null,
+    // 媒体类型 movie/show，美国分级样式按电影/剧集映射用
+    mediaType: String? = null,
     modifier: Modifier = Modifier,
     // 评分缺失原因小字（详情页用）：没填 key/额度用完等，显示在徽章行下方
     hint: String? = null,
@@ -62,12 +64,14 @@ fun RatingBadgesRow(
     val scalePercent by HomeSettings.ratingBadgeScalePercentFlow.collectAsStateWithLifecycle()
     val order by HomeSettings.ratingBadgeOrderFlow.collectAsStateWithLifecycle()
     val hidden by HomeSettings.ratingBadgeHiddenFlow.collectAsStateWithLifecycle()
+    val ageStyle by HomeSettings.ageRatingStyleFlow.collectAsStateWithLifecycle()
     val metrics = BadgeMetrics(scalePercent / 100f)
     val byLabel = badges.associateBy { it.label }
     val knownLabels = HomeSettings.RatingBadgeKind.entries.map { it.label }.toSet()
     val hasVisible = order.any { kind ->
         kind !in hidden && when (kind) {
-            HomeSettings.RatingBadgeKind.Age -> !ageRating.isNullOrEmpty()
+            HomeSettings.RatingBadgeKind.Age -> !ageRating.isNullOrEmpty() &&
+                ageStyle != HomeSettings.AgeRatingStyle.Hidden
             else -> byLabel.containsKey(kind.label)
         }
     } || badges.any { it.label !in knownLabels }
@@ -75,14 +79,15 @@ fun RatingBadgesRow(
     // 分级标单独一行居中，放在评分徽章行正上方中间（仿模板图），
     // 徽章多换行时分级仍居中不被挤到边上；隐藏设置照常生效
     val showAge = !ageRating.isNullOrEmpty() &&
-        HomeSettings.RatingBadgeKind.Age !in hidden
+        HomeSettings.RatingBadgeKind.Age !in hidden &&
+        ageStyle != HomeSettings.AgeRatingStyle.Hidden
     Column(
         modifier = modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(metrics.rowSpacing),
     ) {
         if (showAge) {
-            AgeRatingBadge(ageRating = ageRating!!, metrics = metrics)
+            AgeRatingBadge(ageRating = ageRating!!, mediaType = mediaType, metrics = metrics)
         }
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(metrics.itemSpacing, Alignment.CenterHorizontally),
@@ -155,11 +160,35 @@ private class BadgeMetrics(val scale: Float) {
  * 详情页元信息行单独调用时同样跟随「评分图标」设置（大小与隐藏）。
  */
 @Composable
-internal fun AgeRatingBadge(ageRating: String) {
+internal fun AgeRatingBadge(ageRating: String, mediaType: String? = null) {
     val scalePercent by HomeSettings.ratingBadgeScalePercentFlow.collectAsStateWithLifecycle()
     val hidden by HomeSettings.ratingBadgeHiddenFlow.collectAsStateWithLifecycle()
+    val ageStyle by HomeSettings.ageRatingStyleFlow.collectAsStateWithLifecycle()
+    // 「不显示」是总开关，优先于评分图标里单独隐藏分级
+    if (ageStyle == HomeSettings.AgeRatingStyle.Hidden) return
     if (HomeSettings.RatingBadgeKind.Age in hidden) return
-    AgeRatingBadge(ageRating = ageRating, metrics = BadgeMetrics(scalePercent / 100f))
+    AgeRatingBadge(
+        ageRating = ageRating,
+        mediaType = mediaType,
+        metrics = BadgeMetrics(scalePercent / 100f),
+    )
+}
+
+/**
+ * 点播画面右下角分级角标：样式跟随分级标识设置，缺分级显示「未分级」。
+ * 选「不显示」时不渲染；开关与显示时长由播放页控制。
+ */
+@Composable
+fun AgeRatingCornerBadge(ageRating: String?, mediaType: String? = null) {
+    val ageStyle by HomeSettings.ageRatingStyleFlow.collectAsStateWithLifecycle()
+    if (ageStyle == HomeSettings.AgeRatingStyle.Hidden) return
+    // 角标比徽章行略大一点保证播放画面可读，固定倍数不随评分图标滑杆
+    val metrics = BadgeMetrics(1.25f)
+    if (ageRating.isNullOrBlank()) {
+        UsAgeRatingBadge(text = "未分级", metrics = metrics)
+    } else {
+        AgeRatingBadge(ageRating = ageRating, mediaType = mediaType, metrics = metrics)
+    }
 }
 
 /**
@@ -171,7 +200,7 @@ internal fun RatingBadgeIcon(kind: HomeSettings.RatingBadgeKind) {
     val scalePercent by HomeSettings.ratingBadgeScalePercentFlow.collectAsStateWithLifecycle()
     val metrics = BadgeMetrics(scalePercent / 100f * 1.4f)
     if (kind == HomeSettings.RatingBadgeKind.Age) {
-        AgeRatingBadge(ageRating = "12+", metrics = metrics)
+        AgeRatingBadge(ageRating = "12+", metrics = metrics, ignoreHidden = true)
         return
     }
     val style = ratingBadgeStyle(kind.label)
@@ -246,10 +275,122 @@ private fun Modifier.gradientBadge(base: Color, metrics: BadgeMetrics, circle: B
         )
 }
 
+/** 美式分级原始字符串集合，命中直接显示不映射。 */
+private val US_AGE_RATINGS = setOf(
+    "G", "PG", "PG-13", "R", "NC-17",
+    "TV-Y", "TV-Y7", "TV-G", "TV-PG", "TV-14", "TV-MA",
+)
+
+/** 纯数字年龄（"15"、"15+"）才算年龄数；PG-13 这类不抽数字防误映射。 */
+private fun ageNumberOf(ageRating: String): Int? {
+    val raw = ageRating.trim().uppercase()
+    if (!raw.matches(Regex("""\d+\+?"""))) return null
+    return raw.filter { it.isDigit() }.toIntOrNull()
+}
+
+/**
+ * 数字年龄 → 美式分级。电影：≤6 G、7–12 PG、13–16 PG-13、17 R、18+ NC-17；
+ * 剧集：≤6 TV-Y7、7–12 TV-PG、13–15 TV-14、16+ TV-MA。
+ * 媒体类型未知按电影映射（原始美式字符串不受影响，直接显示）。
+ */
+private fun usAgeRatingText(ageRating: String, mediaType: String?): String {
+    val raw = ageRating.trim().uppercase()
+    if (raw in US_AGE_RATINGS) return raw
+    val age = ageNumberOf(raw) ?: return ageRating.trim()
+    val isShow = mediaType == "show" || mediaType == "tv"
+    return if (isShow) {
+        when {
+            age <= 6 -> "TV-Y7"
+            age <= 12 -> "TV-PG"
+            age <= 15 -> "TV-14"
+            else -> "TV-MA"
+        }
+    } else {
+        when {
+            age <= 6 -> "G"
+            age <= 12 -> "PG"
+            age <= 16 -> "PG-13"
+            age == 17 -> "R"
+            else -> "NC-17"
+        }
+    }
+}
+
+/** 美式原始分级 → 台式年龄段（台式样式下不出现 PG-13 拼辅12级这种混搭）。 */
+private fun taiwanAgeNumberOf(ageRating: String): Int? {
+    ageNumberOf(ageRating)?.let { return it }
+    return when (ageRating.trim().uppercase()) {
+        "G", "TV-Y", "TV-G" -> 0
+        "PG", "TV-Y7", "TV-PG" -> 6
+        "PG-13", "TV-14" -> 12
+        "R" -> 15
+        "NC-17", "TV-MA" -> 18
+        else -> null
+    }
+}
+
 @Composable
-private fun AgeRatingBadge(ageRating: String, metrics: BadgeMetrics) {
+private fun AgeRatingBadge(
+    ageRating: String,
+    mediaType: String? = null,
+    metrics: BadgeMetrics,
+    // 设置格子预览用：样式选「不显示」时预览仍要能看到样子（按台式画）
+    ignoreHidden: Boolean = false,
+) {
+    val ageStyle by HomeSettings.ageRatingStyleFlow.collectAsStateWithLifecycle()
+    when (ageStyle) {
+        HomeSettings.AgeRatingStyle.Hidden ->
+            if (ignoreHidden) TaiwanAgeRatingBadge(ageRating = ageRating, metrics = metrics)
+            else return
+        HomeSettings.AgeRatingStyle.Us ->
+            UsAgeRatingBadge(text = usAgeRatingText(ageRating, mediaType), metrics = metrics)
+        HomeSettings.AgeRatingStyle.Taiwan ->
+            TaiwanAgeRatingBadge(ageRating = ageRating, metrics = metrics)
+    }
+}
+
+/** 美国样式：单块小标，深底白字描边，仿美式分级标。 */
+@Composable
+private fun UsAgeRatingBadge(text: String, metrics: BadgeMetrics) {
+    Box(
+        modifier = Modifier
+            .height(metrics.height)
+            .shadow(
+                elevation = metrics.shadowElevation,
+                shape = RoundedCornerShape(metrics.corner),
+                clip = false,
+            )
+            .clip(RoundedCornerShape(metrics.corner))
+            .background(Color(0xE61A1A1A))
+            .border(
+                width = (1f * metrics.scale).dp,
+                color = Color.White.copy(alpha = 0.85f),
+                shape = RoundedCornerShape(metrics.corner),
+            )
+            .padding(horizontal = (6f * metrics.scale).dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = metrics.labelStyle,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+            maxLines = 1,
+        )
+    }
+}
+
+/** 台湾样式：年龄段实色块 + 白底分级名左右拼合（原有连体拼色）。 */
+@Composable
+private fun TaiwanAgeRatingBadge(ageRating: String, metrics: BadgeMetrics) {
     // 年龄段配色+分级名按区间映射（7+ 属保护级，不再误标限制级）
-    val ageNumber = ageRating.filter { it.isDigit() }.toIntOrNull()
+    val ageNumber = taiwanAgeNumberOf(ageRating)
+    // 美式原始分级换成对应年龄段显示，数字年龄原样显示
+    val ageText = if (ageNumberOf(ageRating) != null || ageNumber == null) {
+        ageRating.trim()
+    } else {
+        "$ageNumber+"
+    }
     val ageColor = when {
         ageNumber == null -> Color(0xFFF29900)
         ageNumber < 6 -> Color(0xFF00B51D)
@@ -297,7 +438,7 @@ private fun AgeRatingBadge(ageRating: String, metrics: BadgeMetrics) {
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = ageRating,
+                text = ageText,
                 style = metrics.labelStyle,
                 fontWeight = FontWeight.Bold,
                 color = ageTextColor,
