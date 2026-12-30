@@ -43,15 +43,19 @@ jobs:
           chmod +x ./gradlew
           ./gradlew :app:assembleDebug --no-daemon
       - name: Rename APK
-        run: "cp app/build/outputs/apk/debug/*.apk CatTV.apk"
+        run: |
+          VERSION=$(grep -o 'versionName = "[^"]*"' app/build.gradle.kts | cut -d'"' -f2)
+          APK="CatTV-${VERSION}-arm64-v8a.apk"
+          cp app/build/outputs/apk/debug/*.apk "$APK"
+          echo "APK_NAME=$APK" >> "$GITHUB_ENV"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          ls -lh "$APK"
       - uses: actions/upload-artifact@v7
         with:
-          path: CatTV.apk
+          path: ${{ env.APK_NAME }}
           archive: false
 
       - name: Publish APK to Releases
         env:
           GH_TOKEN: ${{ github.token }}
-
-        run: gh release create build-${{ github.run_number }} CatTV.apk --title CatTV-build-${{ github.run_number }} --notes "Debug build ${{ github.run_number }}"
-
+        run: gh release create build-${{ github.run_number }} "$APK_NAME" --title "CatTV $VERSION · arm64-v8a" --notes "CatTV $VERSION · arm64-v8a"
