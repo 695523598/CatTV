@@ -252,15 +252,15 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
                 setMdbHint(
                     when {
                         apiKey.isEmpty() && !tmdbEnabled ->
-                            "填 MDBList key 并打开 TMDB 显示 IMDb/烂番茄/MC 完整评分（配置管理 → TMDB）"
+                            "填 MDBList key 并打开 TMDB 显示完整评分"
                         apiKey.isEmpty() && tmdbKeyMissing ->
-                            "填 MDBList key 和 TMDB key 显示 IMDb/烂番茄/MC 完整评分（配置管理 → TMDB）"
+                            "填 MDBList 和 TMDB key 显示完整评分"
                         apiKey.isEmpty() ->
-                            "填 MDBList key 显示 IMDb/烂番茄/MC 完整评分（配置管理 → TMDB）"
+                            "填 MDBList key 显示完整评分"
                         !tmdbEnabled ->
-                            "TMDB 没打开，完整评分出不来，先显示 TMDB+豆瓣（配置管理 → TMDB 打开开关）"
+                            "TMDB 没打开，先显示已有的评分"
                         else ->
-                            "没填 TMDB key，完整评分出不来，先显示 TMDB+豆瓣（配置管理 → TMDB 填 key）"
+                            "没填 TMDB key，先显示已有的评分"
                     },
                 )
             }
@@ -327,6 +327,16 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
             }
             _mdbRatings.value = mergeTmdbFallback(merged.ratings, fallback)
             _ageRating.value = merged.ageRating
+            // 查到的评分回写共用缓存：点同一部片其它源直接复用同一份，不各显各的
+            if (merged.ratings.isNotEmpty()) {
+                RatingLookup.remember(
+                    name, altName, year,
+                    RatingLookup.Result(
+                        merged.ratings, merged.ageRating,
+                        mediaType = hitMediaType ?: seeded?.mediaType,
+                    ),
+                )
+            }
             // hint 按实际缺什么显隐：齐全清掉；缺失按分类说清缺什么、去哪补。
             // 只有 TMDB+豆瓣时点名还缺哪些来源，不让用户猜是没数据还是 key 出问题。
             val missing = MdbListApi.missingLabels(merged)
@@ -334,31 +344,30 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
                 when {
                     missing.isEmpty() -> null
                     failureKind == "timeout" ->
-                        "完整评分查询超时，先显示已有的，重进本页会自动重试"
+                        "评分查询超时，重进本页重试"
                     failureKind == "no_match" ->
-                        "TMDB 没匹配到这部片（或 TMDB 连不上），完整评分暂时出不来，先显示 TMDB+豆瓣"
+                        "TMDB 没匹配到，先显示已有的评分"
                     result.error == MdbListApi.ERR_INVALID_KEY ->
-                        "MDBList key 无效，完整评分出不来（配置管理 → TMDB 检查 key）"
+                        "MDBList key 无效，检查配置管理 → TMDB"
                     result.error == MdbListApi.ERR_RATE_LIMIT ->
-                        "MDBList 今日额度已用完，完整评分明天恢复（北京时间早上 8 点重置）"
+                        "MDBList 额度用完，明早 8 点恢复"
                     result.error == MdbListApi.ERR_NOT_FOUND ->
-                        "MDBList 里没这部片的完整评分，先显示 TMDB+豆瓣"
+                        "MDBList 没这部片的完整评分"
                     result.error == MdbListApi.ERR_PROXY ||
                         result.error == MdbListApi.ERR_PROXY_DNS ||
                         result.error == MdbListApi.ERR_PROXY_TIMEOUT ||
                         result.error == MdbListApi.ERR_PROXY_RESET ->
-                        "MDBList 代理连不上或返回错误，完整评分暂时出不来（配置管理 → TMDB 检查代理地址）"
+                        "MDBList 代理连不上，检查代理地址"
                     result.error == MdbListApi.ERR_NETWORK ||
                         result.error == MdbListApi.ERR_DNS ||
                         result.error == MdbListApi.ERR_TIMEOUT ||
                         result.error == MdbListApi.ERR_RESET ||
                         result.error == MdbListApi.ERR_HTTP ->
-                        "MDBList 连不上，完整评分暂时出不来，检查网络后重进本页（直连不通可在配置管理 → TMDB 填代理）"
+                        "MDBList 连不上，检查网络后重进本页"
                     result.error == MdbListApi.ERR_NO_KEY ->
-                        "填 MDBList key 显示 IMDb/烂番茄/MC 完整评分（配置管理 → TMDB）"
+                        "填 MDBList key 显示完整评分"
                     else ->
-                        "完整评分还缺 " + missing.joinToString("/") +
-                            "，MDBList 暂时没数据，先显示已有的"
+                        "还缺 " + missing.joinToString("/") + "，先显示已有的"
                 },
             )
             // 还缺核心来源/分级就清 key，下次进页再补查，不锁死
@@ -406,7 +415,7 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
                     // 查不到/超时说清，不静默缺豆瓣徽章
                     setDoubanHint(
                         if (timed == null) {
-                            "豆瓣评分没查到（这部片可能还没开分，或豆瓣连不上），重进本页会自动重试"
+                            "豆瓣分没查到，重进本页重试"
                         } else {
                             "豆瓣评分没查到"
                         },

@@ -16,6 +16,8 @@ data class TmdbSearchHit(
     val voteCount: Int = 0,
     // 首页厂牌/平台大卡背景图用；旧缓存 JSON 缺字段时 Gson 给 null，读取处需判空
     val backdropPath: String? = "",
+    // 排行榜行类型文案用（TMDB genre_ids）；旧缓存 JSON 缺字段 Gson 给 null，读取处判空
+    val genreIds: List<Int>? = null,
 )
 
 data class TmdbCastMember(

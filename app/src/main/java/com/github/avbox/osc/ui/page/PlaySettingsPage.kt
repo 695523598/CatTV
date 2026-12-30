@@ -38,6 +38,8 @@ import com.github.avbox.osc.ui.components.SettingsSliderRow
 import com.github.avbox.osc.ui.components.SettingsSwitchRow
 import com.github.avbox.osc.ui.components.TopBarActionBox
 import com.github.avbox.osc.ui.settings.UiSettingsState
+import com.github.avbox.osc.util.PlaybackPrefs
+import com.github.avbox.osc.util.SUBTITLE_COLOR_PALETTE
 import kotlin.math.roundToInt
 
 private const val DecodeHard = "硬解码" // i18n: keep
@@ -56,7 +58,6 @@ fun PlaySettingsScreen(onNavigateBack: () -> Unit) {
     var showPrewarmWarning by remember { mutableStateOf(false) }
     var sliderPreloadDuration by remember(config.preloadDuration) { mutableStateOf(config.preloadDuration) }
     var sliderCacheSize by remember(config.exoCacheSizeMb) { mutableStateOf(config.exoCacheSizeMb) }
-
     val listState = rememberScrollState()
     AppTopBarScaffold(
         titleContent = {
@@ -190,11 +191,6 @@ fun PlaySettingsScreen(onNavigateBack: () -> Unit) {
                             if (checked && config.playRender != 1) PlaybackSettingsState.playRender = 1
                             PlaybackSettingsState.playTunnel = checked
                         },
-                    )
-                    SettingsSwitchRow(
-                        title = stringResource(R.string.settings_play_prefer_aac),
-                        checked = config.preferAac,
-                        onCheckedChange = { PlaybackSettingsState.preferAac = it },
                     )
                 }
             }
@@ -342,4 +338,195 @@ fun PlaySettingsScreen(onNavigateBack: () -> Unit) {
             },
         )
     }
+}
+
+/**
+ * 「字幕与音轨」独立设置页：设置主页「播放与观看」组入口直达。
+ * 字幕画面调节（位置/字号/颜色/描边/背景/延迟）与 AAC 优先全在本页；
+ * 播放页只保留选字幕轨/音轨，不放调节面板。
+ */
+@Composable
+fun SubtitleAudioSettingsScreen(onNavigateBack: () -> Unit) {
+    val config = PlaybackSettingsState.config
+    // 字幕画面调节只在设置里调（PlaybackPrefs.subtitleAdjust），播放页不放调节面板
+    val subtitleAdjust = PlaybackPrefs.subtitleAdjust
+    var sliderSubtitleOffsetX by remember(subtitleAdjust.offsetXPercent) {
+        mutableStateOf(subtitleAdjust.offsetXPercent)
+    }
+    var sliderSubtitleOffsetY by remember(subtitleAdjust.offsetYPercent) {
+        mutableStateOf(subtitleAdjust.offsetYPercent)
+    }
+    var sliderSubtitleFontScale by remember(subtitleAdjust.fontScalePercent) {
+        mutableStateOf(subtitleAdjust.fontScalePercent)
+    }
+    var sliderSubtitleEdgeWidth by remember(subtitleAdjust.edgeWidth) {
+        mutableStateOf(subtitleAdjust.edgeWidth)
+    }
+    var sliderSubtitleBgAlpha by remember(subtitleAdjust.bgAlphaPercent) {
+        mutableStateOf(subtitleAdjust.bgAlphaPercent)
+    }
+    var sliderSubtitleDelayMs by remember(subtitleAdjust.delayMs) {
+        mutableStateOf(subtitleAdjust.delayMs)
+    }
+
+    AppTopBarScaffold(
+        titleContent = {
+            Text(
+                text = "字幕与音轨",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        },
+        navigationIcon = {
+            TopBarActionBox(R.drawable.ic_arrow_left, stringResource(R.string.common_back), onClick = onNavigateBack)
+        },
+    ) { topPad, _ ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 8.dp),
+        ) {
+            Spacer(Modifier.height(topPad + 8.dp))
+
+            // 字幕与音轨：位置偏移 -50%..50%（0% 正中、5% 一档吸附，量程对称
+            // 故滑杆 0% 天然居中）；字号/颜色/描边/背景/延迟同页调节，播放页不放调节面板。
+            SettingsGroup(title = "字幕位置") {
+                SettingsCard(SettingsCardPosition.SINGLE) {
+                    SettingsSliderRow(
+                        title = "字幕水平偏移",
+                        value = sliderSubtitleOffsetX.toFloat(),
+                        valueText = formatSignedPercent(sliderSubtitleOffsetX),
+                        valueRange = -50f..50f,
+                        steps = 19,
+                        onValueChange = { sliderSubtitleOffsetX = (it / 5).roundToInt() * 5 },
+                        onValueChangeFinished = {
+                            PlaybackPrefs.setSubtitleOffsetX(sliderSubtitleOffsetX)
+                        },
+                    )
+                    SettingsSliderRow(
+                        title = "字幕垂直偏移",
+                        value = sliderSubtitleOffsetY.toFloat(),
+                        valueText = formatSignedPercent(sliderSubtitleOffsetY),
+                        valueRange = -50f..50f,
+                        steps = 19,
+                        onValueChange = { sliderSubtitleOffsetY = (it / 5).roundToInt() * 5 },
+                        onValueChangeFinished = {
+                            PlaybackPrefs.setSubtitleOffsetY(sliderSubtitleOffsetY)
+                        },
+                    )
+                    TextButton(
+                        onClick = {
+                            sliderSubtitleOffsetX = 0
+                            sliderSubtitleOffsetY = 0
+                            PlaybackPrefs.resetSubtitleOffset()
+                        },
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                    ) {
+                        Text("恢复默认位置")
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(28.dp))
+
+            SettingsGroup(title = "字幕样式") {
+                SettingsCard(SettingsCardPosition.SINGLE) {
+                    SettingsSliderRow(
+                        title = "字幕字号",
+                        value = sliderSubtitleFontScale.toFloat(),
+                        valueText = "${sliderSubtitleFontScale}%",
+                        valueRange = 50f..200f,
+                        steps = 29,
+                        onValueChange = { sliderSubtitleFontScale = (it / 5).roundToInt() * 5 },
+                        onValueChangeFinished = {
+                            PlaybackPrefs.setSubtitleFontScale(sliderSubtitleFontScale)
+                        },
+                    )
+                    SettingsOptionMenuRow(
+                        title = "字幕颜色",
+                        valueText = SUBTITLE_COLOR_PALETTE
+                            .firstOrNull { it.second == subtitleAdjust.textColorArgb }?.first
+                            ?: SUBTITLE_COLOR_PALETTE.first().first,
+                        options = SUBTITLE_COLOR_PALETTE.map { it.first },
+                        selectedIndex = SUBTITLE_COLOR_PALETTE
+                            .indexOfFirst { it.second == subtitleAdjust.textColorArgb }
+                            .coerceAtLeast(0),
+                        onSelect = { idx ->
+                            PlaybackPrefs.setSubtitleTextColor(SUBTITLE_COLOR_PALETTE[idx].second)
+                        },
+                    )
+                    SettingsSwitchRow(
+                        title = "字幕描边",
+                        checked = subtitleAdjust.edgeEnabled,
+                        onCheckedChange = { PlaybackPrefs.setSubtitleEdgeEnabled(it) },
+                    )
+                    SettingsSliderRow(
+                        title = "描边粗细",
+                        value = sliderSubtitleEdgeWidth.toFloat(),
+                        valueText = "$sliderSubtitleEdgeWidth",
+                        valueRange = 0f..10f,
+                        steps = 9,
+                        onValueChange = { sliderSubtitleEdgeWidth = it.roundToInt() },
+                        onValueChangeFinished = {
+                            PlaybackPrefs.setSubtitleEdgeWidth(sliderSubtitleEdgeWidth)
+                        },
+                    )
+                    SettingsSliderRow(
+                        title = "字幕背景透明度",
+                        value = sliderSubtitleBgAlpha.toFloat(),
+                        valueText = "${sliderSubtitleBgAlpha}%",
+                        valueRange = 0f..100f,
+                        steps = 19,
+                        onValueChange = { sliderSubtitleBgAlpha = (it / 5).roundToInt() * 5 },
+                        onValueChangeFinished = {
+                            PlaybackPrefs.setSubtitleBgAlpha(sliderSubtitleBgAlpha)
+                        },
+                    )
+                    SettingsSliderRow(
+                        title = "字幕延迟",
+                        value = sliderSubtitleDelayMs.toFloat(),
+                        valueText = formatSubtitleDelay(sliderSubtitleDelayMs),
+                        valueRange = -5000f..5000f,
+                        steps = 19,
+                        onValueChange = { sliderSubtitleDelayMs = (it / 500).roundToInt() * 500 },
+                        onValueChangeFinished = {
+                            PlaybackPrefs.setSubtitleDelayMs(sliderSubtitleDelayMs)
+                        },
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(28.dp))
+
+            SettingsGroup(title = "音轨") {
+                SettingsCard(SettingsCardPosition.SINGLE) {
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.settings_play_prefer_aac),
+                        subtitle = "多音轨时优先选 AAC 编码，手动选过的音轨不覆盖",
+                        checked = config.preferAac,
+                        onCheckedChange = { PlaybackSettingsState.preferAac = it },
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(64.dp))
+        }
+    }
+}
+
+/** 偏移数值标签：0% / +10% / -15%。 */
+private fun formatSignedPercent(value: Int): String = when {
+    value > 0 -> "+$value%"
+    value < 0 -> "$value%"
+    else -> "0%"
+}
+
+/** 延迟数值标签：0s / +1.5s / -0.5s（正值字幕推迟）。 */
+private fun formatSubtitleDelay(delayMs: Int): String {
+    if (delayMs == 0) return "0s"
+    val seconds = delayMs / 1000f
+    val text = if (delayMs % 1000 == 0) "${delayMs / 1000}" else "%.1f".format(seconds)
+    return if (delayMs > 0) "+${text}s" else "${text}s"
 }

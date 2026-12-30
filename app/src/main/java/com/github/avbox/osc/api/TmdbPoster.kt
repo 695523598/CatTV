@@ -109,9 +109,12 @@ object TmdbPoster {
         for (raw in listOf(name, altName)) {
             val text = raw.orEmpty().trim()
             if (text.isEmpty()) continue
-            result.add(text)
+            // 清理版优先：带（剧版）/更新至02集等后缀的源标题原样搜，
+            // TMDB 搜索结果常只有同名剧集/纪录片、本片不在结果里导致匹配不到；
+            // 先用主名搜，原始标题作兜底候选保留。
             val cleaned = TmdbApi.cleanTitle(text)
             if (cleaned.isNotEmpty()) result.add(cleaned)
+            result.add(text)
             val variant = TmdbApi.qualityTagVariant(text)
             if (variant.isNotEmpty()) result.add(variant)
             // 斜杠分隔的双名（中文/英文）拆开都试

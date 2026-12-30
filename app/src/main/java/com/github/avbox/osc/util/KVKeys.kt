@@ -102,6 +102,20 @@ object KVKeys {
     const val HOME_HERO_COUNT = "home_hero_count"
     // 大海报自动轮播间隔秒数，0 关闭，默认 5
     const val HOME_HERO_INTERVAL = "home_hero_interval_sec"
+    // 海报入场特效 id：auto/star_ring/drop_card/wave_flip/fan/side_slide/off，默认 auto
+    const val HOME_POSTER_ENTRANCE_EFFECT = "home_poster_entrance_effect"
+    // 海报入场动画时长毫秒 300-2000（50ms 一档），默认 900
+    const val HOME_POSTER_ENTRANCE_DURATION_MS = "home_poster_entrance_duration_ms"
+    // 分类平台与榜单大小（小/中/大）：全部分类/播出平台/热门榜单/平台热榜/厂牌榜单各一份，
+    // 值 small/standard/large，默认 standard（与此前大小一致）
+    const val HOME_CATS_CARD_SIZE = "home_cats_card_size"
+    const val HOME_PLATFORM_CARD_SIZE = "home_platform_card_size"
+    const val HOME_HOT_CARD_SIZE = "home_hot_card_size"
+    const val HOME_PLATFORM_HOT_CARD_SIZE = "home_platform_hot_card_size"
+    const val HOME_STUDIO_CARD_SIZE = "home_studio_card_size"
+    // 首页显示小浮窗：显示观看历史栏目 / 显示栏目筛选（全部›）按钮，默认都显示
+    const val HOME_SHOW_WATCH_HISTORY = "home_show_watch_history"
+    const val HOME_SHOW_FILTER_BUTTON = "home_show_filter_button"
     const val ISO_LPCM = "player_iso_lpcm"
     const val ISO_LPCM_DEFAULT = true
     const val ISO_TRUEHD_CORE = "player_iso_truehd_core"
@@ -196,4 +210,17 @@ object KVKeys {
     const val APP_ICON_CUSTOM = "app_icon_custom"
     const val WALLPAPER_BLUR_DP = "wallpaper_blur_dp"
     const val WALLPAPER_DIM_PCT = "wallpaper_dim_pct"
+    // 字幕与音轨（第五组）：字幕位置偏移百分比 -50..50（5 一档，0 居中/默认位置）、
+    // AAC 优先（与旧 play_prefer_aac 双写，见 PlaybackSettingsState）、字幕画面调节
+    // （字号缩放百分比/文字颜色 ARGB/描边开关与粗细/背景透明度百分比/延迟毫秒）。
+    const val SUBTITLE_OFFSET_X_PERCENT = "subtitle_offset_x_percent"
+    const val SUBTITLE_OFFSET_Y_PERCENT = "subtitle_offset_y_percent"
+    const val AUDIO_AAC_PREFERRED = "audio_aac_preferred"
+    const val SUBTITLE_FONT_SCALE_PERCENT = "subtitle_font_scale_percent"
+    const val SUBTITLE_TEXT_COLOR = "subtitle_text_color"
+    const val SUBTITLE_EDGE_ENABLED = "subtitle_edge_enabled"
+    const val SUBTITLE_EDGE_WIDTH = "subtitle_edge_width"
+    const val SUBTITLE_BG_ALPHA_PERCENT = "subtitle_bg_alpha_percent"
+    const val SUBTITLE_DELAY_MS = "subtitle_delay_ms"
+    const val SUBTITLE_STYLE_CUSTOMIZED = "subtitle_style_customized"
 }

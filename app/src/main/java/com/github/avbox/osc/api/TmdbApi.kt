@@ -80,14 +80,14 @@ object TmdbApi {
     private val TITLE_INVISIBLE = Regex("[\u200B-\u200F\u2060\uFEFF\u00AD]") // i18n: keep(片名清洗词表)
 
     private val TITLE_TRAILING_LABEL = Regex(
-        """\s*(?:更新至\d+集|连载至\d+集|第\d+集|全\d+集|抢先版|抢先|HDTC|HDTS|TC版|TS版|CAM版|枪版|杜比视界|杜比全景声|全景声|中英双字|国语版|粤语版|台版|港版|日版|美版|英版|韩版|泰版|未删减|无删减|删减版|修复版|加长版|导演剪辑版|完结版|全集|完结|国语|粤语|英语|中字|中英字幕|双字|双语|原声|高清|超清|蓝光|真彩|臻彩|帧享|巨幕|高帧|高码|无水印|HDR|2160P|1080I|1080P|720P|4K|8K|HD|H\.265|H265|HEVC|X265|X264|60帧|120帧|60FPS|120FPS|杜比)$""", // i18n: keep(片名清洗词表)
+        """\s*(?:更新至\d+集|连载至\d+集|第\d+集|全\d+集|电视剧版|剧版|电影版|抢先版|抢先|HDTC|HDTS|TC版|TS版|CAM版|枪版|杜比视界|杜比全景声|全景声|中英双字|国语版|粤语版|台版|港版|日版|美版|英版|韩版|泰版|未删减|无删减|删减版|修复版|加长版|导演剪辑版|完结版|全集|完结|国语|粤语|英语|中字|中英字幕|双字|双语|原声|高清|超清|蓝光|真彩|臻彩|帧享|巨幕|高帧|高码|无水印|HDR|2160P|1080I|1080P|720P|4K|8K|HD|H\.265|H265|HEVC|X265|X264|60帧|120帧|60FPS|120FPS|杜比)$""", // i18n: keep(片名清洗词表)
         RegexOption.IGNORE_CASE,
     )
 
     private val TITLE_BRACKETS = Regex("""[\[【][^\]】]*[\]】]""")
 
     private val TITLE_LABEL_PARENS = Regex(
-        """[（(]\s*(?:\d{4}|国语版|粤语版|台版|港版|日版|美版|韩版|未删减|无删减|删减版|修复版|导演剪辑版|加长版|杜比视界|杜比|全景声|真彩|臻彩|帧享|巨幕|高帧|高码|无水印|国语|粤语|英语|中字|双语|高清|蓝光|全集|完结|抢先版|抢先|中英双字|双字|HDR|4K|8K|HD|BD|TS|TC|DVD|WEB-?DL|BluRay|REMUX|H\.?265|X265|X264|HEVC)\s*[)）]""", // i18n: keep(片名清洗词表)
+        """[（(]\s*(?:\d{4}|电视剧版|剧版|电影版|更新至\d+集|连载至\d+集|全\d+集|国语版|粤语版|台版|港版|日版|美版|韩版|未删减|无删减|删减版|修复版|导演剪辑版|加长版|杜比视界|杜比|全景声|真彩|臻彩|帧享|巨幕|高帧|高码|无水印|国语|粤语|英语|中字|双语|高清|蓝光|全集|完结|抢先版|抢先|中英双字|双字|HDR|4K|8K|HD|BD|TS|TC|DVD|WEB-?DL|BluRay|REMUX|H\.?265|X265|X264|HEVC)\s*[)）]""", // i18n: keep(片名清洗词表)
         RegexOption.IGNORE_CASE,
     )
 
@@ -219,7 +219,22 @@ object TmdbApi {
         return builder.toString()
     }
 
-    data class TmdbCompany(val id: Int, val name: String, val originCountry: String)
+    data class TmdbCompany(
+        val id: Int,
+        val name: String,
+        val originCountry: String,
+        val logoPath: String = "",
+        val isNetwork: Boolean = false,
+    )
+
+    /** 厂牌聚合用：一部作品的出品公司/播出平台信用（详情接口 production_companies/networks）。 */
+    data class TmdbCompanyCredit(
+        val company: TmdbCompany,
+        val title: String,
+        val backdropPath: String,
+        val popularity: Double,
+        val genreIds: List<Int>,
+    )
 
     /** 播出平台（watch provider），ID 由 TMDB 官方列表现查，不内置编造。 */
     data class TmdbProvider(val id: Int, val name: String, val logoPath: String)
@@ -258,13 +273,42 @@ object TmdbApi {
             query: String,
         ): List<TmdbCompany> = emptyList()
 
-        /** 厂牌页：按出品公司 discover，热门排序分页。 */
+        /** 厂牌页聚合：作品详情的出品公司/平台（带 logo/国家），聚合出动态厂牌清单。 */
+        suspend fun companyCredits(
+            apiKey: String,
+            apiBaseUrl: String,
+            mediaType: String,
+            id: Int,
+        ): List<TmdbCompanyCredit> = emptyList()
+
+        /**
+         * 厂牌页：按出品公司 discover 分页。year>0 时按年份过滤
+         * （movie 用 primary_release_year、tv 用 first_air_date_year），
+         * sortBy 透传 discover 的 sort_by；评分排序自动加 vote_count.gte
+         * 防冷门满分霸榜。旧调用不传新参即热门排序不限年份，行为不变。
+         */
         suspend fun discoverByCompany(
             apiKey: String,
             apiBaseUrl: String,
             mediaType: String,
             companyId: Int,
             page: Int,
+            year: Int = 0,
+            sortBy: String = "popularity.desc",
+        ): List<TmdbSearchHit> = emptyList()
+
+        /**
+         * 热门榜单多榜通用列表：endpoint 如 trending/all/day、movie/popular、
+         * movie/top_rated、discover/tv，params 透传查询参数（discover 筛选等）。
+         * 结果无 media_type 时用 defaultMediaType 补（movie/popular 等单类型榜）。
+         */
+        suspend fun chartList(
+            apiKey: String,
+            apiBaseUrl: String,
+            endpoint: String,
+            params: Map<String, String> = emptyMap(),
+            page: Int = 1,
+            defaultMediaType: String = "",
         ): List<TmdbSearchHit> = emptyList()
 
         suspend fun testApi(apiKey: String, apiBaseUrl: String): Boolean
@@ -545,6 +589,9 @@ object TmdbApi {
                 voteAverage = item.doubleOrNull("vote_average") ?: 0.0,
                 voteCount = item.intOrNull("vote_count") ?: 0,
                 backdropPath = item.stringOrNull("backdrop_path").orEmpty(),
+                genreIds = item.arrayOrNull("genre_ids")?.mapNotNull { element ->
+                    element.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asInt
+                },
             )
         }
     }
@@ -941,8 +988,57 @@ object TmdbApi {
                     id = id,
                     name = item.stringOrNull("name").orEmpty(),
                     originCountry = item.stringOrNull("origin_country").orEmpty(),
+                    logoPath = item.stringOrNull("logo_path").orEmpty(),
                 )
             }
+        }
+
+        override suspend fun companyCredits(
+            apiKey: String,
+            apiBaseUrl: String,
+            mediaType: String,
+            id: Int,
+        ): List<TmdbCompanyCredit> {
+            val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/" + mediaType + "/" + id
+            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), init = authInit(apiKey) {
+                params("language", searchLanguage())
+            })
+            val text = String(response.body, Charsets.UTF_8)
+            if (response.code !in HTTP_SUCCESS_MIN..HTTP_SUCCESS_MAX) {
+                AppLog.i("echo-tmdb http path=company-credits code=${response.code}")
+                throw HttpException(response.code)
+            }
+            val root = parseJsonObject(text) ?: return emptyList()
+            val title = root.stringOrNull("title") ?: root.stringOrNull("name") ?: return emptyList()
+            val backdrop = root.stringOrNull("backdrop_path").orEmpty()
+            val popularity = root.doubleOrNull("popularity") ?: 0.0
+            val genreIds = root.arrayOrNull("genres")?.mapNotNull { element ->
+                if (element.isJsonObject) element.asJsonObject.intOrNull("id") else null
+            } ?: emptyList()
+            fun credits(key: String, isNetwork: Boolean): List<TmdbCompanyCredit> =
+                root.arrayOrNull(key)?.mapNotNull { element ->
+                    if (!element.isJsonObject) return@mapNotNull null
+                    val item = element.asJsonObject
+                    val companyId = item.intOrNull("id") ?: return@mapNotNull null
+                    val name = item.stringOrNull("name")?.takeIf { it.isNotBlank() }
+                        ?: return@mapNotNull null
+                    TmdbCompanyCredit(
+                        company = TmdbCompany(
+                            id = companyId,
+                            name = name,
+                            originCountry = item.stringOrNull("origin_country").orEmpty(),
+                            logoPath = item.stringOrNull("logo_path").orEmpty(),
+                            isNetwork = isNetwork,
+                        ),
+                        title = title,
+                        backdropPath = backdrop,
+                        popularity = popularity,
+                        genreIds = genreIds,
+                    )
+                } ?: emptyList()
+            // 电影只有 production_companies；剧集另有 networks（播出平台，归流媒体）
+            return (credits("production_companies", false) + credits("networks", true))
+                .distinctBy { it.company.id to it.company.isNetwork }
         }
 
         override suspend fun discoverByCompany(
@@ -951,11 +1047,24 @@ object TmdbApi {
             mediaType: String,
             companyId: Int,
             page: Int,
+            year: Int,
+            sortBy: String,
         ): List<TmdbSearchHit> {
             val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/discover/" + mediaType
             val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), init = authInit(apiKey) {
                 params("with_companies", companyId.toString())
-                params("sort_by", "popularity.desc")
+                params("sort_by", sortBy)
+                if (year > 0) {
+                    params(
+                        if (mediaType == MEDIA_TV) "first_air_date_year"
+                        else "primary_release_year",
+                        year.toString(),
+                    )
+                }
+                // 评分排序防冷门满分霸榜：至少 50 人评才进榜
+                if (sortBy.startsWith("vote_average")) {
+                    params("vote_count.gte", "50")
+                }
                 params("include_adult", "false")
                 params("language", searchLanguage())
                 params("page", page.coerceAtLeast(1).toString())
@@ -966,6 +1075,30 @@ object TmdbApi {
                 throw HttpException(response.code)
             }
             return parseSearchHits(text, mediaType)
+        }
+
+        override suspend fun chartList(
+            apiKey: String,
+            apiBaseUrl: String,
+            endpoint: String,
+            // 参数名避开 HttpRequest.params()，否则 lambda 内同名遮蔽调不到
+            extraParams: Map<String, String>,
+            page: Int,
+            defaultMediaType: String,
+        ): List<TmdbSearchHit> {
+            val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/" +
+                endpoint.trim().trim('/')
+            val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), init = authInit(apiKey) {
+                extraParams.forEach { (key, value) -> params(key, value) }
+                params("language", searchLanguage())
+                params("page", page.coerceAtLeast(1).toString())
+            })
+            val text = String(response.body, Charsets.UTF_8)
+            if (response.code !in HTTP_SUCCESS_MIN..HTTP_SUCCESS_MAX) {
+                AppLog.i("echo-tmdb http path=chart endpoint=$endpoint code=${response.code}")
+                throw HttpException(response.code)
+            }
+            return parseSearchHits(text, defaultMediaType)
         }
 
         override suspend fun watchProviders(

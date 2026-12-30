@@ -72,12 +72,30 @@ object RatingLookup {
     private val incompleteAt = ConcurrentHashMap<String, Long>()
     private val inFlight = ConcurrentHashMap<String, Deferred<Result>>()
 
+    /** 归一化主名：去（剧版）/更新至/全X集/蓝光/1080P 等后缀、标点空格、繁简对齐。
+     *  同一部片不同源标题变体共用同一份评分缓存，不再一个源全套、一个源只有豆瓣。 */
+    private fun normalizedName(name: String, altName: String?): String =
+        TmdbApi.normalizeForMatch(name).ifEmpty { TmdbApi.normalizeForMatch(altName) }
+            .ifEmpty { name.trim() }
+
     private fun cacheKey(name: String, altName: String?, year: Int, apiKey: String): String =
-        "$name|${altName.orEmpty()}|$year|${apiKey.hashCode()}"
+        "${normalizedName(name, altName)}|$year|${apiKey.hashCode()}"
+
+    /** 完整结果索引键：只按归一化主名（不带年份）。
+     *  源元信息年份明显写错（如 2001 电影标 2026 剧版）时，
+     *  已查到的完整评分直接复用，不降级成只有豆瓣。 */
+    private fun completeKey(name: String, altName: String?, apiKey: String): String =
+        "${normalizedName(name, altName)}|${apiKey.hashCode()}"
+
+    private fun hasMdbBadges(result: Result): Boolean = result.badges.any {
+        it.label != "豆瓣" && !(result.tmdbFallback && it.label == "TMDB")
+    }
 
     // 落盘缓存（7 天）：开 VPN 查过一次后，不开 VPN 打开也先显示缓存再后台刷新。
     // v2 前缀作废旧缓存；存原 key 校验，32 位 hashCode 撞键时认出不是这部片不串片。
-    private const val PERSIST_PREFIX = "cache_rating_lookup_v2_"
+    // v3：键改归一化主名，旧 raw 片名键作废
+    private const val PERSIST_PREFIX = "cache_rating_lookup_v3_"
+    private const val COMPLETE_PREFIX = "cache_rating_complete_v1_"
     private const val PERSIST_TTL_MS = 7L * 24 * 60 * 60 * 1000
     private const val REFRESH_AFTER_MS = 6L * 60 * 60 * 1000
     private val gson = Gson()
@@ -113,6 +131,61 @@ object RatingLookup {
             it.label != "豆瓣" && !(result.tmdbFallback && it.label == "TMDB")
         })
 
+    private fun readComplete(name: String, altName: String?, apiKey: String): Result? {
+        if (apiKey.isEmpty()) return null
+        return try {
+            val key = completeKey(name, altName, apiKey)
+            val raw = KV.get<String>(COMPLETE_PREFIX + key.hashCode()) ?: return null
+            val persisted = gson.fromJson(raw, Persisted::class.java) ?: return null
+            if (persisted.key != null && persisted.key != key) null
+            else if (System.currentTimeMillis() - persisted.at > PERSIST_TTL_MS) null
+            else persisted.result.takeIf { hasMdbBadges(it) }
+        } catch (e: Exception) {
+            AppLog.e("RatingLookup", e)
+            null
+        }
+    }
+
+    private fun writeComplete(name: String, altName: String?, result: Result, apiKey: String) {
+        if (apiKey.isEmpty() || !hasMdbBadges(result)) return
+        try {
+            val key = completeKey(name, altName, apiKey)
+            KV.put(
+                COMPLETE_PREFIX + key.hashCode(),
+                gson.toJson(Persisted(System.currentTimeMillis(), result, key)),
+            )
+        } catch (e: Exception) {
+            AppLog.e("RatingLookup", e)
+        }
+    }
+
+    /**
+     * 详情页自己查到的完整评分回写共用缓存：之后点同一部片的其它源
+     * （标题带后缀、年份写错）直接复用同一份，不再各查各的、各显各的。
+     */
+    fun remember(name: String?, altName: String?, year: Int, result: Result) {
+        if (name.isNullOrBlank() || result.badges.isEmpty()) return
+        val apiKey = KV.get(KVKeys.MDBLIST_API_KEY, "").trim()
+        val key = cacheKey(name, altName, year, apiKey)
+        val old = cache[key] ?: readComplete(name, altName, apiKey)
+        val merged = if (old == null) result else {
+            val byLabel = LinkedHashMap<String, MdbListApi.Rating>()
+            old.badges.forEach { byLabel[it.label] = it }
+            result.badges.forEach { byLabel[it.label] = it }
+            Result(
+                byLabel.values.toList(),
+                result.ageRating ?: old.ageRating,
+                result.logoPath ?: old.logoPath,
+                result.overview ?: old.overview,
+                result.tmdbFallback && old.tmdbFallback,
+                result.mediaType ?: old.mediaType,
+            )
+        }
+        cache[key] = merged
+        writePersisted(key, merged, apiKey)
+        writeComplete(name, altName, merged, apiKey)
+    }
+
     private fun writePersisted(key: String, result: Result, apiKey: String) {
         if (!persistable(result, apiKey)) return
         try {
@@ -136,8 +209,10 @@ object RatingLookup {
             return if (isIncomplete(hit, apiKey) && retryDue(key, hit, apiKey)) null else hit
         }
         // 内存没有就读落盘缓存，先显示上次查到的
-        return readPersisted(key)?.takeIf { persistable(it.result, apiKey) }
-            ?.result?.also { cache[key] = it }
+        readPersisted(key)?.takeIf { persistable(it.result, apiKey) }
+            ?.result?.also { cache[key] = it }?.let { return it }
+        // 本源标题/年份变体没查过，但同名完整评分已查到：直接复用同一份
+        return readComplete(name, altName, apiKey)?.also { cache[key] = it }
     }
 
     /** 查评分：先看缓存，没缓存才发请求。失败/超时返回空结果，不抛异常。 */
@@ -158,6 +233,10 @@ object RatingLookup {
                 refreshing.invokeOnCompletion { inFlight.remove(key, refreshing) }
             }
             return persisted.result
+        }
+        readComplete(name, altName, apiKey)?.let {
+            cache[key] = it
+            return it
         }
         val deferred = inFlight.computeIfAbsent(key) {
             scope.async { fetch(name, altName, year, apiKey, key) }
@@ -311,6 +390,7 @@ object RatingLookup {
         }
         cache[key] = result
         writePersisted(key, result, apiKey)
+        writeComplete(name, altName, result, apiKey)
         if (isIncomplete(result, apiKey)) incompleteAt[key] = System.currentTimeMillis()
         else incompleteAt.remove(key)
         return result

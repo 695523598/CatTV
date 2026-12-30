@@ -164,6 +164,10 @@
     <string name="search_source_failed_names">打不开的源：%1$s</string>
     <string name="search_source_timeout_names">太慢已跳过的源：%1$s</string>
     <string name="search_retry_failed">重试超时/失败的源</string>
+    <string name="search_source_done">%1$d 个源搜完</string>
+    <string name="search_retry_failed_short">重试失败源</string>
+    <string name="search_source_expand">详情</string>
+    <string name="search_source_collapse">收起</string>
     <string name="search_fail_no_source">这个源在当前配置里找不到了</string>
     <string name="search_fail_unknown_type">这个源的类型不支持搜索</string>
     <string name="search_fail_spider_empty">这个源没返回内容，可能已失效</string>
@@ -882,6 +886,7 @@
     <string name="settings_entry_tmdb">TMDB</string>
     <string name="settings_entry_player">播放器</string>
     <string name="settings_entry_play_preference">播放偏好</string>
+    <string name="settings_entry_subtitle_audio">字幕与音轨</string>
     <string name="settings_entry_theme">外观与主题</string>
     <string name="settings_entry_badges">分级与徽章</string>
     <string name="settings_entry_network">网络设置</string>

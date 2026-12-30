@@ -13,6 +13,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.zIndex
 import com.github.avbox.osc.ui.theme.NavCustomState
@@ -92,6 +94,11 @@ import com.github.avbox.osc.R
 import com.github.avbox.osc.bean.Movie
 import com.github.avbox.osc.bean.MovieSort
 import com.github.avbox.osc.bean.TMDB_SOURCE_KEY
+import com.github.avbox.osc.api.AppBootstrap
+import com.github.avbox.osc.data.AppGraph
+import com.github.avbox.osc.util.HistoryHelper
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.flatMapLatest
 import com.github.avbox.osc.net.SiteSearch
 import com.github.avbox.osc.ui.ConfigManageActivity
 import com.github.avbox.osc.ui.PartitionListActivity
@@ -109,12 +116,14 @@ import com.github.avbox.osc.ui.components.homeHeroBackdropSupported
 import com.github.avbox.osc.ui.components.LoadStateBox
 import com.github.avbox.osc.ui.components.LocalSheetDismiss
 import com.github.avbox.osc.ui.components.CapsuleSegmentedButton
-import com.github.avbox.osc.ui.components.HomePosterStylePicker
+import com.github.avbox.osc.ui.components.PosterEntranceEffect
+import com.github.avbox.osc.ui.components.posterEntrance
+import androidx.compose.material3.Slider
+import androidx.compose.ui.graphics.Brush
 import com.github.avbox.osc.ui.components.SearchField
 import com.github.avbox.osc.ui.components.SearchSitesSection
 import com.github.avbox.osc.ui.components.SegmentOption
 import com.github.avbox.osc.ui.components.SegmentStyle
-import com.github.avbox.osc.ui.HomeDisplaySettingsActivity
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
@@ -139,6 +148,14 @@ import com.github.avbox.osc.util.CardPreviewSamples
 import com.github.avbox.osc.util.HomeSettings
 import com.kyant.capsule.ContinuousCapsule
 import kotlin.math.roundToInt
+
+/** … 小浮窗多级子页（照模板浮窗内展开，← 回上一级）。 */
+private enum class HomeMenuPage {
+    Main, Display, PosterFx, Carousel, EditLayout,
+    CardSelect, Category, Rating,
+    PosterStyle, PosterColumns, Entrance,
+    HeroSource, HeroCount, HeroInterval,
+}
 
 private val HomeSourceCapsuleMaxWidth = 240.dp
 
@@ -178,6 +195,9 @@ fun HomePage(
     val sortLoadFailed by vm.sortLoadFailed.collectAsStateWithLifecycle()
     val homeLayout by HomeSettings.layoutFlow.collectAsStateWithLifecycle()
     val categoryStyle by HomeSettings.categoryStyleFlow.collectAsStateWithLifecycle()
+    // 分类平台与榜单大小（设置页改完回首页即时生效）
+    val sectionCardSizes by HomeSettings.sectionCardSizesFlow
+        .collectAsStateWithLifecycle()
     val immersiveHero by HomeSettings.immersiveHeroFlow.collectAsStateWithLifecycle()
     val dualAmbience by HomeSettings.dualAmbienceFlow.collectAsStateWithLifecycle()
     LaunchedEffect(homeLayout) { vm.onLayoutChanged() }
@@ -199,10 +219,7 @@ fun HomePage(
     }
 
     var showSourceSheet by remember { mutableStateOf(false) }
-    var showPosterStyle by remember { mutableStateOf(false) }
-    var showEditLayout by remember { mutableStateOf(false) }
-    var showHeroSettings by remember { mutableStateOf(false) }
-    // 大海报来源/张数/自动轮播间隔（右上角 … → 大海报设置）
+    // 大海报来源/张数/自动轮播间隔（右上角 … → 轮播设置）
     val heroSource by HomeSettings.heroSourceFlow.collectAsStateWithLifecycle()
     val heroCount by HomeSettings.heroCountFlow.collectAsStateWithLifecycle()
     val heroIntervalSec by HomeSettings.heroIntervalSecFlow.collectAsStateWithLifecycle()
@@ -226,6 +243,9 @@ fun HomePage(
             add(HomeSettings.HomeExtraSection.Hot.key to hotTitle)
             add(HomeSettings.HomeExtraSection.Studio.key to studioTitle)
             add(HomeSettings.HomeExtraSection.PlatformHot.key to platformHotTitle)
+            // TMDB 真数据栏目：热门动漫/热播综艺默认显示，
+            // 电影/电视剧榜单默认隐藏（编辑布局可打开），无 TMDB key 静默不渲染
+            addAll(HomeSettings.tmdbSectionDefaults)
             partitions.forEach { partition ->
                 add(homeSortSectionId(partition.sort) to (partition.sort.name ?: ""))
             }
@@ -236,7 +256,13 @@ fun HomePage(
     }
     // 大海报数据：推荐/源站分区直接用已加载影片；TMDB 四分区异步查（复用分区缓存）。
     // 所选来源无数据（无 key/查不到/分区不存在）回退推荐，不空白；TMDB 来源查空轻提示一次。
-    val heroIsTmdbSource = heroSource in setOf("hot", "platform", "studio", "platform_hot")
+    val heroIsTmdbSource = heroSource in setOf(
+        "hot", "platform", "studio", "platform_hot",
+        HomeSettings.SECTION_TMDB_ANIME,
+        HomeSettings.SECTION_TMDB_VARIETY,
+        HomeSettings.SECTION_TMDB_MOVIE_CHART,
+        HomeSettings.SECTION_TMDB_TV_CHART,
+    )
     var heroTmdbVideos by remember { mutableStateOf<List<Movie.Video>>(emptyList()) }
     var heroTmdbLoadedFor by remember { mutableStateOf("") }
     var heroTmdbLoading by remember { mutableStateOf(false) }
@@ -376,16 +402,30 @@ fun HomePage(
                     contentAlignment = Alignment.Center,
                 ) {
                     var menuExpanded by remember { mutableStateOf(false) }
+                    var menuPage by remember { mutableStateOf(HomeMenuPage.Main) }
+                    var menuBackPage by remember { mutableStateOf(HomeMenuPage.Main) }
+                    // 编辑布局浮窗内状态：进子页时载入，保存才落盘
+                    var editSections by remember {
+                        mutableStateOf<List<HomeSettings.HomeLayoutSection>>(emptyList())
+                    }
+                    var renamingId by remember { mutableStateOf<String?>(null) }
+                    var renameText by remember { mutableStateOf("") }
                     Icon(
                         painter = painterResource(R.drawable.ic_more_vert),
                         contentDescription = "更多",
                         tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .clickable { menuExpanded = true }
+                            .clickable {
+                                menuPage = HomeMenuPage.Main
+                                menuExpanded = true
+                            }
                             .padding(4.dp)
                             .size(22.dp),
                     )
+                    // … 小浮窗多级子菜单（照模板）：主菜单/首页显示/海报与动效/
+                    // 轮播设置/编辑布局及三级选择页全在浮窗内展开，← 回上一级，
+                    // 不跳首页与展示整页（整页仍在设置主页里）、不用底部大弹层。
                     DropdownMenu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
@@ -393,48 +433,463 @@ fun HomePage(
                         containerColor = MaterialTheme.colorScheme.surfaceContainer,
                         shadowElevation = 6.dp,
                     ) {
+                        val showHistory by HomeSettings.showWatchHistoryFlow
+                            .collectAsStateWithLifecycle()
+                        val showFilter by HomeSettings.showFilterButtonFlow
+                            .collectAsStateWithLifecycle()
+                        val ratingHidden by HomeSettings.ratingBadgeHiddenFlow
+                            .collectAsStateWithLifecycle()
+                        val categoryStyleNow by HomeSettings.categoryStyleFlow
+                            .collectAsStateWithLifecycle()
+                        val cardStyleNow by HomeSettings.cardViewStyleFlow
+                            .collectAsStateWithLifecycle()
+                        val customCardNow by HomeSettings.customCardFlow
+                            .collectAsStateWithLifecycle()
+                        val posterColumnsNow by HomeSettings.homePosterColumnsFlow
+                            .collectAsStateWithLifecycle()
+                        val entranceIdNow by HomeSettings.posterEntranceEffectFlow
+                            .collectAsStateWithLifecycle()
+                        val artTitleNow by HomeSettings.artTitleFlow
+                            .collectAsStateWithLifecycle()
+                        val dualAmbienceNow by HomeSettings.dualAmbienceFlow
+                            .collectAsStateWithLifecycle()
+                        val immersiveNow by HomeSettings.immersiveHeroFlow
+                            .collectAsStateWithLifecycle()
+                        val heroSourceNow by HomeSettings.heroSourceFlow
+                            .collectAsStateWithLifecycle()
+                        val heroCountNow by HomeSettings.heroCountFlow
+                            .collectAsStateWithLifecycle()
+                        val heroIntervalNow by HomeSettings.heroIntervalSecFlow
+                            .collectAsStateWithLifecycle()
+                        val layoutNow by HomeSettings.layoutFlow
+                            .collectAsStateWithLifecycle()
+                        // 评分展示计数口径：7 个评分来源（分级单独一项不计入），
+                        // 默认全开显示「7项」，与模板一致
+                        val ratingEnabledCount = HomeSettings.RatingBadgeKind.entries
+                            .count {
+                                it != HomeSettings.RatingBadgeKind.Age &&
+                                    it !in ratingHidden
+                            }
+                        val heroSourceName = layoutSections
+                            .firstOrNull { it.id == heroSourceNow }?.name
+                            ?: if (heroSourceNow == "rec") "推荐" else heroSourceNow
+
                         Column(
                             modifier = Modifier
-                                .width(224.dp)
+                                .width(
+                                    if (menuPage == HomeMenuPage.Main) {
+                                        224.dp
+                                    } else {
+                                        304.dp
+                                    },
+                                )
+                                .heightIn(max = 560.dp)
+                                .verticalScroll(rememberScrollState())
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            // 竖排网格布局不读编辑布局/大海报设置，隐藏这两项，
-                            // 不留改了没效果的假入口（切回横排自动恢复显示）
-                            if (homeLayout == HomeSettings.HomeLayout.Horizontal) {
-                                HomeTopMenuItem(
-                                    iconRes = R.drawable.ic_edit,
-                                    label = "编辑布局",
-                                    showArrow = false,
-                                ) {
-                                    menuExpanded = false
-                                    showEditLayout = true
+                            when (menuPage) {
+                                HomeMenuPage.Main -> {
+                                    // 竖排网格不读编辑布局/轮播，隐藏不留假入口
+                                    if (homeLayout ==
+                                        HomeSettings.HomeLayout.Horizontal
+                                    ) {
+                                        HomeTopMenuItem(
+                                            iconRes = R.drawable.ic_edit,
+                                            label = "编辑布局",
+                                            showArrow = false,
+                                        ) {
+                                            editSections =
+                                                HomeSettings.homeLayoutSections(
+                                                    layoutSourceKey,
+                                                    layoutDefaults,
+                                                )
+                                            menuPage = HomeMenuPage.EditLayout
+                                        }
+                                    }
+                                    HomeTopMenuItem(
+                                        iconRes = R.drawable.ic_tab_home,
+                                        label = "首页显示",
+                                        showArrow = true,
+                                    ) { menuPage = HomeMenuPage.Display }
+                                    HomeTopMenuItem(
+                                        iconRes = R.drawable.ic_config_poster_style,
+                                        label = "海报与动效",
+                                        showArrow = true,
+                                    ) { menuPage = HomeMenuPage.PosterFx }
+                                    if (homeLayout ==
+                                        HomeSettings.HomeLayout.Horizontal
+                                    ) {
+                                        HomeTopMenuItem(
+                                            iconRes =
+                                                R.drawable.ic_layout_horizontal,
+                                            label = "轮播设置",
+                                            showArrow = true,
+                                        ) { menuPage = HomeMenuPage.Carousel }
+                                    }
                                 }
-                                HomeTopMenuItem(
-                                    iconRes = R.drawable.ic_layout_horizontal,
-                                    label = "大海报设置",
-                                    showArrow = true,
-                                ) {
-                                    menuExpanded = false
-                                    showHeroSettings = true
+                                HomeMenuPage.Display -> {
+                                    HomeMenuHeader("首页显示") {
+                                        menuPage = HomeMenuPage.Main
+                                    }
+                                    HomeMenuValueRow(
+                                        label = "卡片选择",
+                                        value = if (customCardNow) {
+                                            cardViewStyleLabel(cardStyleNow)
+                                        } else {
+                                            "默认"
+                                        },
+                                    ) { menuPage = HomeMenuPage.CardSelect }
+                                    HomeMenuValueRow(
+                                        label = "分类设置",
+                                        value = homeCategoryStyleLabel(
+                                            categoryStyleNow,
+                                        ),
+                                    ) { menuPage = HomeMenuPage.Category }
+                                    HomeMenuValueRow(
+                                        label = "评分展示",
+                                        value = "${ratingEnabledCount}项",
+                                    ) { menuPage = HomeMenuPage.Rating }
+                                    HomeMenuSwitchRow(
+                                        label = "显示观看历史",
+                                        checked = showHistory,
+                                    ) { HomeSettings.showWatchHistory = it }
+                                    HomeMenuSwitchRow(
+                                        label = "显示筛选按钮",
+                                        checked = showFilter,
+                                    ) { HomeSettings.showFilterButton = it }
+                                }
+                                HomeMenuPage.CardSelect -> {
+                                    HomeMenuHeader("卡片选择") {
+                                        menuPage = HomeMenuPage.Display
+                                    }
+                                    HomeMenuRadioRow(
+                                        label = "默认卡片",
+                                        selected = !customCardNow,
+                                    ) { HomeSettings.customCard = false }
+                                    CardViewStyleOptions.forEach { option ->
+                                        HomeMenuRadioRow(
+                                            label = stringResource(option.nameRes),
+                                            selected = customCardNow &&
+                                                cardStyleNow == option.style,
+                                        ) {
+                                            HomeSettings.cardViewStyle = option.style
+                                            HomeSettings.customCard = true
+                                        }
+                                    }
+                                }
+                                HomeMenuPage.Category -> {
+                                    HomeMenuHeader("分类设置") {
+                                        menuPage = HomeMenuPage.Display
+                                    }
+                                    HomeSettings.CategoryStyle.entries
+                                        .forEach { style ->
+                                            HomeMenuRadioRow(
+                                                label = homeCategoryStyleLabel(style),
+                                                selected = categoryStyleNow == style,
+                                            ) {
+                                                HomeSettings.categoryStyle = style
+                                            }
+                                        }
+                                }
+                                HomeMenuPage.Rating -> {
+                                    HomeMenuHeader("评分展示") {
+                                        menuPage = HomeMenuPage.Display
+                                    }
+                                    HomeSettings.RatingBadgeKind.entries
+                                        .forEach { kind ->
+                                            HomeMenuSwitchRow(
+                                                label = kind.label,
+                                                checked = kind !in ratingHidden,
+                                            ) {
+                                                HomeSettings.toggleRatingBadge(kind)
+                                            }
+                                        }
+                                    Text(
+                                        text = "大小与排序在设置 → 分级与徽章里调",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme
+                                            .onSurfaceVariant,
+                                        modifier = Modifier.padding(
+                                            horizontal = 12.dp,
+                                            vertical = 8.dp,
+                                        ),
+                                    )
+                                }
+                                HomeMenuPage.PosterFx -> {
+                                    HomeMenuHeader("海报与动效") {
+                                        menuPage = HomeMenuPage.Main
+                                    }
+                                    HomeMenuValueRow(
+                                        label = "海报样式",
+                                        value = if (layoutNow ==
+                                            HomeSettings.HomeLayout.Horizontal
+                                        ) {
+                                            "沉浸"
+                                        } else {
+                                            "普通"
+                                        },
+                                    ) { menuPage = HomeMenuPage.PosterStyle }
+                                    HomeMenuValueRow(
+                                        label = "海报排列数",
+                                        value = if (posterColumnsNow == 0) {
+                                            "自动适配"
+                                        } else {
+                                            "${posterColumnsNow}列"
+                                        },
+                                    ) { menuPage = HomeMenuPage.PosterColumns }
+                                    HomeMenuValueRow(
+                                        label = "海报入场特效",
+                                        value = PosterEntranceEffect
+                                            .fromId(entranceIdNow).label,
+                                    ) {
+                                        menuBackPage = HomeMenuPage.PosterFx
+                                        menuPage = HomeMenuPage.Entrance
+                                    }
+                                    HomeMenuSwitchRow(
+                                        label = "影片艺术字标题",
+                                        checked = artTitleNow,
+                                    ) { HomeSettings.artTitle = it }
+                                    HomeMenuSwitchRow(
+                                        label = "双层氛围背景",
+                                        checked = dualAmbienceNow,
+                                    ) { HomeSettings.dualAmbience = it }
+                                }
+                                HomeMenuPage.PosterStyle -> {
+                                    HomeMenuHeader("海报样式") {
+                                        menuPage = HomeMenuPage.PosterFx
+                                    }
+                                    HomeMenuRadioRow(
+                                        label = "沉浸",
+                                        selected = layoutNow ==
+                                            HomeSettings.HomeLayout.Horizontal,
+                                    ) {
+                                        HomeSettings.layout =
+                                            HomeSettings.HomeLayout.Horizontal
+                                    }
+                                    HomeMenuRadioRow(
+                                        label = "普通",
+                                        selected = layoutNow ==
+                                            HomeSettings.HomeLayout.Vertical,
+                                    ) {
+                                        HomeSettings.layout =
+                                            HomeSettings.HomeLayout.Vertical
+                                    }
+                                }
+                                HomeMenuPage.PosterColumns -> {
+                                    HomeMenuHeader("海报排列数") {
+                                        menuPage = HomeMenuPage.PosterFx
+                                    }
+                                    listOf(0, 3, 4, 5).forEach { columns ->
+                                        HomeMenuRadioRow(
+                                            label = if (columns == 0) {
+                                                "自动适配"
+                                            } else {
+                                                "${columns}列"
+                                            },
+                                            selected = posterColumnsNow == columns,
+                                        ) {
+                                            HomeSettings.homePosterColumns = columns
+                                        }
+                                    }
+                                }
+                                HomeMenuPage.Entrance -> {
+                                    HomeMenuHeader("海报入场特效") {
+                                        menuPage = menuBackPage
+                                    }
+                                    HomeEntranceMenuContent()
+                                }
+                                HomeMenuPage.Carousel -> {
+                                    HomeMenuHeader("轮播设置") {
+                                        menuPage = HomeMenuPage.Main
+                                    }
+                                    HomeMenuSwitchRow(
+                                        label = "显示轮播海报",
+                                        checked = immersiveNow,
+                                    ) { HomeSettings.immersiveHero = it }
+                                    HomeMenuValueRow(
+                                        label = "轮播列表",
+                                        value = heroSourceName,
+                                    ) { menuPage = HomeMenuPage.HeroSource }
+                                    HomeMenuValueRow(
+                                        label = "轮播张数",
+                                        value = "${heroCountNow}张",
+                                    ) { menuPage = HomeMenuPage.HeroCount }
+                                    HomeMenuValueRow(
+                                        label = "自动轮播间隔",
+                                        value = if (heroIntervalNow == 0) {
+                                            "关闭"
+                                        } else {
+                                            "${heroIntervalNow}秒"
+                                        },
+                                    ) { menuPage = HomeMenuPage.HeroInterval }
+                                }
+                                HomeMenuPage.HeroSource -> {
+                                    HomeMenuHeader("轮播列表") {
+                                        menuPage = HomeMenuPage.Carousel
+                                    }
+                                    // 全部分类是分类入口不是影片，不作来源
+                                    layoutSections.filter { it.id != "cats" }
+                                        .forEach { section ->
+                                            HomeMenuRadioRow(
+                                                label = section.name
+                                                    .ifBlank { "未命名" } +
+                                                    if (section.hidden) {
+                                                        "（已隐藏）"
+                                                    } else {
+                                                        ""
+                                                    },
+                                                selected = heroSourceNow == section.id,
+                                            ) {
+                                                HomeSettings.heroSource = section.id
+                                            }
+                                        }
+                                    Text(
+                                        text = "所选来源暂无数据时自动回退推荐",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme
+                                            .onSurfaceVariant,
+                                        modifier = Modifier.padding(
+                                            horizontal = 12.dp,
+                                            vertical = 8.dp,
+                                        ),
+                                    )
+                                }
+                                HomeMenuPage.HeroCount -> {
+                                    HomeMenuHeader("轮播张数") {
+                                        menuPage = HomeMenuPage.Carousel
+                                    }
+                                    (3..10).forEach { count ->
+                                        HomeMenuRadioRow(
+                                            label = "${count}张",
+                                            selected = heroCountNow == count,
+                                        ) { HomeSettings.heroCount = count }
+                                    }
+                                }
+                                HomeMenuPage.HeroInterval -> {
+                                    HomeMenuHeader("自动轮播间隔") {
+                                        menuPage = HomeMenuPage.Carousel
+                                    }
+                                    listOf(
+                                        0 to "关闭",
+                                        3 to "3秒",
+                                        5 to "5秒",
+                                        8 to "8秒",
+                                        10 to "10秒",
+                                    ).forEach { (seconds, label) ->
+                                        HomeMenuRadioRow(
+                                            label = label,
+                                            selected = heroIntervalNow == seconds,
+                                        ) {
+                                            HomeSettings.heroIntervalSec = seconds
+                                        }
+                                    }
+                                }
+                                HomeMenuPage.EditLayout -> {
+                                    HomeMenuHeader("编辑布局") {
+                                        menuPage = HomeMenuPage.Main
+                                    }
+                                    Text(
+                                        text = "点栏目名改名，拖动右侧手柄排序",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme
+                                            .onSurfaceVariant,
+                                        modifier = Modifier.padding(
+                                            horizontal = 12.dp,
+                                            vertical = 4.dp,
+                                        ),
+                                    )
+                                    HomeEditLayoutMenuContent(
+                                        sections = editSections,
+                                        onSectionsChange = { editSections = it },
+                                        onRename = { section ->
+                                            renamingId = section.id
+                                            renameText = section.name
+                                        },
+                                        onEntrance = {
+                                            menuBackPage = HomeMenuPage.EditLayout
+                                            menuPage = HomeMenuPage.Entrance
+                                        },
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        horizontalArrangement =
+                                            Arrangement.SpaceBetween,
+                                        verticalAlignment =
+                                            Alignment.CenterVertically,
+                                    ) {
+                                        TextButton(
+                                            onClick = {
+                                                editSections = layoutDefaults
+                                                    .map { (id, name) ->
+                                                        HomeSettings
+                                                            .HomeLayoutSection(
+                                                                id = id,
+                                                                name = name,
+                                                                hidden = id in
+                                                                    HomeSettings
+                                                                        .defaultHiddenSectionIds,
+                                                            )
+                                                    }
+                                            },
+                                        ) { Text(text = "恢复默认") }
+                                        TextButton(
+                                            onClick = {
+                                                HomeSettings.saveHomeLayoutSections(
+                                                    layoutSourceKey,
+                                                    editSections,
+                                                )
+                                                menuExpanded = false
+                                            },
+                                        ) {
+                                            Text(
+                                                text = "保存",
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                    }
                                 }
                             }
-                            HomeTopMenuItem(
-                                iconRes = R.drawable.ic_config_poster_style,
-                                label = stringResource(R.string.search_home_poster),
-                                showArrow = true,
-                            ) {
-                                menuExpanded = false
-                                showPosterStyle = true
-                            }
-                            HomeTopMenuItem(
-                                iconRes = R.drawable.ic_tab_home,
-                                label = "首页显示",
-                                showArrow = true,
-                            ) {
-                                menuExpanded = false
-                                HomeDisplaySettingsActivity.start(context)
-                            }
+                        }
+                        val renaming = editSections
+                            .firstOrNull { it.id == renamingId }
+                        if (renaming != null) {
+                            AlertDialog(
+                                onDismissRequest = { renamingId = null },
+                                title = { Text(text = "栏目改名") },
+                                text = {
+                                    OutlinedTextField(
+                                        value = renameText,
+                                        onValueChange = { renameText = it },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                },
+                                confirmButton = {
+                                    TextButton(
+                                        onClick = {
+                                            val name = renameText.trim()
+                                            if (name.isNotEmpty()) {
+                                                editSections = editSections.map {
+                                                    if (it.id == renaming.id) {
+                                                        it.copy(name = name)
+                                                    } else {
+                                                        it
+                                                    }
+                                                }
+                                            }
+                                            renamingId = null
+                                        },
+                                    ) { Text(text = "确定") }
+                                },
+                                dismissButton = {
+                                    TextButton(
+                                        onClick = { renamingId = null },
+                                    ) { Text(text = "取消") }
+                                },
+                            )
                         }
                     }
                 }
@@ -579,6 +1034,13 @@ fun HomePage(
                         }
                     }
                 }
+                // 观看历史栏目（…菜单→首页显示开关，默认显示；
+                // 无历史/无痕不渲染不留洞，点卡进详情续看）
+                item(key = "watch_history") {
+                    HomeWatchHistorySection(
+                        modifier = Modifier.padding(start = navStart),
+                    )
+                }
                 // 编辑布局：全部分区按保存的顺序/改名/显隐渲染
                 items(
                     layoutSections.filter { !it.hidden },
@@ -590,6 +1052,9 @@ fun HomePage(
                                 title = section.name,
                                 sorts = sorts,
                                 style = categoryStyle,
+                                sizeScale = (sectionCardSizes[
+                                    HomeSettings.SectionSizeTarget.Cats
+                                ] ?: HomeSettings.CardSize.Standard).scale,
                                 postersOf = { sort ->
                                     partitions.firstOrNull { it.sort.id == sort.id }
                                         ?.videos.orEmpty()
@@ -615,6 +1080,11 @@ fun HomePage(
                                 ProvideTmdbPosterLookup(vm) {
                                     PartitionSection(
                                         title = section.name,
+                                        sectionId = section.id,
+                                        viewStyle = section.viewStyle,
+                                        showTitle = section.showTitle,
+                                        showYear = section.showYear,
+                                        sizeScale = section.cardSize.scale,
                                         state = rec.state,
                                         videos = rec.videos.drop(recHeroDrop),
                                         onLoadMore = {},
@@ -642,6 +1112,27 @@ fun HomePage(
                                 .first { it.key == section.id },
                             titleOverride = section.name,
                         )
+                        HomeSettings.SECTION_TMDB_ANIME,
+                        HomeSettings.SECTION_TMDB_VARIETY,
+                        HomeSettings.SECTION_TMDB_MOVIE_CHART,
+                        HomeSettings.SECTION_TMDB_TV_CHART,
+                        -> ProvideTmdbPosterLookup(vm) {
+                            // TMDB 真数据栏目：横滑海报卡+入场特效，点片聚合搜索；
+                            // 无 key/无数据静默隐藏不留洞；栏目风格同样生效
+                            TmdbChartHomeSection(
+                                sectionId = section.id,
+                                title = section.name,
+                                viewStyle = section.viewStyle,
+                                showTitle = section.showTitle,
+                                showYear = section.showYear,
+                                sizeScale = section.cardSize.scale,
+                                onOpenList = onOpenTmdbList,
+                                onFilmClick = { hit ->
+                                    context.jumpToSearch(hit.title)
+                                },
+                                modifier = Modifier.padding(start = navStart),
+                            )
+                        }
                         else -> {
                             val partition = partitions.firstOrNull {
                                 homeSortSectionId(it.sort) == section.id
@@ -650,6 +1141,11 @@ fun HomePage(
                                 ProvideTmdbPosterLookup(vm) {
                                     PartitionSection(
                                         title = section.name,
+                                        sectionId = section.id,
+                                        viewStyle = section.viewStyle,
+                                        showTitle = section.showTitle,
+                                        showYear = section.showYear,
+                                        sizeScale = section.cardSize.scale,
                                         state = partition.state,
                                         errorMsg = partition.errorMsg,
                                         // 该分区喂大海报时跳过已上墙张数防重复
@@ -853,30 +1349,6 @@ fun HomePage(
         }
     }
 
-    if (showEditLayout) {
-        HomeEditLayoutSheet(
-            sourceKey = layoutSourceKey,
-            defaults = layoutDefaults,
-            onDismiss = { showEditLayout = false },
-        )
-    }
-
-    if (showHeroSettings) {
-        HomeHeroSettingsSheet(
-            sections = layoutSections,
-            onDismiss = { showHeroSettings = false },
-        )
-    }
-
-    if (showPosterStyle) {
-        AVBoxBottomSheet(
-            onDismissRequest = { showPosterStyle = false },
-            title = stringResource(R.string.search_home_poster),
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        ) {
-            HomePosterStylePicker(modifier = Modifier.padding(bottom = 20.dp))
-        }
-    }
 
     val menuContext = LocalContext.current
     VodCardMenu(vodMenu) { menuContext.jumpToSearch(it) }
@@ -933,349 +1405,500 @@ private fun HomeTopMenuItem(
 private fun homeSortSectionId(sort: MovieSort.SortData): String =
     "sort:" + (sort.id?.takeIf { it.isNotBlank() } ?: sort.name.orEmpty())
 
-/**
- * 「大海报设置」底部弹层（右上角 … 菜单）：大海报来源单选（推荐/热门榜单/
- * 播出平台/厂牌/平台热榜/源站各分区，名称跟随编辑布局改名）、轮播张数、
- * 自动轮播间隔。点选立即生效并持久化。编辑布局里隐藏的分区仍可选作来源
- * （标注已隐藏），隐藏只影响分区本身显不显示，不影响大海报取数。
- */
+/** … 小浮窗子页：← 标题，点返回上一级（浮窗内展开，不跳整页）。 */
 @Composable
-private fun HomeHeroSettingsSheet(
-    sections: List<HomeSettings.HomeLayoutSection>,
-    onDismiss: () -> Unit,
-) {
-    val heroSource by HomeSettings.heroSourceFlow.collectAsStateWithLifecycle()
-    val heroCount by HomeSettings.heroCountFlow.collectAsStateWithLifecycle()
-    val heroIntervalSec by HomeSettings.heroIntervalSecFlow.collectAsStateWithLifecycle()
-    // 全部分类是分类入口不是影片，不作来源；其余分区都可作来源
-    val sourceOptions = sections.filter { it.id != "cats" }
-
-    AVBoxBottomSheet(
-        onDismissRequest = onDismiss,
-        modifier = Modifier.heightIn(max = 720.dp),
-        title = "大海报设置",
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        isScrollable = false,
+private fun HomeMenuHeader(title: String, onBack: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { onBack() }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 640.dp),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
+        Text(
+            text = "←",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** … 小浮窗子页行：左标签 + 右侧当前值 + ›，点进三级选择页。 */
+@Composable
+private fun HomeMenuValueRow(label: String, value: String, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = Color.Transparent,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            item(key = "hero_source_title") {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 120.dp),
+            )
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+/** … 小浮窗开关行：点行或开关都切换，立即生效。 */
+@Composable
+private fun HomeMenuSwitchRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { onCheckedChange(!checked) }
+            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+/** … 小浮窗单选行：选中打勾，点选立即生效不关浮窗。 */
+@Composable
+private fun HomeMenuRadioRow(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = Color.Transparent,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (selected) {
                 Text(
-                    text = "大海报来源",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
-                )
-            }
-            items(sourceOptions, key = { "hero_src_" + it.id }) { section ->
-                SettingsCard(
-                    position = when {
-                        sourceOptions.size == 1 -> SettingsCardPosition.SINGLE
-                        section == sourceOptions.first() -> SettingsCardPosition.FIRST
-                        section == sourceOptions.last() -> SettingsCardPosition.LAST
-                        else -> SettingsCardPosition.MIDDLE
-                    },
-                    modifier = Modifier.padding(
-                        bottom = if (section == sourceOptions.last()) 0.dp else 2.dp,
-                    ),
-                    color = MaterialTheme.colorScheme.surfaceBright,
-                ) {
-                    SettingsOptionRow(
-                        title = section.name.ifBlank { "未命名" } +
-                            if (section.hidden) "（已隐藏）" else "",
-                        selected = heroSource == section.id,
-                        onClick = { HomeSettings.heroSource = section.id },
-                    )
-                }
-            }
-            item(key = "hero_count") {
-                Text(
-                    text = "轮播张数",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 20.dp, bottom = 8.dp),
-                )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items((3..10).toList(), key = { "hero_count_$it" }) { count ->
-                        HeroSettingPill(
-                            text = count.toString(),
-                            selected = heroCount == count,
-                            onClick = { HomeSettings.heroCount = count },
-                        )
-                    }
-                }
-            }
-            item(key = "hero_interval") {
-                Text(
-                    text = "自动轮播间隔",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 20.dp, bottom = 8.dp),
-                )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(
-                        listOf(0 to "关闭", 3 to "3 秒", 5 to "5 秒", 8 to "8 秒", 10 to "10 秒"),
-                        key = { "hero_interval_" + it.first },
-                    ) { (seconds, label) ->
-                        HeroSettingPill(
-                            text = label,
-                            selected = heroIntervalSec == seconds,
-                            onClick = { HomeSettings.heroIntervalSec = seconds },
-                        )
-                    }
-                }
-                Text(
-                    text = "所选来源暂无数据时，大海报自动回退推荐。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 16.dp),
+                    text = "✓",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
                 )
             }
         }
     }
 }
 
+/** 全部分类样式显示名（浮窗分类设置用，与设置页 8 种样式同一枚举）。 */
+private fun homeCategoryStyleLabel(style: HomeSettings.CategoryStyle): String =
+    when (style) {
+        HomeSettings.CategoryStyle.Auto -> "自动"
+        HomeSettings.CategoryStyle.SlantGallery -> "斜切画廊"
+        HomeSettings.CategoryStyle.MidnightLibrary -> "午夜书库"
+        HomeSettings.CategoryStyle.SlantDuo -> "斜切双封"
+        HomeSettings.CategoryStyle.StepAlbum -> "阶梯相册"
+        HomeSettings.CategoryStyle.GlassCapsule -> "玻璃胶囊"
+        HomeSettings.CategoryStyle.BigPoster -> "大海报"
+        HomeSettings.CategoryStyle.RoundGrid -> "圆形网格"
+    }
+
+/**
+ * 「海报入场特效」浮窗子页：6 张小海报预览点按重播 + 特效单选 + 时长滑杆，
+ * 点选立即保存（与海报与动效/编辑布局动效共用同一份 HomeSettings 状态）。
+ */
 @Composable
-private fun HeroSettingPill(text: String, selected: Boolean, onClick: () -> Unit) {
-    Box(
+private fun HomeEntranceMenuContent() {
+    val entranceId by HomeSettings.posterEntranceEffectFlow
+        .collectAsStateWithLifecycle()
+    val durationMs by HomeSettings.posterEntranceDurationMsFlow
+        .collectAsStateWithLifecycle()
+    val effect = PosterEntranceEffect.fromId(entranceId)
+    val previewSession = remember { System.currentTimeMillis() }
+    var replayKey by remember { mutableStateOf(0) }
+    val previewGradients = listOf(
+        listOf(Color(0xFF3B4CC0), Color(0xFF7B2CBF)),
+        listOf(Color(0xFF0F766E), Color(0xFF65A30D)),
+        listOf(Color(0xFFB45309), Color(0xFFDC2626)),
+        listOf(Color(0xFF1E3A8A), Color(0xFF0EA5E9)),
+        listOf(Color(0xFF9D174D), Color(0xFFF59E0B)),
+        listOf(Color(0xFF065F46), Color(0xFF2563EB)),
+    )
+    Column(
         modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(
-                if (selected) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.surfaceBright
-                },
-            )
-            .clickable { onClick() }
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center,
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceBright)
+            .clickable { replayKey++ }
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        previewGradients.chunked(3).forEachIndexed { rowIndex, rowGradients ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                rowGradients.forEachIndexed { colIndex, gradient ->
+                    val index = rowIndex * 3 + colIndex
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .aspectRatio(2f / 3f)
+                            .posterEntrance(
+                                index = index,
+                                columns = 3,
+                                effect = effect,
+                                durationMs = durationMs,
+                                playKey = previewSession to replayKey,
+                            )
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Brush.verticalGradient(gradient)),
+                    )
+                }
+            }
+        }
+    }
+    Text(
+        text = "点预览重播",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+    )
+    PosterEntranceEffect.entries.forEach { item ->
+        HomeMenuRadioRow(label = item.label, selected = effect == item) {
+            HomeSettings.posterEntranceEffect = item.id
+            replayKey++
+        }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = text,
+            text = "动画时长",
             style = MaterialTheme.typography.bodyMedium,
-            color = if (selected) {
-                MaterialTheme.colorScheme.onPrimary
-            } else {
-                MaterialTheme.colorScheme.onSurface
-            },
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = "$durationMs ms",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.primary,
         )
     }
+    Slider(
+        value = durationMs.toFloat(),
+        onValueChange = { value ->
+            HomeSettings.posterEntranceDurationMs =
+                ((value / 50f).roundToInt() * 50).coerceIn(300, 2000)
+        },
+        onValueChangeFinished = { replayKey++ },
+        valueRange = 300f..2000f,
+        steps = 33,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp),
+    )
 }
 
 /**
- * 「编辑布局」底部弹层（照模板）：点栏目名改名，拖动右侧手柄排序，
- * 开关控制显隐，保存后按片源持久化、首页立即按新布局渲染。
- * 分区动效选择未做（海报入场动画为统一效果），不放假按钮。
+ * 「编辑布局」浮窗子页栏目行：栏目名（点改名）+ 动效 + 隐藏/显示 + 拖动手柄。
+ * 栏目多时由外层浮窗 Column 滚动，高度克制不占满屏；长按手柄上下拖动排序，
+ * 跨行即时换位，保存才落盘（恢复默认同理）。
+ * 栏目单独换风格仍在设置 → 首页与展示 → 首页栏目（› 选择视图），浮窗行不重复放。
  */
 @Composable
-private fun HomeEditLayoutSheet(
-    sourceKey: String,
-    defaults: List<Pair<String, String>>,
-    onDismiss: () -> Unit,
+private fun HomeEditLayoutMenuContent(
+    sections: List<HomeSettings.HomeLayoutSection>,
+    onSectionsChange: (List<HomeSettings.HomeLayoutSection>) -> Unit,
+    onRename: (HomeSettings.HomeLayoutSection) -> Unit,
+    onEntrance: () -> Unit,
 ) {
-    var sections by remember(sourceKey, defaults) {
-        mutableStateOf(HomeSettings.homeLayoutSections(sourceKey, defaults))
-    }
     val currentSections by rememberUpdatedState(sections)
     var draggingId by remember { mutableStateOf<String?>(null) }
     var dragOffsetY by remember { mutableStateOf(0f) }
-    var renamingId by remember { mutableStateOf<String?>(null) }
-    var renameText by remember { mutableStateOf("") }
-    val rowHeight = 56.dp
-    val spacing = 8.dp
+    val rowHeight = 52.dp
+    val spacing = 6.dp
     val density = androidx.compose.ui.platform.LocalDensity.current
     val rowStepPx = with(density) { (rowHeight + spacing).toPx() }
     val currentRowStepPx by rememberUpdatedState(rowStepPx)
 
-    AVBoxBottomSheet(
-        onDismissRequest = onDismiss,
-        modifier = Modifier.heightIn(max = 720.dp),
-        title = "编辑布局",
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        isScrollable = false,
-    ) {
-        val dismissAnimated = LocalSheetDismiss.current
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "点栏目名改名，拖动右侧手柄排序",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(
-                onClick = {
-                    // 恢复默认只改弹层状态，点保存才落盘（与拖动/改名/显隐一致）；
-                    // 此前立即落盘，下滑关闭布局也已被清
-                    sections = defaults.map { (id, name) ->
-                        HomeSettings.HomeLayoutSection(id = id, name = name)
+    Column(verticalArrangement = Arrangement.spacedBy(spacing)) {
+        sections.forEachIndexed { index, section ->
+            val isDragging = draggingId == section.id
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(rowHeight)
+                    .zIndex(if (isDragging) 1f else 0f)
+                    .offset {
+                        if (isDragging) {
+                            IntOffset(0, dragOffsetY.roundToInt())
+                        } else {
+                            IntOffset.Zero
+                        }
                     }
-                },
+                    .graphicsLayer {
+                        if (isDragging) {
+                            scaleX = 1.02f
+                            scaleY = 1.02f
+                            shadowElevation = 12f
+                        }
+                    }
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MaterialTheme.colorScheme.surfaceBright)
+                    .padding(start = 12.dp, end = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(text = "恢复默认")
-            }
-            TextButton(
-                onClick = {
-                    HomeSettings.saveHomeLayoutSections(sourceKey, sections)
-                    dismissAnimated()
-                },
-            ) {
-                Text(text = "保存", fontWeight = FontWeight.Bold)
-            }
-        }
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 560.dp),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(spacing),
-        ) {
-            items(sections, key = { it.id }) { section ->
-                val isDragging = draggingId == section.id
-                Row(
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(rowHeight)
-                        .zIndex(if (isDragging) 1f else 0f)
-                        .offset {
-                            if (isDragging) {
-                                IntOffset(0, dragOffsetY.roundToInt())
-                            } else {
-                                IntOffset.Zero
-                            }
-                        }
-                        .graphicsLayer {
-                            if (isDragging) {
-                                scaleX = 1.02f
-                                scaleY = 1.02f
-                                shadowElevation = 12f
-                            }
-                        }
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(MaterialTheme.colorScheme.surfaceBright)
-                        .padding(start = 16.dp, end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .weight(1f)
+                        .alpha(if (section.hidden) 0.5f else 1f)
+                        .clickable { onRename(section) }
+                        .padding(vertical = 6.dp),
                 ) {
                     Text(
-                        text = section.name.ifBlank { "未命名" },
-                        style = MaterialTheme.typography.titleMedium,
+                        text = section.name.ifBlank { "未命名" } + " ✎",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f)
-                            .alpha(if (section.hidden) 0.5f else 1f)
-                            .clickable {
-                                renamingId = section.id
-                                renameText = section.name
-                            }
-                            .padding(vertical = 12.dp),
                     )
-                    Switch(
-                        checked = !section.hidden,
-                        onCheckedChange = { visible ->
-                            sections = sections.map {
-                                if (it.id == section.id) it.copy(hidden = !visible) else it
-                            }
+                    Text(
+                        text = "第${index + 1}栏 · " +
+                            if (HomeSettings.sectionStyleApplicable(section.id)) {
+                                cardViewStyleLabel(section.viewStyle)
+                            } else {
+                                "专用大卡"
+                            },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                        .clickable { onEntrance() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "动效",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                        .clickable {
+                            onSectionsChange(
+                                sections.map {
+                                    if (it.id == section.id) {
+                                        it.copy(hidden = !it.hidden)
+                                    } else {
+                                        it
+                                    }
+                                },
+                            )
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (section.hidden) "显示" else "隐藏",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (section.hidden) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
                         },
                     )
-                    // 右侧拖动手柄：长按后上下拖动排序
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .pointerInput(section.id) {
-                                detectDragGesturesAfterLongPress(
-                                    onDragStart = {
-                                        draggingId = section.id
-                                        dragOffsetY = 0f
-                                    },
-                                    onDragEnd = {
-                                        draggingId = null
-                                        dragOffsetY = 0f
-                                    },
-                                    onDragCancel = {
-                                        draggingId = null
-                                        dragOffsetY = 0f
-                                    },
-                                    onDrag = { change, dragAmount ->
-                                        change.consume()
-                                        dragOffsetY += dragAmount.y
-                                        val currentIndex = currentSections
-                                            .indexOfFirst { it.id == section.id }
-                                        if (currentIndex >= 0) {
-                                            val rowDelta =
-                                                (dragOffsetY / currentRowStepPx).roundToInt()
-                                            val target = (currentIndex + rowDelta)
-                                                .coerceIn(0, currentSections.lastIndex)
-                                            if (target != currentIndex) {
-                                                sections = currentSections
+                }
+                // 右侧拖动手柄：长按后上下拖动排序
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .pointerInput(section.id) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = {
+                                    draggingId = section.id
+                                    dragOffsetY = 0f
+                                },
+                                onDragEnd = {
+                                    draggingId = null
+                                    dragOffsetY = 0f
+                                },
+                                onDragCancel = {
+                                    draggingId = null
+                                    dragOffsetY = 0f
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    dragOffsetY += dragAmount.y
+                                    val currentIndex = currentSections
+                                        .indexOfFirst { it.id == section.id }
+                                    if (currentIndex >= 0) {
+                                        val rowDelta =
+                                            (dragOffsetY / currentRowStepPx)
+                                                .roundToInt()
+                                        val target = (currentIndex + rowDelta)
+                                            .coerceIn(
+                                                0,
+                                                currentSections.lastIndex,
+                                            )
+                                        if (target != currentIndex) {
+                                            onSectionsChange(
+                                                currentSections
                                                     .toMutableList()
                                                     .apply {
-                                                        add(target, removeAt(currentIndex))
-                                                    }
-                                                dragOffsetY -=
-                                                    (target - currentIndex) * currentRowStepPx
-                                            }
+                                                        add(
+                                                            target,
+                                                            removeAt(currentIndex),
+                                                        )
+                                                    },
+                                            )
+                                            dragOffsetY -=
+                                                (target - currentIndex) *
+                                                    currentRowStepPx
                                         }
-                                    },
-                                )
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "☰",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                                    }
+                                },
+                            )
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "☰",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
     }
+}
 
-    val renaming = sections.firstOrNull { it.id == renamingId }
-    if (renaming != null) {
-        AlertDialog(
-            onDismissRequest = { renamingId = null },
-            title = { Text(text = "栏目改名") },
-            text = {
-                OutlinedTextField(
-                    value = renameText,
-                    onValueChange = { renameText = it },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val name = renameText.trim()
-                        if (name.isNotEmpty()) {
-                            sections = sections.map {
-                                if (it.id == renaming.id) it.copy(name = name) else it
-                            }
-                        }
-                        renamingId = null
-                    },
-                ) {
-                    Text(text = "确定")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { renamingId = null }) {
-                    Text(text = "取消")
-                }
-            },
+
+/**
+ * 首页观看历史栏目：与记录页同一数据源（historyRepository 按订阅 cid 观察，
+ * 条数上限与历史记录上限设置一致），无痕或无历史时整栏不渲染。
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+@Composable
+private fun HomeWatchHistorySection(modifier: Modifier = Modifier) {
+    val showHistory by HomeSettings.showWatchHistoryFlow
+        .collectAsStateWithLifecycle()
+    if (!showHistory || HistoryHelper.isIncognito()) return
+    val context = LocalContext.current
+    val historyFlow = remember {
+        AppBootstrap.subscriptionCid.flatMapLatest { cid ->
+            AppGraph.historyRepository.observeVodRecords(
+                cid,
+                HistoryHelper.getHisNum(
+                    com.github.avbox.osc.util.SearchSettingsState
+                        .config.historyNumIndex,
+                ),
+            )
+        }
+    }
+    val items by historyFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    if (items.isEmpty()) return
+    Column(modifier = modifier.padding(vertical = 6.dp)) {
+        Text(
+            text = "观看历史",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
         )
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(items.take(20), key = { (it.sourceKey ?: "") + "|" + (it.id ?: "") }) { item ->
+                val video = remember(item) {
+                    Movie.Video().apply {
+                        id = item.id
+                        name = item.name
+                        en = item.en
+                        pic = item.pic
+                        note = item.note
+                        year = item.year
+                        sourceKey = item.sourceKey
+                    }
+                }
+                VodCard(
+                    video = video,
+                    onClick = {
+                        context.jumpToDetail(
+                            item.id,
+                            item.sourceKey,
+                            item.name,
+                            item.pic,
+                        )
+                    },
+                    onLongClick = {},
+                    modifier = Modifier.width(110.dp),
+                    style = VodCardStyle.Stacked,
+                )
+            }
+        }
     }
 }
 
@@ -1324,9 +1947,46 @@ private fun handleCardClick(vm: HomeViewModel, video: Movie.Video, context: andr
     context.dispatchVodCardClick(video, onAction = { vm.handleAction(it) })
 }
 
+/**
+ * 视图样式卡宽倍率（相对竖向基准宽）：横向/双排约 2 倍、宽幕约 2.7 倍大图横滑。
+ * 首页分区与 TMDB 栏目共用，保证六类（横向/竖向/宽幕/手记/拱窗/双排）真不同。
+ */
+internal fun homeCardStyleWidthFactor(
+    style: HomeSettings.CardViewStyle,
+): Float = when (style) {
+    HomeSettings.CardViewStyle.Horizontal,
+    HomeSettings.CardViewStyle.DoubleStill,
+    HomeSettings.CardViewStyle.CurtainCinema,
+    HomeSettings.CardViewStyle.DualScreen,
+    HomeSettings.CardViewStyle.SlantDuo -> 2f
+    HomeSettings.CardViewStyle.BigHorizontal,
+    HomeSettings.CardViewStyle.TicketStub -> 2.2f
+    HomeSettings.CardViewStyle.SquareGrid,
+    HomeSettings.CardViewStyle.Gallery3D,
+    HomeSettings.CardViewStyle.FanShadow,
+    HomeSettings.CardViewStyle.VinylRecord,
+    HomeSettings.CardViewStyle.ComicPanels,
+    HomeSettings.CardViewStyle.HardcoverAlbum,
+    HomeSettings.CardViewStyle.ArcShelf -> 1.1f
+    HomeSettings.CardViewStyle.CorridorMirror -> 1.3f
+    HomeSettings.CardViewStyle.RetroTv,
+    HomeSettings.CardViewStyle.CloseUp -> 1.4f
+    HomeSettings.CardViewStyle.Wide,
+    HomeSettings.CardViewStyle.ParallaxWide -> 2.7f
+    else -> 1f
+}
+
 @Composable
 private fun PartitionSection(
     title: String,
+    // 分区稳定 id（编辑布局 section.id），海报入场特效 playKey 用；缺省用标题
+    sectionId: String = "",
+    // 栏目独立风格：viewStyle null 跟随全局；showTitle/showYear 控标题/年份；
+    // sizeScale 相对全局卡宽缩放（小 0.85/中 1/大 1.2）
+    viewStyle: HomeSettings.CardViewStyle? = null,
+    showTitle: Boolean = true,
+    showYear: Boolean = true,
+    sizeScale: Float = 1f,
     state: HomeViewModel.PartitionState,
     errorMsg: String? = null,
     videos: List<Movie.Video>,
@@ -1340,38 +2000,21 @@ private fun PartitionSection(
 ) {
     val customCard by HomeSettings.customCardFlow.collectAsStateWithLifecycle()
     val cardSize by HomeSettings.cardSizeFlow.collectAsStateWithLifecycle()
-    val cardViewStyle by HomeSettings.cardViewStyleFlow.collectAsStateWithLifecycle()
-    // 自定义卡片：大小档位定基准宽，视图样式定宽倍率（横向/双排约2倍、宽幕约2.7倍大图横滑）
-    val effectiveCardWidth = if (!customCard) {
-        cardWidth
+    val globalViewStyle by HomeSettings.cardViewStyleFlow.collectAsStateWithLifecycle()
+    // 栏目独立风格优先于全局；栏目设了风格即使全局自定义关也真渲染该风格
+    // （VodCard forceCustom + previewViewStyle，与设置页预览同一通道）
+    val effectiveStyle = viewStyle ?: globalViewStyle
+    val forceCustom = customCard || viewStyle != null
+    // 大小档位定基准宽，视图样式定宽倍率，栏目大小再相对缩放
+    val effectiveCardWidth = if (!forceCustom) {
+        cardWidth * sizeScale
     } else {
         val baseWidth = when (cardSize) {
             HomeSettings.CardSize.Small -> 92.dp
             HomeSettings.CardSize.Standard -> 110.dp
             HomeSettings.CardSize.Large -> 132.dp
         }
-        when (cardViewStyle) {
-            HomeSettings.CardViewStyle.Horizontal,
-            HomeSettings.CardViewStyle.DoubleStill,
-            HomeSettings.CardViewStyle.CurtainCinema,
-            HomeSettings.CardViewStyle.DualScreen,
-            HomeSettings.CardViewStyle.SlantDuo -> baseWidth * 2f
-            HomeSettings.CardViewStyle.BigHorizontal,
-            HomeSettings.CardViewStyle.TicketStub -> baseWidth * 2.2f
-            HomeSettings.CardViewStyle.SquareGrid,
-            HomeSettings.CardViewStyle.Gallery3D,
-            HomeSettings.CardViewStyle.FanShadow,
-            HomeSettings.CardViewStyle.VinylRecord,
-            HomeSettings.CardViewStyle.ComicPanels,
-            HomeSettings.CardViewStyle.HardcoverAlbum,
-            HomeSettings.CardViewStyle.ArcShelf -> baseWidth * 1.1f
-            HomeSettings.CardViewStyle.CorridorMirror -> baseWidth * 1.3f
-            HomeSettings.CardViewStyle.RetroTv,
-            HomeSettings.CardViewStyle.CloseUp -> baseWidth * 1.4f
-            HomeSettings.CardViewStyle.Wide,
-            HomeSettings.CardViewStyle.ParallaxWide -> baseWidth * 2.7f
-            else -> baseWidth
-        }
+        baseWidth * homeCardStyleWidthFactor(effectiveStyle) * sizeScale
     }
     val visibleVideos = remember(videos) { videos.filterNot { isJunkHomeVideo(it) } }
     Column(modifier = modifier.padding(vertical = 6.dp)) {
@@ -1388,7 +2031,9 @@ private fun PartitionSection(
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
             )
-            if (onOpenAll != null) {
+            val showFilterButton by HomeSettings.showFilterButtonFlow
+                .collectAsStateWithLifecycle()
+            if (onOpenAll != null && showFilterButton) {
                 HomeCapsule(
                     text = stringResource(R.string.common_all),
                     onClick = onOpenAll,
@@ -1449,19 +2094,81 @@ private fun PartitionSection(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 itemsIndexed(visibleVideos) { index, video ->
-                    VodCard(
-                        video = video,
-                        onClick = { onCardClick(video) },
-                        onLongClick = { onCardLongClick(video) },
-                        modifier = Modifier.width(effectiveCardWidth),
-                        style = VodCardStyle.Stacked,
-                    )
+                    val cardModifier = Modifier
+                        .width(effectiveCardWidth)
+                        // 海报入场特效：只首屏前若干张动画（index>30 内部直接落位），
+                        // playKey=分区id+首片标识，同批 AUTO 同一种、数据换批才重播；
+                        // 点击行为不动
+                        .posterEntrance(
+                            index = index,
+                            columns = 4,
+                            playKey = sectionId.ifEmpty { title } + "|" +
+                                (visibleVideos.firstOrNull()?.name.orEmpty()) +
+                                "|" +
+                                (visibleVideos.firstOrNull()?.pic.orEmpty()),
+                        )
+                    if (forceCustom) {
+                        VodCard(
+                            // 隐藏标题/年份走展示副本，点击仍用原片进详情
+                            video = video.displayCopy(showTitle, showYear),
+                            onClick = { onCardClick(video) },
+                            onLongClick = { onCardLongClick(video) },
+                            modifier = cardModifier,
+                            style = VodCardStyle.Stacked,
+                            forceCustom = true,
+                            previewViewStyle = effectiveStyle,
+                        )
+                    } else {
+                        // 全局自定义关且栏目没设风格：与此前完全一致的默认卡
+                        VodCard(
+                            video = video.displayCopy(showTitle, showYear),
+                            onClick = { onCardClick(video) },
+                            onLongClick = { onCardLongClick(video) },
+                            modifier = cardModifier,
+                            style = VodCardStyle.Stacked,
+                        )
+                    }
                 }
                 item(key = "more_$title") {
                     LaunchedEffect(visibleVideos.size) { onLoadMore() }
                 }
             }
         }
+    }
+}
+
+/**
+ * 等比缩放容器：布局尺寸按 scale 补偿、绘制同步缩放，
+ * 分类卡/胶囊没有尺寸参数时用它真放大缩小（不重叠不留洞）。
+ */
+@Composable
+internal fun ScaledBox(
+    scale: Float,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    if (scale == 1f) {
+        Box(modifier = modifier) { content() }
+        return
+    }
+    Box(
+        modifier = modifier
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                layout(
+                    (placeable.width * scale).roundToInt(),
+                    (placeable.height * scale).roundToInt(),
+                ) {
+                    placeable.place(0, 0)
+                }
+            }
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                transformOrigin = TransformOrigin(0f, 0f)
+            },
+    ) {
+        content()
     }
 }
 
@@ -1473,6 +2180,8 @@ private fun HomeCategoryChips(
     postersOf: (MovieSort.SortData) -> List<Movie.Video>,
     onOpenSort: (MovieSort.SortData) -> Unit,
     modifier: Modifier = Modifier,
+    // 分类平台与榜单大小：全部分类小 0.85/中 1/大 1.2
+    sizeScale: Float = 1f,
 ) {
     if (sorts.isEmpty()) return
     Column(modifier = modifier.padding(top = 16.dp, bottom = 10.dp)) {
@@ -1490,11 +2199,16 @@ private fun HomeCategoryChips(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(sorts) { sort ->
-                    HomeCapsule(
-                        text = sort.name ?: "",
-                        onClick = { onOpenSort(sort) },
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    )
+                    ScaledBox(scale = sizeScale) {
+                        HomeCapsule(
+                            text = sort.name ?: "",
+                            onClick = { onOpenSort(sort) },
+                            contentPadding = PaddingValues(
+                                horizontal = 14.dp,
+                                vertical = 8.dp,
+                            ),
+                        )
+                    }
                 }
             }
             HomeSettings.CategoryStyle.GlassCapsule -> LazyRow(
@@ -1502,11 +2216,13 @@ private fun HomeCategoryChips(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(sorts) { sort ->
-                    HomeCategoryGlassCapsule(
-                        name = sort.name ?: "",
-                        videos = postersOf(sort),
-                        onClick = { onOpenSort(sort) },
-                    )
+                    ScaledBox(scale = sizeScale) {
+                        HomeCategoryGlassCapsule(
+                            name = sort.name ?: "",
+                            videos = postersOf(sort),
+                            onClick = { onOpenSort(sort) },
+                        )
+                    }
                 }
             }
             // 其余样式：一排海报拼贴卡，点卡进对应分类
@@ -1515,12 +2231,14 @@ private fun HomeCategoryChips(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(sorts) { sort ->
-                    HomeCategoryCard(
-                        style = style,
-                        name = sort.name ?: "",
-                        videos = postersOf(sort),
-                        onClick = { onOpenSort(sort) },
-                    )
+                    ScaledBox(scale = sizeScale) {
+                        HomeCategoryCard(
+                            style = style,
+                            name = sort.name ?: "",
+                            videos = postersOf(sort),
+                            onClick = { onOpenSort(sort) },
+                        )
+                    }
                 }
             }
         }

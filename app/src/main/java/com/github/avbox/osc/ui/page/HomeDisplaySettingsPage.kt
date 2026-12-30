@@ -1,7 +1,5 @@
 package com.github.avbox.osc.ui.page
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -49,8 +47,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -62,6 +58,7 @@ import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.github.avbox.osc.R
 import com.github.avbox.osc.api.TmdbPoster
+import com.github.avbox.osc.api.ApiConfig
 import com.github.avbox.osc.bean.Movie
 import com.github.avbox.osc.ui.components.AppTopBarScaffold
 import com.github.avbox.osc.ui.components.CategoryStyleOption
@@ -89,7 +86,6 @@ import com.github.avbox.osc.util.SearchSettingsState
 import com.github.avbox.osc.util.KV
 import com.github.avbox.osc.util.KVKeys
 import kotlin.math.roundToInt
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -102,12 +98,7 @@ import kotlinx.coroutines.coroutineScope
  * 现统一收进本页，旧入口已移除，持久化键不变。
  */
 @Composable
-fun HomeDisplaySettingsScreen(
-    onNavigateBack: () -> Unit,
-    // 初始定位节：HomeDisplaySettingsActivity.SECTION_RATING_BADGES 时
-    // 自动滚动到「评分图标」节；null 保持页顶（「首页与展示」入口）。
-    initialSection: String? = null,
-) {
+fun HomeDisplaySettingsScreen(onNavigateBack: () -> Unit) {
     val smallPosterScrape by HomeSettings.smallPosterScrapeFlow.collectAsStateWithLifecycle()
     val immersiveHero by HomeSettings.immersiveHeroFlow.collectAsStateWithLifecycle()
     val dualAmbience by HomeSettings.dualAmbienceFlow.collectAsStateWithLifecycle()
@@ -116,12 +107,7 @@ fun HomeDisplaySettingsScreen(
     var posterStyle by remember {
         mutableStateOf(TmdbPosterStyle.of(KV.get(KVKeys.TMDB_POSTER_STYLE, 0)))
     }
-    // 「分级与徽章」节定位：从设置主页「分级与徽章」进入时滚动到该节
-    // （下方评分图标节短暂高亮）。记录该节在滚动内容中的 y 坐标，用 scrollState 精确滚过去
-    // （bringIntoView 是最小滚动，可能把节停在屏幕底部，不可靠）。
     val scrollState = rememberScrollState()
-    var ratingSectionY by remember { mutableStateOf(0f) }
-    val ratingHighlight = remember { Animatable(0f) }
 
     AppTopBarScaffold(
         titleContent = {
@@ -139,30 +125,6 @@ fun HomeDisplaySettingsScreen(
             )
         },
     ) { topPad, _ ->
-        val density = LocalDensity.current
-        LaunchedEffect(initialSection) {
-            if (initialSection == "rating_badges") {
-                // 等该节完成首帧布局拿到 y 坐标（最多等约 2 秒）
-                var waited = 0
-                while (ratingSectionY <= 0f && waited < 2000) {
-                    delay(50)
-                    waited += 50
-                }
-                // 再等进场动画稳定；减去顶栏高度让标题停在顶栏下方
-                delay(300)
-                val topOffsetPx = with(density) { (topPad + 8.dp).toPx() }
-                scrollState.animateScrollTo(
-                    (ratingSectionY - topOffsetPx).toInt().coerceAtLeast(0),
-                )
-                ratingHighlight.snapTo(1f)
-                // 上方卡片预览/分类样式布局若有迟到变化，再补滚一次对齐
-                delay(450)
-                scrollState.animateScrollTo(
-                    (ratingSectionY - topOffsetPx).toInt().coerceAtLeast(0),
-                )
-                ratingHighlight.animateTo(0f, tween(durationMillis = 1400))
-            }
-        }
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -231,41 +193,18 @@ fun HomeDisplaySettingsScreen(
                 CategoryStyleSection(selectedStyle = categoryStyle)
             }
 
+            // 首页栏目（照模板栏目行：栏目名+第N栏+开关+›进选择视图），
+            // 与首页编辑布局同源同一份 homeLayoutSections
+            SettingsGroup(title = "首页栏目") {
+                HomeSectionsSettingsSection()
+            }
+
+            // 分类平台与榜单大小：专用大卡/分类卡各小中大
+            SettingsGroup(title = "分类平台与榜单大小") {
+                SectionSizesSettingsSection()
+            }
+
             // 首页分区顺序/改名/显隐统一走首页右上角 …「编辑布局」，此处不再单设
-
-            // 分级与徽章：分级标识样式（台湾/美国/不显示）+ 点播分级角标，
-            // 与下方评分图标、媒体徽章同属一类；设置主页入口滚动落点挂本节，
-            // 不再越过分级设置直接滚到评分图标节
-            SettingsGroup(
-                title = "分级与徽章",
-                modifier = Modifier
-                    .onGloballyPositioned { ratingSectionY = it.positionInParent().y },
-            ) {
-                AgeRatingSettingsSection()
-            }
-
-            SettingsGroup(
-                title = "评分图标",
-                modifier = Modifier
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(
-                        MaterialTheme.colorScheme.primary
-                            .copy(alpha = 0.10f * ratingHighlight.value),
-                    )
-                    .border(
-                        2.dp,
-                        MaterialTheme.colorScheme.primary
-                            .copy(alpha = ratingHighlight.value),
-                        RoundedCornerShape(28.dp),
-                    ),
-            ) {
-                RatingIconsSection()
-            }
-
-            // 媒体徽章（影视徽章包）：与评分图标同属「分级与徽章」，紧跟其后
-            SettingsGroup(title = "媒体徽章") {
-                MediaBadgesSection()
-            }
 
             // 首页海报排列数 / 默认启动页 / 历史记录上限（照参考图一张卡三行）
             SettingsGroup(title = null) {
@@ -392,6 +331,52 @@ fun HomeDisplaySettingsScreen(
  * 海报用 CardPreviewSamples 样本池（当前源首页真实海报），为空时走
  * TMDB 热门片兜底，再不行组件内渐变占位，不阻塞页面。
  */
+/**
+ * 「分级与徽章」独立设置页：影视分级标识 / 点播分级角标 / 角标显示时长 /
+ * 评分图标 / 媒体徽章订阅。设置主页入口直达本页，不再跳首页与展示页
+ * 靠滚动定位（落点时页顶时评分节、不稳定）。状态与原节同源
+ * （HomeSettings / MediaBadges），首页与展示页已移除这三节避免重复。
+ */
+@Composable
+fun RatingBadgesSettingsScreen(onNavigateBack: () -> Unit) {
+    AppTopBarScaffold(
+        titleContent = {
+            Text(
+                text = stringResource(R.string.settings_entry_badges),
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        },
+        navigationIcon = {
+            TopBarActionBox(
+                R.drawable.ic_arrow_left,
+                stringResource(R.string.common_back),
+                onClick = onNavigateBack,
+            )
+        },
+    ) { topPad, _ ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(28.dp),
+        ) {
+            Spacer(Modifier.height(topPad - 20.dp))
+            SettingsGroup(title = "分级与徽章") {
+                AgeRatingSettingsSection()
+            }
+            SettingsGroup(title = "评分图标") {
+                RatingIconsSection()
+            }
+            SettingsGroup(title = "媒体徽章") {
+                MediaBadgesSection()
+            }
+        }
+    }
+}
+
 @Composable
 private fun CategoryStyleSection(selectedStyle: HomeSettings.CategoryStyle) {
     val homeSamples by CardPreviewSamples.flow.collectAsStateWithLifecycle()
@@ -922,18 +907,24 @@ private fun CardPreviewSection() {
 /** 选择视图的单个样式分组卡：大标题 + 说明 + 横滑真实海报排，选中态描边加「使用中」。 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun CardStyleGroupCard(
+internal fun CardStyleGroupCard(
     option: CardViewStyleOption,
     selected: Boolean,
     videos: List<Movie.Video>,
     cardSize: HomeSettings.CardSize,
-    requester: BringIntoViewRequester,
+    requester: BringIntoViewRequester?,
     onSelect: () -> Unit,
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .bringIntoViewRequester(requester)
+            .then(
+                if (requester != null) {
+                    Modifier.bringIntoViewRequester(requester)
+                } else {
+                    Modifier
+                },
+            )
             .clip(RoundedCornerShape(28.dp))
             .background(MaterialTheme.colorScheme.surfaceBright)
             .then(
@@ -1021,7 +1012,7 @@ private fun CardStyleGroupCard(
 }
 
 /** 预览卡宽度：宽幕类大图、横卡类中等、竖卡类跟随卡片大小设置。 */
-private fun previewCardWidth(
+internal fun previewCardWidth(
     style: HomeSettings.CardViewStyle,
     cardSize: HomeSettings.CardSize,
 ): androidx.compose.ui.unit.Dp = when (style) {
@@ -1043,12 +1034,12 @@ private fun previewCardWidth(
     }
 }
 
-private fun HomeSettings.CardViewStyle.isWidePreview(): Boolean =
+internal fun HomeSettings.CardViewStyle.isWidePreview(): Boolean =
     this == HomeSettings.CardViewStyle.Wide ||
         this == HomeSettings.CardViewStyle.ParallaxWide
 
 /** 海报池轮转：每组从不同位置开始排。 */
-private fun <T> List<T>.rotated(offset: Int): List<T> {
+internal fun <T> List<T>.rotated(offset: Int): List<T> {
     if (size <= 1) return this
     val start = ((offset % size) + size) % size
     return drop(start) + take(start)
@@ -1059,7 +1050,7 @@ private fun <T> List<T>.rotated(offset: Int): List<T> {
  * （含缓存与域名容错）查海报拼成预览样本；查不到的跳过，全查不到返回空，
  * 页面回退渐变占位。只在展开选择视图时查一次，不阻塞页面。
  */
-private suspend fun loadTmdbPreviewSamples(): List<Movie.Video> {
+internal suspend fun loadTmdbPreviewSamples(): List<Movie.Video> {
     val titles = listOf(
         Triple("流浪地球2", 2023, "8.3"),
         Triple("哈利·波特与魔法石", 2001, "9.2"),
@@ -1160,13 +1151,13 @@ private fun CardOptionChipsRow(
 }
 
 /** 选择视图的样式清单：名字/说明与 CardViewStyle 一一对应，顺序照参考图胶囊。 */
-private data class CardViewStyleOption(
+internal data class CardViewStyleOption(
     val style: HomeSettings.CardViewStyle,
     val nameRes: Int,
     val descRes: Int,
 )
 
-private val CardViewStyleOptions = listOf(
+internal val CardViewStyleOptions = listOf(
     CardViewStyleOption(
         HomeSettings.CardViewStyle.Horizontal,
         R.string.settings_card_view_horizontal,
@@ -1539,5 +1530,242 @@ private fun MediaBadgesSection() {
                 TextButton(onClick = { showAddDialog = false }) { Text("取消") }
             },
         )
+    }
+}
+
+/**
+ * 「首页栏目」一节（照模板栏目行）：栏目名 + 第N栏 + 显示开关 + › 进选择视图，
+ * 与首页编辑布局同源（同一份按片源保存的 homeLayoutSections）。
+ * 当前片源 key 取 ApiConfig.homeSourceBean()（与首页 currentSource 同源）；
+ * 设置页拿不到源站分区清单，defaults 只列固定栏目，读存档时
+ * keepUnknownStored 保留源站分区行，保存不冲掉它们的顺序/风格。
+ * 无存档时先显示固定栏目，源站分区回首页后按默认位置补入。
+ */
+@Composable
+private fun HomeSectionsSettingsSection() {
+    val layoutVersion by HomeSettings.homeLayoutVersionFlow
+        .collectAsStateWithLifecycle()
+    val sourceKey = remember(layoutVersion) {
+        runCatching { ApiConfig.get().homeSourceBean().key.orEmpty() }
+            .getOrDefault("")
+    }
+    val defaults = remember {
+        buildList {
+            add("cats" to "全部分类")
+            add("rec" to "推荐")
+            add(HomeSettings.HomeExtraSection.Platform.key to "播出平台")
+            add(HomeSettings.HomeExtraSection.Hot.key to "热门榜单")
+            add(HomeSettings.HomeExtraSection.Studio.key to "影视与动画厂牌")
+            add(HomeSettings.HomeExtraSection.PlatformHot.key to "平台热榜")
+            addAll(HomeSettings.tmdbSectionDefaults)
+        }
+    }
+    val sections = remember(sourceKey, defaults, layoutVersion) {
+        HomeSettings.homeLayoutSections(
+            sourceKey,
+            defaults,
+            keepUnknownStored = true,
+        )
+    }
+    var pickerSectionId by remember { mutableStateOf<String?>(null) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        sections.forEachIndexed { index, section ->
+            SettingsCard(
+                when {
+                    sections.size == 1 -> SettingsCardPosition.SINGLE
+                    index == 0 -> SettingsCardPosition.FIRST
+                    index == sections.lastIndex -> SettingsCardPosition.LAST
+                    else -> SettingsCardPosition.MIDDLE
+                },
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .alpha(if (section.hidden) 0.5f else 1f),
+                    ) {
+                        Text(
+                            text = section.name.ifBlank { "未命名" },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = "第${index + 1}栏 · " +
+                                if (HomeSettings.sectionStyleApplicable(section.id)) {
+                                    cardViewStyleLabel(section.viewStyle)
+                                } else {
+                                    "专用大卡"
+                                },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    Switch(
+                        checked = !section.hidden,
+                        onCheckedChange = { visible ->
+                            HomeSettings.saveHomeLayoutSections(
+                                sourceKey,
+                                sections.map {
+                                    if (it.id == section.id) {
+                                        it.copy(hidden = !visible)
+                                    } else {
+                                        it
+                                    }
+                                },
+                            )
+                        },
+                    )
+                    Text(
+                        text = "›",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { pickerSectionId = section.id }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            }
+        }
+        Text(
+            text = "点 › 给单个栏目换视图风格；排序和改名在首页右上角 …「编辑布局」。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+    }
+
+    val pickerId = pickerSectionId
+    if (pickerId != null) {
+        SectionStylePickerSheet(
+            sections = sections,
+            initialSectionId = pickerId,
+            onApply = { updated ->
+                HomeSettings.saveHomeLayoutSections(sourceKey, updated)
+            },
+            onDismiss = { pickerSectionId = null },
+        )
+    }
+}
+
+/**
+ * 「分类平台与榜单大小」一节：全部分类/播出平台/热门榜单/平台热榜/厂牌榜单
+ * 各小中大，预览卡随大小缩放。真生效：全部分类 chips/卡尺寸、
+ * 首页平台/榜单/厂牌大卡宽度按大小缩放（StudioHomeSections）。
+ */
+@Composable
+private fun SectionSizesSettingsSection() {
+    val sizes by HomeSettings.sectionCardSizesFlow.collectAsStateWithLifecycle()
+    val homeSamples by CardPreviewSamples.flow.collectAsStateWithLifecycle()
+    var tmdbSamples by remember { mutableStateOf<List<Movie.Video>>(emptyList()) }
+    LaunchedEffect(homeSamples.isEmpty()) {
+        if (homeSamples.isEmpty() && tmdbSamples.isEmpty()) {
+            tmdbSamples = loadTmdbPreviewSamples()
+        }
+    }
+    val sampleVideo = remember {
+        Movie.Video().apply {
+            name = "示例影片"
+            note = "8.9"
+            year = 2026
+            area = "大陆"
+        }
+    }
+    val posterPool = homeSamples.ifEmpty { tmdbSamples }.ifEmpty { listOf(sampleVideo) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        HomeSettings.SectionSizeTarget.entries.forEachIndexed { index, target ->
+            val size = sizes[target] ?: HomeSettings.CardSize.Standard
+            SettingsCard(
+                when {
+                    index == 0 -> SettingsCardPosition.FIRST
+                    index == HomeSettings.SectionSizeTarget.entries.lastIndex ->
+                        SettingsCardPosition.LAST
+                    else -> SettingsCardPosition.MIDDLE
+                },
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = target.label,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                HomeSettings.CardSize.Small to "小",
+                                HomeSettings.CardSize.Standard to "中",
+                                HomeSettings.CardSize.Large to "大",
+                            ).forEach { (option, label) ->
+                                val selected = size == option
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(
+                                            if (selected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme
+                                                    .surfaceContainer
+                                            },
+                                        )
+                                        .clickable {
+                                            HomeSettings.setSectionCardSize(
+                                                target,
+                                                option,
+                                            )
+                                        }
+                                        .padding(horizontal = 18.dp, vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    // 效果预览：预览卡宽随小中大缩放
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        posterPool.rotated(index * 2).take(4).forEach { video ->
+                            VodCard(
+                                video = video,
+                                onClick = {},
+                                onLongClick = {},
+                                modifier = Modifier.width(110.dp * size.scale),
+                                style = VodCardStyle.Stacked,
+                                forceCustom = true,
+                                previewViewStyle =
+                                    HomeSettings.CardViewStyle.Vertical,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }

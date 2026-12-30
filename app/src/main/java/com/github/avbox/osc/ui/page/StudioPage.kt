@@ -28,6 +28,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -59,6 +60,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,12 +73,18 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.github.avbox.osc.R
+import com.github.avbox.osc.api.RatingLookup
 import com.github.avbox.osc.api.TmdbApi
 import com.github.avbox.osc.bean.Movie
 import com.github.avbox.osc.bean.TMDB_SOURCE_KEY
 import com.github.avbox.osc.bean.TmdbSearchHit
 import com.github.avbox.osc.ui.ConfigManageActivity
 import com.github.avbox.osc.ui.components.AppTopBarScaffold
+import com.github.avbox.osc.ui.components.RatingBadgesInline
+import com.github.avbox.osc.ui.components.posterEntrance
+import com.github.avbox.osc.ui.components.VodCard
+import com.github.avbox.osc.ui.components.VodCardStyle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.github.avbox.osc.ui.components.SearchField
 import com.github.avbox.osc.util.HomeSettings
 import com.github.avbox.osc.util.KV
@@ -103,6 +111,13 @@ data class Studio(
     val companyQuery: String,
     val colorStart: Long,
     val colorEnd: Long,
+    // 动态聚合/现查补齐（精选厂牌默认空，聚合命中或 search/company 后填）：
+    val companyId: Int = 0,
+    val logoPath: String = "",
+    val backdropPath: String = "",
+    /** 聚合样本里该厂牌作品数（真实计数，文案「精选 X 部」），0 不显示。 */
+    val featuredCount: Int = 0,
+    val representative: String = "",
 )
 
 private val STUDIO_CATEGORIES = listOf("全部", "影视", "动画", "流媒体", "华语", "日韩", "香港", "台湾")
@@ -170,6 +185,9 @@ internal object StudioCache {
     private val providers = mutableMapOf<String, Pair<List<TmdbApi.TmdbProvider>, Long>>()
     private val inFlight = mutableMapOf<String, Deferred<List<TmdbSearchHit>>>()
 
+    private var dynamicStudiosCache: Pair<List<Studio>, Long>? = null
+    private var dynamicStudiosInFlight: Deferred<List<Studio>>? = null
+
     private var platformsCache: Pair<List<HomePlatform>, Long>? = null
     private var platformsFailedAt = 0L
     private var platformsInFlight: Deferred<List<HomePlatform>>? = null
@@ -220,6 +238,34 @@ internal object StudioCache {
         } finally {
             synchronized(inFlight) {
                 if (inFlight[key] === deferred && deferred.isCompleted) inFlight.remove(key)
+            }
+        }
+    }
+
+    /** 动态厂牌清单缓存 6 小时 + in-flight 合并（聚合请求多，只跑一次）。 */
+    suspend fun loadDynamicStudios(loader: suspend () -> List<Studio>): List<Studio> {
+        val deferred = synchronized(this) {
+            val cached = dynamicStudiosCache
+            if (cached != null && System.currentTimeMillis() - cached.second < TTL_MS) {
+                return cached.first
+            }
+            dynamicStudiosInFlight ?: scope.async {
+                loader().also {
+                    if (it.size > STUDIOS.size) {
+                        synchronized(this@StudioCache) {
+                            dynamicStudiosCache = it to System.currentTimeMillis()
+                        }
+                    }
+                }
+            }.also { dynamicStudiosInFlight = it }
+        }
+        try {
+            return deferred.await()
+        } finally {
+            synchronized(this) {
+                if (dynamicStudiosInFlight === deferred && deferred.isCompleted) {
+                    dynamicStudiosInFlight = null
+                }
             }
         }
     }
@@ -301,9 +347,21 @@ internal fun rememberTmdbReady(): Boolean {
  * 电影+剧集双路都失败时抛错，让调用方区分「加载失败重试」与「暂无作品」；
  * 单路失败用另一路结果。
  */
-internal suspend fun loadStudioWorksPage(studio: Studio, targetPage: Int): List<TmdbSearchHit> {
+/**
+ * 厂牌作品一页的筛选条件（详情页胶囊）：mediaFilter all/movie/tv，
+ * year 0=不限，sort popularity/rating/latest。
+ * 默认值即旧行为（全部+不限年份+热度），首页大卡/大海报调用不变。
+ */
+internal suspend fun loadStudioWorksPage(
+    studio: Studio,
+    targetPage: Int,
+    mediaFilter: String = "all",
+    year: Int = 0,
+    sort: String = "popularity",
+): List<TmdbSearchHit> {
     val client = TmdbApi.DefaultTmdbClient()
-    val companyId = StudioCache.companyId(studio.companyQuery) ?: run {
+    val companyId = studio.companyId.takeIf { it > 0 }
+        ?: StudioCache.companyId(studio.companyQuery) ?: run {
         val companies = StudioCache.requestSemaphore.withPermit {
             client.searchCompany(tmdbKey(), tmdbBase(), studio.companyQuery)
         }
@@ -314,31 +372,196 @@ internal suspend fun loadStudioWorksPage(studio: Studio, targetPage: Int): List<
         StudioCache.putCompanyId(studio.companyQuery, exact.id)
         exact.id
     }
+    // 排序映射 discover sort_by：最新电影/剧集字段不同，评分的 vote_count
+    // 门槛在 TmdbApi.discoverByCompany 内统一加
+    fun sortByOf(mediaType: String): String = when (sort) {
+        "rating" -> "vote_average.desc"
+        "latest" -> if (mediaType == "tv") "first_air_date.desc"
+        else "primary_release_date.desc"
+        else -> "popularity.desc"
+    }
+    suspend fun discover(mediaType: String): Result<List<TmdbSearchHit>> = runCatching {
+        StudioCache.requestSemaphore.withPermit {
+            client.discoverByCompany(
+                tmdbKey(), tmdbBase(), mediaType, companyId, targetPage,
+                year = year, sortBy = sortByOf(mediaType),
+            )
+        }
+    }
     return coroutineScope {
-        val movies = async {
-            runCatching {
-                StudioCache.requestSemaphore.withPermit {
-                    client.discoverByCompany(tmdbKey(), tmdbBase(), "movie", companyId, targetPage)
-                }
-            }
-        }
-        val tv = async {
-            runCatching {
-                StudioCache.requestSemaphore.withPermit {
-                    client.discoverByCompany(tmdbKey(), tmdbBase(), "tv", companyId, targetPage)
-                }
-            }
-        }
-        val movieResult = movies.await()
-        val tvResult = tv.await()
-        if (movieResult.isFailure && tvResult.isFailure) {
-            throw movieResult.exceptionOrNull()
+        val movies = if (mediaFilter == "tv") null else async { discover("movie") }
+        val tv = if (mediaFilter == "movie") null else async { discover("tv") }
+        val movieResult = movies?.await()
+        val tvResult = tv?.await()
+        val results = listOfNotNull(movieResult, tvResult)
+        if (results.all { it.isFailure }) {
+            throw results.firstNotNullOfOrNull { it.exceptionOrNull() }
                 ?: IllegalStateException("discover by company failed")
         }
-        (movieResult.getOrDefault(emptyList()) + tvResult.getOrDefault(emptyList()))
+        val merged = results.flatMap { it.getOrDefault(emptyList()) }
             .distinctBy { it.mediaType + "_" + it.id }
-            .sortedByDescending { it.popularity }
+        // 单类型服务端已按所选排序排好，不本地重排（最新排序本地只有年份
+        // 粒度，重排会打乱同年内的日期顺序）；全部=两路合并后按所选排序本地再排
+        if (mediaFilter != "all") {
+            merged
+        } else when (sort) {
+            "rating" -> merged.sortedWith(
+                compareByDescending<TmdbSearchHit> { it.voteAverage }
+                    .thenByDescending { it.voteCount },
+            )
+            "latest" -> merged.sortedWith(
+                compareByDescending<TmdbSearchHit> { it.year }
+                    .thenByDescending { it.popularity },
+            )
+            else -> merged.sortedByDescending { it.popularity }
+        }
     }
+}
+
+private val STUDIO_PALETTE = listOf(
+    0xFF8E0E00L to 0xFF3B0000L, 0xFF1D6FB8L to 0xFF0B2A4AL,
+    0xFF3E7C4FL to 0xFF14301EL, 0xFF5B4B8AL to 0xFF1E1838L,
+    0xFFB23A48L to 0xFF3D0E14L, 0xFF205E63L to 0xFF0A2426L,
+    0xFF9A6B1FL to 0xFF332207L, 0xFF27408BL to 0xFF0A1430L,
+)
+
+private fun studioCategories(originCountry: String, isNetwork: Boolean, animation: Boolean): Set<String> {
+    val cats = mutableSetOf<String>()
+    when (originCountry.uppercase()) {
+        "CN" -> cats += setOf("华语", "影视")
+        "HK" -> cats += setOf("香港", "华语")
+        "TW" -> cats += setOf("台湾", "华语")
+        "JP", "KR" -> cats += setOf("日韩", "影视")
+        else -> cats += "影视"
+    }
+    if (isNetwork) cats += "流媒体"
+    if (animation) cats += "动画"
+    return cats
+}
+
+private fun normalizeCompanyName(name: String): String =
+    name.lowercase().filter { it.isLetterOrDigit() }
+
+/**
+ * 动态厂牌清单：trending 电影+剧集各 2 页取热门作品，逐部查详情
+ * production_companies/networks 聚合（限并发 4、缓存 6 小时），
+ * 精选 28 置顶并用聚合数据补 logo/背景/精选数，未命中的精选再
+ * search/company 补 logo；其余动态厂牌按精选数+热度排序。
+ * 精选 X 部=聚合样本内真实计数，代表作=样本内最热门一部，不造假。
+ * 失败抛错由调用方静默回退精选 28。
+ */
+internal suspend fun loadDynamicStudios(): List<Studio> {
+    val client = TmdbApi.DefaultTmdbClient()
+    val key = tmdbKey()
+    val base = tmdbBase()
+    val titles = coroutineScope {
+        listOf("movie" to 1, "movie" to 2, "tv" to 1, "tv" to 2).map { (type, page) ->
+            async {
+                runCatching {
+                    StudioCache.requestSemaphore.withPermit {
+                        client.trending(key, base, type, page)
+                    }
+                }.getOrDefault(emptyList())
+            }
+        }.flatMap { it.await() }
+    }.distinctBy { it.mediaType + "_" + it.id }
+        .sortedByDescending { it.popularity }
+        .take(64)
+    if (titles.isEmpty()) throw IllegalStateException("studio trending empty")
+    val credits = coroutineScope {
+        titles.map { hit ->
+            async {
+                runCatching {
+                    StudioCache.requestSemaphore.withPermit {
+                        client.companyCredits(key, base, hit.mediaType, hit.id)
+                    }
+                }.getOrDefault(emptyList())
+            }
+        }.flatMap { it.await() }
+    }
+    if (credits.isEmpty()) throw IllegalStateException("studio credits empty")
+
+    data class Agg(
+        val company: TmdbApi.TmdbCompany,
+        val titles: MutableSet<String> = mutableSetOf(),
+        var best: TmdbApi.TmdbCompanyCredit? = null,
+        var animation: Int = 0,
+    )
+    val byCompany = linkedMapOf<Pair<Int, Boolean>, Agg>()
+    for (credit in credits) {
+        val agg = byCompany.getOrPut(credit.company.id to credit.company.isNetwork) {
+            Agg(credit.company)
+        }
+        agg.titles += credit.title
+        if (16 in credit.genreIds) agg.animation++
+        if (agg.best == null || credit.popularity > agg.best!!.popularity) agg.best = credit
+    }
+    val dynamic = byCompany.values
+        .sortedWith(compareByDescending<Agg> { it.titles.size }
+            .thenByDescending { it.best?.popularity ?: 0.0 })
+        .take(160)
+        .map { agg ->
+            val (start, end) = STUDIO_PALETTE[
+                (agg.company.id % STUDIO_PALETTE.size + STUDIO_PALETTE.size) % STUDIO_PALETTE.size
+            ]
+            Studio(
+                nameCn = agg.company.name,
+                logoText = agg.company.name.uppercase(),
+                tagline = agg.best?.let { "代表作《" + it.title + "》" }.orEmpty(),
+                categories = studioCategories(
+                    agg.company.originCountry,
+                    agg.company.isNetwork,
+                    agg.animation > 0 && agg.animation * 2 >= agg.titles.size,
+                ),
+                companyQuery = agg.company.name,
+                colorStart = start,
+                colorEnd = end,
+                companyId = agg.company.id,
+                logoPath = agg.company.logoPath,
+                backdropPath = agg.best?.backdropPath.orEmpty(),
+                featuredCount = agg.titles.size,
+                representative = agg.best?.title.orEmpty(),
+            )
+        }
+
+    // 精选置顶：聚合命中（公司名归一化相等）补数据并去重，未命中 search/company 补 logo/id
+    val dynamicByName = dynamic.associateBy { normalizeCompanyName(it.companyQuery) }
+    val enrichedCurated = coroutineScope {
+        STUDIOS.map { curated ->
+            async {
+                val hit = dynamicByName[normalizeCompanyName(curated.companyQuery)]
+                if (hit != null) {
+                    curated.copy(
+                        companyId = hit.companyId,
+                        logoPath = hit.logoPath,
+                        backdropPath = hit.backdropPath,
+                        featuredCount = hit.featuredCount,
+                        representative = hit.representative,
+                    )
+                } else {
+                    val found = runCatching {
+                        StudioCache.requestSemaphore.withPermit {
+                            client.searchCompany(key, base, curated.companyQuery)
+                        }
+                    }.getOrDefault(emptyList())
+                    val exact = found.firstOrNull {
+                        it.name.equals(curated.companyQuery, ignoreCase = true)
+                    } ?: found.firstOrNull()
+                    if (exact == null) curated else {
+                        StudioCache.putCompanyId(curated.companyQuery, exact.id)
+                        curated.copy(companyId = exact.id, logoPath = exact.logoPath)
+                    }
+                }
+            }
+        }.map { it.await() }
+    }
+    val curatedIds = enrichedCurated.map { it.companyId }.filter { it > 0 }.toSet()
+    val curatedNames = STUDIOS.map { normalizeCompanyName(it.companyQuery) }.toSet()
+    val rest = dynamic.filter {
+        it.companyId !in curatedIds &&
+            normalizeCompanyName(it.companyQuery) !in curatedNames
+    }
+    return enrichedCurated + rest
 }
 
 @Composable
@@ -354,6 +577,9 @@ fun StudioPage(
     var category by remember { mutableStateOf(STUDIO_CATEGORIES.first()) }
     var query by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<Studio?>(null) }
+    var rankRequest by remember { mutableStateOf<TmdbHomeListRequest?>(null) }
+    // 先显示精选 28，动态聚合（上百厂牌）回来后替换，失败静默保持精选
+    var studios by remember { mutableStateOf(STUDIOS) }
     var hotMovies by remember { mutableStateOf<List<TmdbSearchHit>>(emptyList()) }
     var hotTv by remember { mutableStateOf<List<TmdbSearchHit>>(emptyList()) }
     // 填完 key 回来重读就绪状态，不再 remember 一次性缓存到杀进程
@@ -371,6 +597,7 @@ fun StudioPage(
     }
     // 作品列表层系统返回键先回厂牌网格（此前无 handler，落到全局再按一次退出）
     BackHandler(enabled = selected != null) { selected = null }
+    BackHandler(enabled = rankRequest != null) { rankRequest = null }
     // 全屏打开（导航里没有厂牌页时）且停在厂牌列表层，返回键关闭
     if (onClose != null && selected == null) {
         BackHandler { onClose() }
@@ -390,6 +617,10 @@ fun StudioPage(
                 }
             }.onSuccess { hotMovies = it.take(3) }
         }
+        if (studios.size <= STUDIOS.size) {
+            runCatching { StudioCache.loadDynamicStudios { loadDynamicStudios() } }
+                .onSuccess { if (it.size > STUDIOS.size) studios = it }
+        }
         if (hotTv.isEmpty()) {
             runCatching {
                 StudioCache.loadList("home_trending_tv") {
@@ -401,7 +632,7 @@ fun StudioPage(
         }
     }
 
-    val filtered = STUDIOS.filter { studio ->
+    val filtered = studios.filter { studio ->
         (category == "全部" || category in studio.categories) &&
             (query.isBlank() ||
                 studio.nameCn.contains(query.trim(), ignoreCase = true) ||
@@ -425,7 +656,15 @@ fun StudioPage(
         },
     ) { topPad, _ ->
         val current = selected
-        if (current != null) {
+        val rank = rankRequest
+        if (rank != null) {
+            TmdbHomeListPage(
+                request = rank,
+                contentPadding = PaddingValues(bottom = navBottom),
+                onClose = { rankRequest = null },
+                onFilmClick = { hit -> context.jumpToSearch(hit.title) },
+            )
+        } else if (current != null) {
             StudioWorks(
                 studio = current,
                 ready = ready,
@@ -481,6 +720,12 @@ fun StudioPage(
                                     title = stringResource(R.string.studio_hot_movies),
                                     hits = hotMovies,
                                     modifier = Modifier.weight(1f),
+                                    onOpenList = {
+                                        rankRequest = TmdbHomeListRequest(
+                                            title = "热门电影",
+                                            kind = TmdbHomeListKind.HOT_MOVIE,
+                                        )
+                                    },
                                     onClick = { hit -> context.jumpToSearch(hit.title) },
                                 )
                             }
@@ -489,6 +734,12 @@ fun StudioPage(
                                     title = stringResource(R.string.studio_hot_tv),
                                     hits = hotTv,
                                     modifier = Modifier.weight(1f),
+                                    onOpenList = {
+                                        rankRequest = TmdbHomeListRequest(
+                                            title = "热门剧集",
+                                            kind = TmdbHomeListKind.HOT_TV,
+                                        )
+                                    },
                                     onClick = { hit -> context.jumpToSearch(hit.title) },
                                 )
                             }
@@ -496,7 +747,9 @@ fun StudioPage(
                     }
                 }
                 // 两列网格（LazyColumn 内手动分行，避免嵌套滚动）
-                items(filtered.chunked(2), key = { row -> row.joinToString("|") { it.nameCn } }) { row ->
+                items(filtered.chunked(2), key = { row ->
+                    row.joinToString("|") { it.companyId.toString() + "_" + it.companyQuery }
+                }) { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         row.forEach { studio ->
                             StudioCard(
@@ -540,11 +793,154 @@ private fun NoTmdbHint() {
     }
 }
 
+
+/** 名次色：1 金 / 2 银 / 3 铜，其余主题灰（排行榜行与榜单卡共用）。 */
+@Composable
+private fun rankColor(rank: Int): Color = when (rank) {
+    1 -> Color(0xFFF0A500)
+    2 -> Color(0xFF9AA0A6)
+    3 -> Color(0xFFCD7F32)
+    else -> MaterialTheme.colorScheme.onSurfaceVariant
+}
+
+/** TMDB 类型 id → 中文名（电影/剧集官方类型表合并），未知 id 不显示。 */
+private val TMDB_GENRE_NAMES = mapOf(
+    28 to "动作", 12 to "冒险", 16 to "动画", 35 to "喜剧", 80 to "犯罪",
+    99 to "纪录", 18 to "剧情", 10751 to "家庭", 14 to "奇幻", 36 to "历史",
+    27 to "恐怖", 10402 to "音乐", 9648 to "悬疑", 10749 to "爱情",
+    878 to "科幻", 10770 to "电视电影", 53 to "惊悚", 10752 to "战争",
+    37 to "西部", 10759 to "动作冒险", 10762 to "儿童", 10763 to "新闻",
+    10764 to "真人秀", 10765 to "科幻奇幻", 10766 to "肥皂剧",
+    10767 to "脱口秀", 10768 to "战争政治",
+)
+
+private fun TmdbSearchHit.genreText(): String =
+    genreIds.orEmpty().mapNotNull { TMDB_GENRE_NAMES[it] }.distinct().take(2)
+        .joinToString(" / ")
+
+/** 排行榜一行：大名次（金银铜）+ 海报 + 片名/年份类型 + 评分徽章小标 + TMDB 分/热度。 */
+@Composable
+private fun RankRow(hit: TmdbSearchHit, rank: Int, onClick: () -> Unit) {
+    // 只读已有评分缓存显示徽章小标，不为榜单逐行发请求烧额度；没缓存只显 TMDB 分
+    val cachedBadges = remember(hit.mediaType, hit.id) {
+        RatingLookup.cached(hit.title, hit.originalTitle, hit.year)
+            ?.badges.orEmpty()
+            .filter { it.label != "TMDB" }
+    }
+    val tint = when (rank) {
+        1 -> Color(0xFFF0A500).copy(alpha = 0.14f)
+        2 -> Color(0xFF9AA0A6).copy(alpha = 0.14f)
+        3 -> Color(0xFFCD7F32).copy(alpha = 0.14f)
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(tint)
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = rank.toString(),
+            fontSize = if (rank <= 3) 24.sp else 19.sp,
+            fontWeight = FontWeight.ExtraBold,
+            fontStyle = FontStyle.Italic,
+            color = rankColor(rank),
+            textAlign = TextAlign.Center,
+            modifier = Modifier.width(38.dp),
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Box(
+            modifier = Modifier
+                .size(width = 52.dp, height = 78.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (hit.posterPath.isNotBlank()) {
+                AsyncImage(
+                    model = TmdbImages.imageUrl(hit.posterPath, false),
+                    contentDescription = hit.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Text(
+                    text = hit.title,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(4.dp),
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                text = hit.title,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val meta = listOf(
+                hit.year.takeIf { it > 0 }?.toString().orEmpty(),
+                if (hit.mediaType == "tv") "剧集" else "电影",
+                hit.genreText(),
+            ).filter { it.isNotBlank() }.joinToString(" · ")
+            Text(
+                text = meta,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (cachedBadges.isNotEmpty()) {
+                RatingBadgesInline(badges = cachedBadges)
+            }
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Column(horizontalAlignment = Alignment.End) {
+            if (hit.voteAverage > 0) {
+                Text(
+                    text = "★ %.1f".format(hit.voteAverage),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFF0A500),
+                )
+            }
+            if (hit.popularity > 0) {
+                Text(
+                    text = "热度 %.0f".format(hit.popularity),
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (hit.voteCount > 0) {
+                Text(
+                    text = hit.voteCount.toString() + " 人评",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun HotCard(
     title: String,
     hits: List<TmdbSearchHit>,
     modifier: Modifier = Modifier,
+    onOpenList: () -> Unit = {},
     onClick: (TmdbSearchHit) -> Unit,
 ) {
     Column(
@@ -554,12 +950,28 @@ private fun HotCard(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onOpenList() },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "🏆 " + title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = title,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+        }
         hits.forEachIndexed { index, hit ->
             Row(
                 modifier = Modifier
@@ -569,11 +981,14 @@ private fun HotCard(
             ) {
                 Text(
                     text = "${index + 1}",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontStyle = FontStyle.Italic,
+                    color = rankColor(index + 1),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.width(20.dp),
                 )
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 if (hit.posterPath.isNotBlank()) {
                     AsyncImage(
                         model = TmdbImages.imageUrl(hit.posterPath, false),
@@ -585,14 +1000,37 @@ private fun HotCard(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                 }
-                Text(
-                    text = hit.title,
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = hit.title,
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val meta = listOf(
+                        hit.year.takeIf { it > 0 }?.toString().orEmpty(),
+                        hit.genreText(),
+                    ).filter { it.isNotBlank() }.joinToString(" · ")
+                    if (meta.isNotBlank()) {
+                        Text(
+                            text = meta,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (hit.voteAverage > 0) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "★ %.1f".format(hit.voteAverage),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFF0A500),
+                    )
+                }
             }
         }
     }
@@ -600,6 +1038,8 @@ private fun HotCard(
 
 @Composable
 private fun StudioCard(studio: Studio, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val context = LocalContext.current
+    var logoFailed by remember(studio) { mutableStateOf(false) }
     Column(modifier = modifier.clickable { onClick() }) {
         Box(
             modifier = Modifier
@@ -610,19 +1050,61 @@ private fun StudioCard(studio: Studio, modifier: Modifier = Modifier, onClick: (
                     Brush.linearGradient(
                         listOf(Color(studio.colorStart), Color(studio.colorEnd)),
                     ),
-                )
-                .padding(horizontal = 12.dp),
+                ),
             contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = studio.logoText,
-                color = Color.White,
-                fontSize = 19.sp,
-                fontWeight = FontWeight.ExtraBold,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            // 代表作 backdrop 背景图，暗角保证 logo 可读
+            if (studio.backdropPath.isNotBlank()) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(TmdbImages.backdropUrl(studio.backdropPath))
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = studio.nameCn,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color.Black.copy(alpha = 0.38f),
+                                    Color.Black.copy(alpha = 0.18f),
+                                    Color.Black.copy(alpha = 0.55f),
+                                ),
+                            ),
+                        ),
+                )
+            }
+            // 公司 logo 居中叠加，加载失败/无 logo 回退英文大字
+            if (studio.logoPath.isNotBlank() && !logoFailed) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(TmdbImages.logoUrl(studio.logoPath))
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = studio.nameCn,
+                    contentScale = ContentScale.Fit,
+                    onError = { logoFailed = true },
+                    modifier = Modifier
+                        .fillMaxWidth(0.72f)
+                        .height(46.dp)
+                        .padding(horizontal = 8.dp),
+                )
+            } else {
+                Text(
+                    text = studio.logoText,
+                    color = Color.White,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                )
+            }
         }
         Spacer(modifier = Modifier.height(6.dp))
         Text(
@@ -633,13 +1115,152 @@ private fun StudioCard(studio: Studio, modifier: Modifier = Modifier, onClick: (
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Text(
-            text = studio.tagline,
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (studio.tagline.isNotBlank()) {
+            Text(
+                text = studio.tagline,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (studio.featuredCount > 0) {
+            Text(
+                text = "精选 " + studio.featuredCount + " 部",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/** 筛选胶囊一行（横滑）：厂牌详情筛选/年份/排序与榜单 tabs 共用。 */
+@Composable
+private fun ChipRow(
+    labels: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        labels.forEachIndexed { index, label ->
+            FilterChip(
+                selected = index == selectedIndex,
+                onClick = { onSelect(index) },
+                label = { Text(label, fontSize = 13.sp) },
+            )
+        }
+    }
+}
+
+/**
+ * 厂牌详情顶部大卡：代表作 backdrop 背景 + 暗角 + 公司 logo 居中叠加
+ * （logo 无/加载失败回退英文大字，与 StudioCard 同一套回退），
+ * 底部厂牌名 + 介绍。backdrop/logo 缺失时用厂牌渐变配色兜底。
+ */
+@Composable
+private fun StudioHeroCard(studio: Studio, backdropPath: String, logoPath: String) {
+    val context = LocalContext.current
+    var logoFailed by remember(studio, logoPath) { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .clip(RoundedCornerShape(20.dp))
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(studio.colorStart), Color(studio.colorEnd)),
+                ),
+            ),
+    ) {
+        if (backdropPath.isNotBlank()) {
+            AsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(TmdbImages.backdropUrl(backdropPath))
+                    .crossfade(true)
+                    .build(),
+                contentDescription = studio.nameCn,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.Black.copy(alpha = 0.38f),
+                                Color.Black.copy(alpha = 0.18f),
+                                Color.Black.copy(alpha = 0.68f),
+                            ),
+                        ),
+                    ),
+            )
+        }
+        if (logoPath.isNotBlank() && !logoFailed) {
+            AsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(TmdbImages.logoUrl(logoPath))
+                    .crossfade(true)
+                    .build(),
+                contentDescription = studio.nameCn,
+                contentScale = ContentScale.Fit,
+                onError = { logoFailed = true },
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .fillMaxWidth(0.62f)
+                    .height(64.dp)
+                    .padding(horizontal = 16.dp),
+            )
+        } else {
+            Text(
+                text = studio.logoText,
+                color = Color.White,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.ExtraBold,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 20.dp),
+            )
+        }
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(16.dp),
+        ) {
+            Text(
+                text = studio.nameCn,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val intro = listOf(
+                studio.tagline,
+                studio.representative.takeIf { it.isNotBlank() }
+                    ?.let { "代表作《" + it + "》" }.orEmpty(),
+                studio.featuredCount.takeIf { it > 0 }
+                    ?.let { "精选 " + it + " 部" }.orEmpty(),
+            ).filter { it.isNotBlank() }.joinToString(" · ")
+            if (intro.isNotBlank()) {
+                Text(
+                    text = intro,
+                    fontSize = 12.sp,
+                    color = Color.White.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 
@@ -658,30 +1279,77 @@ private fun StudioWorks(
     var page by remember(studio) { mutableIntStateOf(1) }
     var endReached by remember(studio) { mutableStateOf(false) }
     var retryTick by remember(studio) { mutableIntStateOf(0) }
+    // 筛选条件：类型 全部/电影/剧集，年份 0=不限，排序 热度/评分/最新
+    var mediaFilter by remember(studio) { mutableStateOf("all") }
+    var year by remember(studio) { mutableIntStateOf(0) }
+    var sort by remember(studio) { mutableStateOf("popularity") }
+    // 重试只强制刷新当前筛选条件那一份缓存，切走再切回不重复强刷
+    var forceKey by remember(studio) { mutableStateOf<String?>(null) }
+    // 大卡背景/logo：厂牌自带优先，缺失时作品首张 backdrop / 现查公司补
+    var heroBackdrop by remember(studio) { mutableStateOf(studio.backdropPath) }
+    var heroLogo by remember(studio) { mutableStateOf(studio.logoPath) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
-    suspend fun loadPage(targetPage: Int): List<TmdbSearchHit> =
-        loadStudioWorksPage(studio, targetPage)
+    val filterKey = mediaFilter + "_" + year + "_" + sort
+    // 默认条件与首页厂牌卡/大海报共用旧缓存键，点卡进详情不重发第 1 页；
+    // 非默认条件缓存键含筛选条件，互不串扰
+    val cacheKey = if (filterKey == "all_0_popularity") {
+        "works_" + studio.companyQuery
+    } else {
+        "works_" + studio.companyQuery + "_" + filterKey
+    }
 
-    LaunchedEffect(studio, ready, retryTick) {
+    suspend fun loadPage(targetPage: Int): List<TmdbSearchHit> =
+        loadStudioWorksPage(studio, targetPage, mediaFilter, year, sort)
+
+    LaunchedEffect(studio, ready) {
+        if (!ready || heroLogo.isNotBlank()) return@LaunchedEffect
+        val found = runCatching {
+            StudioCache.requestSemaphore.withPermit {
+                TmdbApi.DefaultTmdbClient().searchCompany(
+                    tmdbKey(), tmdbBase(), studio.companyQuery,
+                )
+            }
+        }.getOrDefault(emptyList())
+        heroLogo = (found.firstOrNull {
+            it.name.equals(studio.companyQuery, ignoreCase = true)
+        } ?: found.firstOrNull())?.logoPath.orEmpty()
+    }
+
+    LaunchedEffect(studio, ready, retryTick, mediaFilter, year, sort) {
         if (!ready) return@LaunchedEffect
         loading = true
         failed = false
-        // 第 1 页与首页厂牌卡背景图共用缓存/in-flight，不重复请求；重试时强制刷新
-        runCatching {
-            StudioCache.loadList(
-                "works_" + studio.companyQuery,
-                forceRefresh = retryTick > 0,
+        works = emptyList()
+        page = 1
+        endReached = false
+        try {
+            val first = StudioCache.loadList(
+                cacheKey,
+                forceRefresh = forceKey == filterKey,
             ) { loadPage(1) }
-        }
-            .onSuccess {
-                works = it
-                page = 1
-                endReached = false
+            works = first
+            if (heroBackdrop.isBlank()) {
+                heroBackdrop = first.firstOrNull {
+                    !it.backdropPath.isNullOrBlank()
+                }?.backdropPath.orEmpty()
             }
-            .onFailure { failed = true }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failed = true
+        } finally {
+            if (forceKey == filterKey) forceKey = null
+        }
         loading = false
+    }
+
+    val currentYear = remember {
+        java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+    }
+    val yearOptions = remember(currentYear) {
+        listOf(0) + (currentYear downTo currentYear - 11).toList()
     }
 
     LazyColumn(
@@ -697,20 +1365,62 @@ private fun StudioWorks(
         item(key = "head") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onBack) { Text("‹ 返回") }
-                Column {
-                    Text(
-                        text = studio.nameCn,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = stringResource(R.string.studio_tap_hint),
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(
+                    text = stringResource(R.string.studio_tap_hint),
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
+        }
+        item(key = "hero") {
+            StudioHeroCard(
+                studio = studio,
+                backdropPath = heroBackdrop,
+                logoPath = heroLogo,
+            )
+        }
+        item(key = "filter_media") {
+            ChipRow(
+                labels = listOf("全部", "电影", "剧集"),
+                selectedIndex = when (mediaFilter) {
+                    "movie" -> 1
+                    "tv" -> 2
+                    else -> 0
+                },
+                onSelect = { index ->
+                    mediaFilter = when (index) {
+                        1 -> "movie"
+                        2 -> "tv"
+                        else -> "all"
+                    }
+                },
+            )
+        }
+        item(key = "filter_year") {
+            ChipRow(
+                labels = yearOptions.map {
+                    if (it == 0) "不限年份" else it.toString()
+                },
+                selectedIndex = yearOptions.indexOf(year).coerceAtLeast(0),
+                onSelect = { index -> year = yearOptions[index] },
+            )
+        }
+        item(key = "filter_sort") {
+            ChipRow(
+                labels = listOf("热度", "评分", "最新"),
+                selectedIndex = when (sort) {
+                    "rating" -> 1
+                    "latest" -> 2
+                    else -> 0
+                },
+                onSelect = { index ->
+                    sort = when (index) {
+                        1 -> "rating"
+                        2 -> "latest"
+                        else -> "popularity"
+                    }
+                },
+            )
         }
         when {
             !ready -> item(key = "no_tmdb") {
@@ -728,7 +1438,10 @@ private fun StudioWorks(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    TextButton(onClick = { retryTick++ }) {
+                    TextButton(onClick = {
+                        forceKey = filterKey
+                        retryTick++
+                    }) {
                         Text(stringResource(R.string.studio_retry))
                     }
                 }
@@ -741,12 +1454,31 @@ private fun StudioWorks(
                 )
             }
             else -> {
-                items(works.chunked(3), key = { row ->
-                    row.joinToString("|") { it.mediaType + "_" + it.id }
-                }) { row ->
+                item(key = "status") {
+                    Text(
+                        text = "TMDB · 已加载 " + works.size + " 部",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                itemsIndexed(
+                    works.chunked(3),
+                    key = { _, row ->
+                        row.joinToString("|") { it.mediaType + "_" + it.id }
+                    },
+                ) { rowIndex, row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        row.forEach { hit ->
-                            FilmCard(hit = hit, modifier = Modifier.weight(1f)) {
+                        row.forEachIndexed { colIndex, hit ->
+                            FilmCard(
+                                hit = hit,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .posterEntrance(
+                                        rowIndex * 3 + colIndex,
+                                        3,
+                                        studio.companyQuery + "_" + filterKey,
+                                    ),
+                            ) {
                                 onFilmClick(hit)
                             }
                         }
@@ -760,10 +1492,15 @@ private fun StudioWorks(
                             TextButton(
                                 enabled = !loading,
                                 onClick = {
+                                    val keyAtStart = filterKey
                                     scope.launch {
                                         loading = true
                                         runCatching { loadPage(page + 1) }
                                             .onSuccess { more ->
+                                                // 加载途中切了筛选：旧条件结果不并入新列表
+                                                if (keyAtStart != mediaFilter + "_" + year + "_" + sort) {
+                                                    return@onSuccess
+                                                }
                                                 val merged = (works + more)
                                                     .distinctBy { it.mediaType + "_" + it.id }
                                                 if (merged.size == works.size) {
@@ -800,7 +1537,6 @@ private fun StudioWorks(
         }
     }
 }
-
 @Composable
 private fun FilmCard(hit: TmdbSearchHit, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Column(modifier = modifier.clickable { onClick() }) {
@@ -859,7 +1595,10 @@ private fun FilmCard(hit: TmdbSearchHit, modifier: Modifier = Modifier, onClick:
 // 数据走 TMDB 真数据，异步加载不阻塞首页；失败静默隐藏对应分区/卡。
 // ---------------------------------------------------------------------------
 
-enum class TmdbHomeListKind { HOT_MOVIE, HOT_ALL, PLATFORM }
+enum class TmdbHomeListKind {
+    HOT_MOVIE, HOT_TV, HOT_ALL, PLATFORM,
+    ANIME, VARIETY, MOVIE_CHART, TV_CHART,
+}
 
 data class TmdbHomeListRequest(
     val title: String,
@@ -1061,6 +1800,12 @@ internal suspend fun loadHeroTmdbVideos(source: String): List<Movie.Video> {
                 }
             }.flatMap { it.await() }
         }.sortedByDescending { it.popularity }
+        HomeSettings.SECTION_TMDB_ANIME,
+        HomeSettings.SECTION_TMDB_VARIETY,
+        HomeSettings.SECTION_TMDB_MOVIE_CHART,
+        HomeSettings.SECTION_TMDB_TV_CHART,
+        -> runCatching { loadTmdbChartSectionHits(source) }
+            .getOrDefault(emptyList())
         else -> emptyList()
     }
     return hits
@@ -1140,6 +1885,11 @@ internal fun StudioHomeSections(
 ) {
     // 填完 key 回首页重读就绪状态，三分区立刻出现（此前 remember 一次性缓存）
     val ready = rememberTmdbReady()
+    // 分类平台与榜单大小：播出平台/热门榜单/平台热榜/厂牌大卡宽按大小缩放
+    val sectionSizes by HomeSettings.sectionCardSizesFlow
+        .collectAsStateWithLifecycle()
+    fun sizeScale(target: HomeSettings.SectionSizeTarget): Float =
+        (sectionSizes[target] ?: HomeSettings.CardSize.Standard).scale
     val sectionOrder = if (onlySection != null) {
         listOf(onlySection)
     } else {
@@ -1217,6 +1967,9 @@ internal fun StudioHomeSections(
                 items(platforms, key = { it.provider.id.toString() + it.region }) { platform ->
                     HomePlatformCard(
                         platform = platform,
+                        widthScale = sizeScale(
+                            HomeSettings.SectionSizeTarget.Platform,
+                        ),
                         onClick = {
                             onOpenList(
                                 TmdbHomeListRequest(
@@ -1247,6 +2000,9 @@ internal fun StudioHomeSections(
                         HomeRankCard(
                             title = stringResource(R.string.home_hot_movie_card),
                             hits = hotMovies.take(3),
+                            widthScale = sizeScale(
+                                HomeSettings.SectionSizeTarget.Hot,
+                            ),
                             onOpenList = {
                                 onOpenList(
                                     TmdbHomeListRequest(
@@ -1264,6 +2020,9 @@ internal fun StudioHomeSections(
                         HomeRankCard(
                             title = stringResource(R.string.home_hot_tmdb_card),
                             hits = hotAll.take(3),
+                            widthScale = sizeScale(
+                                HomeSettings.SectionSizeTarget.Hot,
+                            ),
                             onOpenList = {
                                 onOpenList(
                                     TmdbHomeListRequest(
@@ -1295,6 +2054,9 @@ internal fun StudioHomeSections(
                 HomeStudioCard(
                     studio = studio,
                     ready = ready,
+                    widthScale = sizeScale(
+                        HomeSettings.SectionSizeTarget.Studio,
+                    ),
                     onClick = { onStudioClick(studio) },
                 )
             }
@@ -1317,6 +2079,9 @@ internal fun StudioHomeSections(
                             platform.spec.displayName,
                         ),
                         hits = platform.works.take(3),
+                        widthScale = sizeScale(
+                            HomeSettings.SectionSizeTarget.PlatformHot,
+                        ),
                         onOpenList = {
                             onOpenList(
                                 TmdbHomeListRequest(
@@ -1366,6 +2131,9 @@ internal fun StudioHomeSections(
 
 @Composable
 private fun HomeSectionHeader(title: String, onMore: (() -> Unit)? = null) {
+    // 显示筛选按钮开关（…菜单→首页显示）：关掉藏栏目 › 入口，内容不变
+    val showFilterButton by HomeSettings.showFilterButtonFlow
+        .collectAsStateWithLifecycle()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1379,7 +2147,7 @@ private fun HomeSectionHeader(title: String, onMore: (() -> Unit)? = null) {
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f),
         )
-        if (onMore != null) {
+        if (onMore != null && showFilterButton) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = title,
@@ -1392,16 +2160,27 @@ private fun HomeSectionHeader(title: String, onMore: (() -> Unit)? = null) {
     }
 }
 
-/** 首页大卡宽度：约屏宽 78%，上限 340dp。 */
+/**
+ * 首页大卡宽度：约屏宽 78%，上限 340dp；
+ * 「分类平台与榜单大小」小 0.85/中 1/大 1.2 相对缩放，
+ * 大档封顶屏宽 92% 不溢出。
+ */
 @Composable
-private fun homeBigCardWidth(): androidx.compose.ui.unit.Dp {
+private fun homeBigCardWidth(scale: Float = 1f): androidx.compose.ui.unit.Dp {
     val screenWidth = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
-    return minOf(screenWidth * 0.78f, 340.dp)
+    return minOf(screenWidth * 0.78f * scale, 340.dp * scale, screenWidth * 0.92f)
 }
 
 @Composable
-private fun HomeStudioCard(studio: Studio, ready: Boolean, onClick: () -> Unit) {
-    var backdrop by remember(studio) { mutableStateOf("") }
+private fun HomeStudioCard(
+    studio: Studio,
+    ready: Boolean,
+    widthScale: Float = 1f,
+    onClick: () -> Unit,
+) {
+    var backdrop by remember(studio) { mutableStateOf(studio.backdropPath) }
+    var logoPath by remember(studio) { mutableStateOf(studio.logoPath) }
+    var logoFailed by remember(studio) { mutableStateOf(false) }
     val context = LocalContext.current
     // 卡片滑到才异步查背景图（复用厂牌作品缓存/in-flight 合并），不阻塞首页
     LaunchedEffect(studio, ready) {
@@ -1411,11 +2190,26 @@ private fun HomeStudioCard(studio: Studio, ready: Boolean, onClick: () -> Unit) 
                 loadStudioWorksPage(studio, 1)
             }
         }.getOrDefault(emptyList())
-        backdrop = works.firstOrNull { !it.backdropPath.isNullOrBlank() }?.backdropPath.orEmpty()
+        if (backdrop.isBlank()) {
+            backdrop = works.firstOrNull { !it.backdropPath.isNullOrBlank() }?.backdropPath.orEmpty()
+        }
+        // 首页精选卡补公司 logo（search/company 现查，失败回退大字）
+        if (logoPath.isBlank()) {
+            val found = runCatching {
+                StudioCache.requestSemaphore.withPermit {
+                    TmdbApi.DefaultTmdbClient().searchCompany(
+                        tmdbKey(), tmdbBase(), studio.companyQuery,
+                    )
+                }
+            }.getOrDefault(emptyList())
+            logoPath = (found.firstOrNull {
+                it.name.equals(studio.companyQuery, ignoreCase = true)
+            } ?: found.firstOrNull())?.logoPath.orEmpty()
+        }
     }
     Box(
         modifier = Modifier
-            .width(homeBigCardWidth())
+            .width(homeBigCardWidth(widthScale))
             .aspectRatio(16f / 10f)
             .clip(RoundedCornerShape(16.dp))
             .background(
@@ -1450,7 +2244,22 @@ private fun HomeStudioCard(studio: Studio, ready: Boolean, onClick: () -> Unit) 
                     ),
             )
         }
-        Text(
+        if (logoPath.isNotBlank() && !logoFailed) {
+            AsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(TmdbImages.logoUrl(logoPath))
+                    .crossfade(true)
+                    .build(),
+                contentDescription = studio.nameCn,
+                contentScale = ContentScale.Fit,
+                onError = { logoFailed = true },
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .fillMaxWidth(0.62f)
+                    .height(58.dp)
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        } else Text(
             text = studio.logoText,
             color = Color.White,
             fontSize = 24.sp,
@@ -1487,10 +2296,14 @@ private fun HomeStudioCard(studio: Studio, ready: Boolean, onClick: () -> Unit) 
 }
 
 @Composable
-private fun HomePlatformCard(platform: HomePlatform, onClick: () -> Unit) {
+private fun HomePlatformCard(
+    platform: HomePlatform,
+    widthScale: Float = 1f,
+    onClick: () -> Unit,
+) {
     Box(
         modifier = Modifier
-            .width(homeBigCardWidth())
+            .width(homeBigCardWidth(widthScale))
             .aspectRatio(16f / 10f)
             .clip(RoundedCornerShape(16.dp))
             .background(
@@ -1551,6 +2364,7 @@ private fun HomePlatformCard(platform: HomePlatform, onClick: () -> Unit) {
 private fun HomeRankCard(
     title: String,
     hits: List<TmdbSearchHit>,
+    widthScale: Float = 1f,
     onOpenList: () -> Unit,
     onFilmClick: (TmdbSearchHit) -> Unit,
 ) {
@@ -1583,7 +2397,7 @@ private fun HomeRankCard(
     }
     Column(
         modifier = Modifier
-            .width(homeBigCardWidth())
+            .width(homeBigCardWidth(widthScale))
             .graphicsLayer {
                 val open = opening.value
                 val scale = pressScale * (1f + 0.03f * open)
@@ -1606,96 +2420,334 @@ private fun HomeRankCard(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = ripple(),
-                ) { openWithEffect(onOpenList) },
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = "🏆 $title",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
+            Column(
                 modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = title,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-        // 三张海报斜拼
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = ripple(),
-                ) { openWithEffect(onOpenList) },
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            hits.forEachIndexed { index, hit ->
-                Box(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .aspectRatio(16f / 11f)
-                        .rotate((index - 1) * 3f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainer),
+                        .fillMaxWidth()
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = ripple(),
+                        ) { openWithEffect(onOpenList) },
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val path = hit.backdropPath.orEmpty().ifBlank { hit.posterPath }
-                    if (path.isNotBlank()) {
-                        AsyncImage(
-                            model = if (hit.backdropPath.isNullOrBlank()) {
-                                TmdbImages.imageUrl(path, false)
-                            } else {
-                                TmdbImages.backdropUrl(path)
-                            },
-                            contentDescription = hit.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
+                    Text(
+                        text = "🏆 $title",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = title,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                hits.forEachIndexed { index, hit ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = ripple(),
+                            ) { openWithEffect { onFilmClick(hit) } },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${index + 1}",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontStyle = FontStyle.Italic,
+                            color = rankColor(index + 1),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.width(20.dp),
                         )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = hit.title,
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val meta = listOf(
+                                hit.year.takeIf { it > 0 }?.toString().orEmpty(),
+                                hit.genreText(),
+                            ).filter { it.isNotBlank() }.joinToString(" · ")
+                            if (meta.isNotBlank()) {
+                                Text(
+                                    text = meta,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (hit.voteAverage > 0) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "★ %.1f".format(hit.voteAverage),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFF0A500),
+                            )
+                        }
                     }
                 }
             }
-        }
-        hits.forEachIndexed { index, hit ->
+            Spacer(modifier = Modifier.width(10.dp))
+            // 右侧三张海报斜拼（点开榜单列表）
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(
-                        interactionSource = interactionSource,
-                        indication = ripple(),
-                    ) { openWithEffect { onFilmClick(hit) } },
-                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.clickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(),
+                ) { openWithEffect(onOpenList) },
+                horizontalArrangement = Arrangement.spacedBy((-16).dp),
             ) {
-                Text(
-                    text = "${index + 1}",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = hit.title,
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
+                hits.forEachIndexed { index, hit ->
+                    Box(
+                        modifier = Modifier
+                            .width(58.dp)
+                            .aspectRatio(2f / 3f)
+                            .rotate((index - 1) * 7f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainer),
+                    ) {
+                        if (hit.posterPath.isNotBlank()) {
+                            AsyncImage(
+                                model = TmdbImages.imageUrl(hit.posterPath, false),
+                                contentDescription = hit.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 }
 
-/** 首页榜单/平台卡点开的通用 TMDB 列表页（全屏覆盖，复用厂牌作品网格样式）。 */
+/** 榜单/平台卡点开的排行榜列表页（全屏覆盖）：名次行样式，点行走聚合搜索。 */
+/**
+ * 热门榜单多榜 tabs（照模板）：今日趋势/热门电影/热门剧集/近月综艺/
+ * 本周趋势/电影高分榜/剧集高分榜，数据全走 TMDB 真榜单接口，
+ * 经 TmdbApi.chartList 通用通道请求。PLATFORM 平台榜单不加 tabs，
+ * 保持排行榜行样式。
+ */
+private data class ChartTab(
+    val key: String,
+    val label: String,
+    val endpoint: String,
+    val params: Map<String, String> = emptyMap(),
+    val defaultMediaType: String = "",
+    val desc: String,
+)
+
+/** 近 30 天起始日期 yyyy-MM-dd（近月综艺用；不用 java.time，兼容旧系统）。 */
+private fun chartSinceDate(daysAgo: Int): String {
+    val cal = java.util.Calendar.getInstance()
+    cal.add(java.util.Calendar.DAY_OF_YEAR, -daysAgo)
+    return "%04d-%02d-%02d".format(
+        cal.get(java.util.Calendar.YEAR),
+        cal.get(java.util.Calendar.MONTH) + 1,
+        cal.get(java.util.Calendar.DAY_OF_MONTH),
+    )
+}
+
+private fun chartTabs(): List<ChartTab> = listOf(
+    ChartTab(
+        key = "trend_day",
+        label = "今日趋势",
+        endpoint = "trending/all/day",
+        desc = "今日趋势 · TMDB 真实榜单顺序，点影片聚合搜索播放",
+    ),
+    ChartTab(
+        key = "movie_popular",
+        label = "热门电影",
+        endpoint = "movie/popular",
+        defaultMediaType = "movie",
+        desc = "热门电影 · 按 TMDB 热度排序，点影片聚合搜索播放",
+    ),
+    ChartTab(
+        key = "tv_popular",
+        label = "热门剧集",
+        endpoint = "tv/popular",
+        defaultMediaType = "tv",
+        desc = "热门剧集 · 按 TMDB 热度排序，点影片聚合搜索播放",
+    ),
+    ChartTab(
+        key = "anime_popular",
+        label = "热门动漫",
+        endpoint = "discover/tv",
+        params = mapOf(
+            // 动画类型 16，按热度（首页热门动漫栏目另合并动画电影）
+            "with_genres" to "16",
+            "sort_by" to "popularity.desc",
+        ),
+        defaultMediaType = "tv",
+        desc = "热门动漫 · TMDB 动画剧集按热度，点影片聚合搜索播放",
+    ),
+    ChartTab(
+        key = "variety_month",
+        label = "近月综艺",
+        endpoint = "discover/tv",
+        params = mapOf(
+            // 真人秀 10764 / 脱口秀 10767，近 30 天首播按热度
+            "with_genres" to "10764|10767",
+            "first_air_date.gte" to chartSinceDate(30),
+            "sort_by" to "popularity.desc",
+        ),
+        defaultMediaType = "tv",
+        desc = "近月综艺 · 近 30 天首播的真人秀/脱口秀按热度，点影片聚合搜索播放",
+    ),
+    ChartTab(
+        key = "trend_week",
+        label = "本周趋势",
+        endpoint = "trending/all/week",
+        desc = "本周趋势 · TMDB 真实榜单顺序，点影片聚合搜索播放",
+    ),
+    ChartTab(
+        key = "movie_top",
+        label = "电影高分榜",
+        endpoint = "movie/top_rated",
+        defaultMediaType = "movie",
+        desc = "电影高分榜 · 按 TMDB 评分排序，点影片聚合搜索播放",
+    ),
+    ChartTab(
+        key = "tv_top",
+        label = "剧集高分榜",
+        endpoint = "tv/top_rated",
+        defaultMediaType = "tv",
+        desc = "剧集高分榜 · 按 TMDB 评分排序，点影片聚合搜索播放",
+    ),
+)
+
+/** 入口默认 tab：厂牌页/首页榜单卡点进对应榜（HOT_TV→热门剧集等）。 */
+private fun defaultChartTabKey(kind: TmdbHomeListKind): String = when (kind) {
+    TmdbHomeListKind.HOT_MOVIE -> "movie_popular"
+    TmdbHomeListKind.HOT_TV -> "tv_popular"
+    TmdbHomeListKind.ANIME -> "anime_popular"
+    TmdbHomeListKind.VARIETY -> "variety_month"
+    TmdbHomeListKind.MOVIE_CHART -> "movie_top"
+    TmdbHomeListKind.TV_CHART -> "tv_top"
+    else -> "trend_day"
+}
+
+/**
+ * 榜单网格卡（照模板）：海报左上名次角标（1-3 金银铜、其余深色底）、
+ * 右下评分角标，片名 + 年份·类型。点卡走聚合搜索，与排行榜行一致。
+ */
+@Composable
+private fun ChartCard(
+    hit: TmdbSearchHit,
+    rank: Int,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Column(modifier = modifier.clickable { onClick() }) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(2f / 3f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (hit.posterPath.isNotBlank()) {
+                AsyncImage(
+                    model = TmdbImages.imageUrl(hit.posterPath, false),
+                    contentDescription = hit.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Text(
+                    text = hit.title,
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(8.dp),
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            // 左上名次角标
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(
+                        when (rank) {
+                            1 -> Color(0xFFF0A500)
+                            2 -> Color(0xFF9AA0A6)
+                            3 -> Color(0xFFCD7F32)
+                            else -> Color.Black.copy(alpha = 0.62f)
+                        },
+                    )
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = rank.toString(),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontStyle = FontStyle.Italic,
+                    color = Color.White,
+                )
+            }
+            // 右下评分角标
+            if (hit.voteAverage > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black.copy(alpha = 0.62f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = "★ %.1f".format(hit.voteAverage),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFF5C542),
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = hit.title,
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        val sub = listOf(
+            hit.year.takeIf { it > 0 }?.toString().orEmpty(),
+            hit.genreText().ifBlank { if (hit.mediaType == "tv") "剧集" else "电影" },
+        ).filter { it.isNotBlank() }.joinToString(" · ")
+        Text(
+            text = sub,
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
 @Composable
 internal fun TmdbHomeListPage(
     request: TmdbHomeListRequest,
@@ -1705,53 +2757,77 @@ internal fun TmdbHomeListPage(
 ) {
     val navBottom = contentPadding.calculateBottomPadding()
     val ready = rememberTmdbReady()
+    val isPlatform = request.kind == TmdbHomeListKind.PLATFORM
+    // 多榜 tabs：默认 tab 按入口映射，PLATFORM 不加 tabs
+    var tabKey by remember(request) { mutableStateOf(defaultChartTabKey(request.kind)) }
+    val tabs = remember { chartTabs() }
+    val selectedTab = tabs.firstOrNull { it.key == tabKey } ?: tabs.first()
     var works by remember(request) { mutableStateOf<List<TmdbSearchHit>>(emptyList()) }
     var loading by remember(request) { mutableStateOf(false) }
     var failed by remember(request) { mutableStateOf(false) }
     var page by remember(request) { mutableIntStateOf(1) }
     var endReached by remember(request) { mutableStateOf(false) }
     var retryTick by remember(request) { mutableIntStateOf(0) }
+    // 重试只强制刷新当前 tab/平台那一份缓存，切走再切回不重复强刷
+    var forceKey by remember(request) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
-    suspend fun loadPage(targetPage: Int): List<TmdbSearchHit> {
-        val client = TmdbApi.DefaultTmdbClient()
-        return when (request.kind) {
-            TmdbHomeListKind.HOT_MOVIE -> StudioCache.requestSemaphore.withPermit {
-                client.trending(tmdbKey(), tmdbBase(), "movie", targetPage)
-            }
-            TmdbHomeListKind.HOT_ALL -> StudioCache.requestSemaphore.withPermit {
-                client.trending(tmdbKey(), tmdbBase(), "all", targetPage)
-            }
-            TmdbHomeListKind.PLATFORM ->
-                loadPlatformWorks(request.providerId, request.region, targetPage)
-        }
+    // 当前榜单标识：缓存键/重试强刷/加载途中切榜防护共用
+    val listKey = if (isPlatform) {
+        "platform_" + request.providerId + "_" + request.region
+    } else {
+        "chart_" + selectedTab.key
     }
 
-    // 第 1 页复用首页分区缓存/in-flight（点卡进列表不重发同一请求），重试强制刷新
-    suspend fun loadFirstPage(): List<TmdbSearchHit> {
-        val cacheKey = when (request.kind) {
-            TmdbHomeListKind.HOT_MOVIE -> "home_trending_movie"
-            TmdbHomeListKind.HOT_ALL -> "home_trending_all"
-            TmdbHomeListKind.PLATFORM ->
-                "home_platform_" + request.providerId + "_" + request.region
+    suspend fun loadPage(targetPage: Int, forceRefresh: Boolean = false): List<TmdbSearchHit> {
+        if (isPlatform) {
+            // 平台榜单第 1 页复用首页分区缓存/in-flight，加载更多直查
+            return if (targetPage == 1) {
+                StudioCache.loadList(
+                    "home_platform_" + request.providerId + "_" + request.region,
+                    forceRefresh = forceRefresh,
+                ) { loadPlatformWorks(request.providerId, request.region, 1) }
+            } else {
+                loadPlatformWorks(request.providerId, request.region, targetPage)
+            }
         }
-        return StudioCache.loadList(cacheKey, forceRefresh = retryTick > 0) { loadPage(1) }
+        // 榜单缓存键含 tab+page，6 小时（StudioCache.loadList），
+        // 切 tab 回来/加载更多翻回都走缓存不重发
+        val tab = selectedTab
+        return StudioCache.loadList(
+            "chart_" + tab.key + "_p" + targetPage,
+            forceRefresh = forceRefresh,
+        ) {
+            StudioCache.requestSemaphore.withPermit {
+                TmdbApi.DefaultTmdbClient().chartList(
+                    tmdbKey(), tmdbBase(), tab.endpoint,
+                    params = tab.params,
+                    page = targetPage,
+                    defaultMediaType = tab.defaultMediaType,
+                )
+            }
+        }
     }
 
     BackHandler { onClose() }
 
-    LaunchedEffect(request, ready, retryTick) {
+    LaunchedEffect(request, ready, retryTick, tabKey) {
         if (!ready) return@LaunchedEffect
         loading = true
         failed = false
-        runCatching { loadFirstPage() }
-            .onSuccess {
-                works = it
-                page = 1
-                endReached = false
-            }
-            .onFailure { failed = true }
+        works = emptyList()
+        page = 1
+        endReached = false
+        try {
+            works = loadPage(1, forceRefresh = forceKey == listKey)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failed = true
+        } finally {
+            if (forceKey == listKey) forceKey = null
+        }
         loading = false
     }
 
@@ -1760,7 +2836,7 @@ internal fun TmdbHomeListPage(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onClose) { Text("‹ 返回") }
                 Text(
-                    text = request.title,
+                    text = "🏆 " + if (isPlatform) request.title else selectedTab.label,
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
@@ -1779,6 +2855,22 @@ internal fun TmdbHomeListPage(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (!isPlatform) {
+                item(key = "chart_tabs") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ChipRow(
+                            labels = tabs.map { it.label },
+                            selectedIndex = tabs.indexOf(selectedTab).coerceAtLeast(0),
+                            onSelect = { index -> tabKey = tabs[index].key },
+                        )
+                        Text(
+                            text = selectedTab.desc,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
             when {
                 !ready -> item(key = "no_tmdb") {
                     NoTmdbHint()
@@ -1795,7 +2887,10 @@ internal fun TmdbHomeListPage(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        TextButton(onClick = { retryTick++ }) {
+                        TextButton(onClick = {
+                            forceKey = listKey
+                            retryTick++
+                        }) {
                             Text(stringResource(R.string.studio_retry))
                         }
                     }
@@ -1808,16 +2903,44 @@ internal fun TmdbHomeListPage(
                     )
                 }
                 else -> {
-                    items(works.chunked(3), key = { row ->
-                        row.joinToString("|") { it.mediaType + "_" + it.id }
-                    }) { row ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            row.forEach { hit ->
-                                FilmCard(hit = hit, modifier = Modifier.weight(1f)) {
-                                    onFilmClick(hit)
+                    if (isPlatform) {
+                        item(key = "rank_head") {
+                            Text(
+                                text = "该平台热门作品 · 按 TMDB 热度排序，点影片聚合搜索播放",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        itemsIndexed(
+                            works,
+                            key = { _, hit -> hit.mediaType + "_" + hit.id },
+                        ) { index, hit ->
+                            RankRow(hit = hit, rank = index + 1) { onFilmClick(hit) }
+                        }
+                    } else {
+                        itemsIndexed(
+                            works.chunked(3),
+                            key = { _, row ->
+                                row.joinToString("|") { it.mediaType + "_" + it.id }
+                            },
+                        ) { rowIndex, row ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                row.forEachIndexed { colIndex, hit ->
+                                    val index = rowIndex * 3 + colIndex
+                                    ChartCard(
+                                        hit = hit,
+                                        rank = index + 1,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .posterEntrance(index, 3, "chart_" + tabKey),
+                                    ) {
+                                        onFilmClick(hit)
+                                    }
+                                }
+                                repeat(3 - row.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
                                 }
                             }
-                            repeat(3 - row.size) { Spacer(modifier = Modifier.weight(1f)) }
                         }
                     }
                     // 到底（空页或全是重复）后按钮消失，不再反复点同一页
@@ -1830,10 +2953,18 @@ internal fun TmdbHomeListPage(
                                 TextButton(
                                     enabled = !loading,
                                     onClick = {
+                                        val keyAtStart = listKey
                                         scope.launch {
                                             loading = true
                                             runCatching { loadPage(page + 1) }
                                                 .onSuccess { more ->
+                                                    // 加载途中切了榜：旧榜结果不并入新榜
+                                                    // （读 tabKey 状态最新值，listKey 是组合期捕获的旧值不能比）
+                                                    if (!isPlatform &&
+                                                        keyAtStart != "chart_" + tabKey
+                                                    ) {
+                                                        return@onSuccess
+                                                    }
                                                     val merged = (works + more)
                                                         .distinctBy {
                                                             it.mediaType + "_" + it.id
@@ -1870,5 +3001,215 @@ internal fun TmdbHomeListPage(
                 }
             }
         }
+    }
+}
+
+/**
+ * TMDB 真数据栏目数据（热门动漫/热播综艺/电影榜单/电视剧榜单），
+ * 全走 TmdbApi.chartList 通用通道 + StudioCache 6 小时缓存/in-flight 合并：
+ * - 热门动漫：discover/tv + discover/movie with_genres=16（动画）按热度合并
+ * - 热播综艺：discover/tv 真人秀 10764|脱口秀 10767，近 30 天首播按热度
+ *   （与榜单页「近月综艺」tab 同口径同缓存键）
+ * - 电影榜单：movie/top_rated（TMDB 高分口径，与榜单页电影高分榜同缓存）
+ * - 电视剧榜单：tv/top_rated（TMDB 高分口径，与榜单页剧集高分榜同缓存）
+ * 无 key/失败抛错由调用方静默隐藏，不造假数据。
+ */
+internal suspend fun loadTmdbChartSectionHits(
+    sectionId: String,
+): List<TmdbSearchHit> {
+    val client = TmdbApi.DefaultTmdbClient()
+    suspend fun chart(
+        cacheKey: String,
+        endpoint: String,
+        params: Map<String, String> = emptyMap(),
+        defaultMediaType: String = "",
+    ): List<TmdbSearchHit> = StudioCache.loadList(cacheKey) {
+        StudioCache.requestSemaphore.withPermit {
+            client.chartList(
+                tmdbKey(), tmdbBase(), endpoint,
+                params = params,
+                page = 1,
+                defaultMediaType = defaultMediaType,
+            )
+        }
+    }
+    return when (sectionId) {
+        HomeSettings.SECTION_TMDB_ANIME -> StudioCache.loadList(
+            "home_tmdb_anime",
+        ) {
+            val tv = StudioCache.requestSemaphore.withPermit {
+                client.chartList(
+                    tmdbKey(), tmdbBase(), "discover/tv",
+                    params = mapOf(
+                        "with_genres" to "16",
+                        "sort_by" to "popularity.desc",
+                    ),
+                    page = 1,
+                    defaultMediaType = "tv",
+                )
+            }
+            val movie = runCatching {
+                StudioCache.requestSemaphore.withPermit {
+                    client.chartList(
+                        tmdbKey(), tmdbBase(), "discover/movie",
+                        params = mapOf(
+                            "with_genres" to "16",
+                            "sort_by" to "popularity.desc",
+                        ),
+                        page = 1,
+                        defaultMediaType = "movie",
+                    )
+                }
+            }.getOrDefault(emptyList())
+            (tv + movie)
+                .distinctBy { it.mediaType + "_" + it.id }
+                .sortedByDescending { it.popularity }
+        }
+        HomeSettings.SECTION_TMDB_VARIETY -> chart(
+            cacheKey = "chart_variety_month_p1",
+            endpoint = "discover/tv",
+            params = mapOf(
+                "with_genres" to "10764|10767",
+                "first_air_date.gte" to chartSinceDate(30),
+                "sort_by" to "popularity.desc",
+            ),
+            defaultMediaType = "tv",
+        )
+        HomeSettings.SECTION_TMDB_MOVIE_CHART -> chart(
+            cacheKey = "chart_movie_top_p1",
+            endpoint = "movie/top_rated",
+            defaultMediaType = "movie",
+        )
+        HomeSettings.SECTION_TMDB_TV_CHART -> chart(
+            cacheKey = "chart_tv_top_p1",
+            endpoint = "tv/top_rated",
+            defaultMediaType = "tv",
+        )
+        else -> emptyList()
+    }.filter { it.title.isNotBlank() }
+}
+
+/**
+ * 首页 TMDB 真数据栏目（热门动漫/热播综艺/电影榜单/电视剧榜单）：
+ * 横滑海报卡（VodCard，与源站分区同一渲染通道，栏目独立风格真生效）
+ * + 海报入场特效，点片走聚合搜索，标题 › 进对应榜单列表页。
+ * 无 TMDB key/加载失败/无数据静默隐藏不留空距。
+ */
+@Composable
+internal fun TmdbChartHomeSection(
+    sectionId: String,
+    title: String,
+    viewStyle: HomeSettings.CardViewStyle? = null,
+    showTitle: Boolean = true,
+    showYear: Boolean = true,
+    sizeScale: Float = 1f,
+    onOpenList: (TmdbHomeListRequest) -> Unit,
+    onFilmClick: (TmdbSearchHit) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val ready = rememberTmdbReady()
+    var hits by remember(sectionId) { mutableStateOf<List<TmdbSearchHit>>(emptyList()) }
+    LaunchedEffect(ready, sectionId) {
+        if (!ready) return@LaunchedEffect
+        hits = runCatching { loadTmdbChartSectionHits(sectionId) }
+            .getOrDefault(emptyList())
+    }
+    val customCard by HomeSettings.customCardFlow.collectAsStateWithLifecycle()
+    val globalCardSize by HomeSettings.cardSizeFlow.collectAsStateWithLifecycle()
+    val globalViewStyle by HomeSettings.cardViewStyleFlow
+        .collectAsStateWithLifecycle()
+    if (!ready || hits.isEmpty()) return
+
+    val effectiveStyle = viewStyle ?: globalViewStyle
+    val forceCustom = customCard || viewStyle != null
+    val cardWidth = if (!forceCustom) {
+        110.dp * sizeScale
+    } else {
+        val baseWidth = when (globalCardSize) {
+            HomeSettings.CardSize.Small -> 92.dp
+            HomeSettings.CardSize.Standard -> 110.dp
+            HomeSettings.CardSize.Large -> 132.dp
+        }
+        baseWidth * homeCardStyleWidthFactor(effectiveStyle) * sizeScale
+    }
+    val listKind = when (sectionId) {
+        HomeSettings.SECTION_TMDB_ANIME -> TmdbHomeListKind.ANIME
+        HomeSettings.SECTION_TMDB_VARIETY -> TmdbHomeListKind.VARIETY
+        HomeSettings.SECTION_TMDB_MOVIE_CHART -> TmdbHomeListKind.MOVIE_CHART
+        else -> TmdbHomeListKind.TV_CHART
+    }
+
+    Column(modifier = modifier) {
+        Spacer(modifier = Modifier.height(8.dp))
+        HomeSectionHeader(
+            title = title,
+            onMore = {
+                onOpenList(TmdbHomeListRequest(title = title, kind = listKind))
+            },
+        )
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            itemsIndexed(
+                hits,
+                key = { _, hit -> hit.mediaType + "_" + hit.id },
+            ) { index, hit ->
+                val video = remember(hit, effectiveStyle) {
+                    Movie.Video().apply {
+                        name = hit.title
+                        en = hit.originalTitle
+                        year = hit.year
+                        // 横卡/宽幕类优先背景图，竖卡用海报
+                        pic = if (
+                            homeCardStyleWidthFactor(effectiveStyle) >= 2f &&
+                            !hit.backdropPath.isNullOrBlank()
+                        ) {
+                            TmdbImages.backdropUrl(hit.backdropPath)
+                        } else {
+                            TmdbImages.imageUrl(hit.posterPath, false)
+                        }
+                        note = if (hit.voteAverage > 0) {
+                            String.format(
+                                java.util.Locale.US,
+                                "%.1f",
+                                hit.voteAverage,
+                            )
+                        } else {
+                            null
+                        }
+                        sourceKey = TMDB_SOURCE_KEY
+                    }
+                }
+                val cardModifier = Modifier
+                    .width(cardWidth)
+                    .posterEntrance(
+                        index = index,
+                        columns = 4,
+                        playKey = sectionId + "|" +
+                            (hits.firstOrNull()?.title.orEmpty()),
+                    )
+                if (forceCustom) {
+                    VodCard(
+                        video = video.displayCopy(showTitle, showYear),
+                        onClick = { onFilmClick(hit) },
+                        onLongClick = {},
+                        modifier = cardModifier,
+                        style = VodCardStyle.Stacked,
+                        forceCustom = true,
+                        previewViewStyle = effectiveStyle,
+                    )
+                } else {
+                    VodCard(
+                        video = video.displayCopy(showTitle, showYear),
+                        onClick = { onFilmClick(hit) },
+                        onLongClick = {},
+                        modifier = cardModifier,
+                        style = VodCardStyle.Stacked,
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(14.dp))
     }
 }

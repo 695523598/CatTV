@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Wifi
@@ -81,6 +82,8 @@ import com.github.avbox.osc.io.FileUtils
 import com.github.avbox.osc.net.HttpClients
 import com.github.avbox.osc.ui.ConfigManageActivity
 import com.github.avbox.osc.ui.HomeDisplaySettingsActivity
+import com.github.avbox.osc.ui.RatingBadgesSettingsActivity
+import com.github.avbox.osc.ui.SubtitleAudioSettingsActivity
 import com.github.avbox.osc.ui.PlaySettingsActivity
 import com.github.avbox.osc.ui.PreferenceSettingsActivity
 import com.github.avbox.osc.ui.RuntimeComponentsActivity
@@ -213,6 +216,10 @@ fun SettingsPage(
             entry(R.string.settings_entry_play_preference, "播放偏好 偏好 弹幕 倍速 缓冲 换线", Icons.Filled.Tune, Color(0xFFF59E0B)) {
                 ColorSettingsRow(it) { PreferenceSettingsActivity.start(context) }
             },
+            entry(R.string.settings_entry_subtitle_audio, "字幕 音轨 字幕位置 偏移 字号 颜色 描边 延迟 aac", Icons.Filled.Subtitles, Color(0xFFEC4899)) {
+                // 独立页面：字幕画面调节只在设置里调，播放页只选轨道
+                ColorSettingsRow(it) { SubtitleAudioSettingsActivity.start(context) }
+            },
         ),
         R.string.settings_group_personal to listOf(
             entry(R.string.settings_entry_theme, "外观 主题 颜色 深色 浅色", Icons.Filled.Palette, Color(0xFF8B5CF6)) {
@@ -222,13 +229,8 @@ fun SettingsPage(
                 ColorSettingsRow(it) { HomeDisplaySettingsActivity.start(context) }
             },
             entry(R.string.settings_entry_badges, "分级 徽章 评分 图标 大小 排序", Icons.Filled.Star, Color(0xFFF59E0B)) {
-                // 直接定位到首页与展示页内的「评分图标」节，不停在页顶
-                ColorSettingsRow(it) {
-                    HomeDisplaySettingsActivity.start(
-                        context,
-                        HomeDisplaySettingsActivity.SECTION_RATING_BADGES,
-                    )
-                }
+                // 独立页面直达，不再跳首页与展示页靠滚动定位（落点不稳定）
+                ColorSettingsRow(it) { RatingBadgesSettingsActivity.start(context) }
             },
         ),
         R.string.settings_group_system to listOf(

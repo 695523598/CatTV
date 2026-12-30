@@ -69,7 +69,7 @@ object DoubanApi {
     /** 落盘缓存原始读：返回评分与写入时间，过期顺手删。 */
     private fun readCachedEntry(name: String, year: Int): Pair<String, Long>? {
         return try {
-            val key = CACHE_PREFIX + normalize(name) + "|" + year
+            val key = CACHE_PREFIX + cacheName(name) + "|" + year
             val raw = KV.get<String>(key) ?: return null
             val parts = raw.split("|", limit = 2)
             if (parts.size != 2) return null
@@ -95,7 +95,7 @@ object DoubanApi {
 
     /** 返回形如 "8.7" 的豆瓣评分，查不到/失败返回 null。不抛异常。 */
     suspend fun rating(name: String, altName: String?, year: Int): String? {
-        val cacheKey = "${normalize(name)}|$year"
+        val cacheKey = "${cacheName(name)}|$year"
         // 新鲜缓存直用：6 小时内查过就不再打豆瓣，风控主通道先堵住
         readCachedEntry(name, year)?.takeIf {
             System.currentTimeMillis() - it.second <= CACHE_FRESH_MS
@@ -315,4 +315,8 @@ object DoubanApi {
     /** 去掉空格和常见标点、转小写，便于标题比对（如“流浪地球 2”与“流浪地球2”）。 */
     internal fun normalize(title: String): String =
         title.lowercase(Locale.US).filter { it.isLetterOrDigit() }
+
+    /** 缓存键用归一化主名：带（剧版）/更新至等后缀的源标题与主名共用一份豆瓣分。 */
+    private fun cacheName(name: String): String =
+        TmdbApi.normalizeForMatch(name).ifEmpty { normalize(name) }
 }

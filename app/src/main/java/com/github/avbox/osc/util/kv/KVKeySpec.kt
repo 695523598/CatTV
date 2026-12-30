@@ -130,6 +130,15 @@ class KVKeySpec : KVDecoder.TypeRegistry {
             register(KVKeys.HOME_HERO_SOURCE, "")
             register(KVKeys.HOME_HERO_COUNT, 0)
             register(KVKeys.HOME_HERO_INTERVAL, 0)
+            register(KVKeys.HOME_POSTER_ENTRANCE_EFFECT, "")
+            register(KVKeys.HOME_POSTER_ENTRANCE_DURATION_MS, 0)
+            register(KVKeys.HOME_CATS_CARD_SIZE, "")
+            register(KVKeys.HOME_PLATFORM_CARD_SIZE, "")
+            register(KVKeys.HOME_HOT_CARD_SIZE, "")
+            register(KVKeys.HOME_PLATFORM_HOT_CARD_SIZE, "")
+            register(KVKeys.HOME_STUDIO_CARD_SIZE, "")
+            register(KVKeys.HOME_SHOW_WATCH_HISTORY, false)
+            register(KVKeys.HOME_SHOW_FILTER_BUTTON, false)
             register(KVKeys.ISO_LPCM, true)
             register(KVKeys.ISO_TRUEHD_CORE, true)
             register(KVKeys.ISO_PGS, true)
@@ -234,6 +243,18 @@ class KVKeySpec : KVDecoder.TypeRegistry {
             })
             register(KVKeys.SOURCE_NAME_CACHE, object : TypeToken<HashMap<String, String>>() {
             })
+
+            // 字幕与音轨（第五组）
+            register(KVKeys.SUBTITLE_OFFSET_X_PERCENT, 0)
+            register(KVKeys.SUBTITLE_OFFSET_Y_PERCENT, 0)
+            register(KVKeys.AUDIO_AAC_PREFERRED, false)
+            register(KVKeys.SUBTITLE_FONT_SCALE_PERCENT, 0)
+            register(KVKeys.SUBTITLE_TEXT_COLOR, 0)
+            register(KVKeys.SUBTITLE_EDGE_ENABLED, false)
+            register(KVKeys.SUBTITLE_EDGE_WIDTH, 0)
+            register(KVKeys.SUBTITLE_BG_ALPHA_PERCENT, 0)
+            register(KVKeys.SUBTITLE_DELAY_MS, 0)
+            register(KVKeys.SUBTITLE_STYLE_CUSTOMIZED, false)
         }
     }
 }

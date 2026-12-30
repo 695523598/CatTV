@@ -5,7 +5,12 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.graphics.Color as AndroidColor
 import android.text.TextUtils
+import android.util.TypedValue
+import android.view.View
+import android.widget.TextView
+import androidx.media3.ui.CaptionStyleCompat
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -36,6 +41,8 @@ import com.github.avbox.osc.player.state.CastSheetState
 import com.github.avbox.osc.player.state.PlayerUiState
 import com.github.avbox.osc.player.core.PlayState
 import com.github.avbox.osc.util.HistoryHelper
+import com.github.avbox.osc.util.PlaybackPrefs
+import com.github.avbox.osc.util.SubtitleAdjust
 import com.github.avbox.osc.util.AppLog
 import me.jessyan.autosize.AutoSize
 import me.jessyan.autosize.internal.CustomAdapt
@@ -79,6 +86,10 @@ class PlayContainer(activity: Activity) : FrameLayout(activity), CustomAdapt, Pl
     private val overlays: PlayContainerOverlays = PlayContainerOverlays(this)
 
     private val subtitles: PlayContainerSubtitles = PlayContainerSubtitles(this)
+
+    // 字幕与音轨：设置独立页改动经 PlaybackPrefs 监听下发到本容器（播放页只选轨道）
+    private val subtitleAdjustListener: () -> Unit = { applySubtitleAdjust() }
+    private var subtitleBaseTextSizePx: Float = 0f
 
     var qualitySelectedListener: OnQualitySelectedListener? = null
 
@@ -151,6 +162,8 @@ class PlayContainer(activity: Activity) : FrameLayout(activity), CustomAdapt, Pl
 
     override fun hostResume() {
         previewExiting = false
+        // 播放中去设置页改了字幕偏移/样式，返回播放页即生效
+        applySubtitleAdjust()
         val resumeFromLifecycle = playerController != null && playerController.getUiState().lifecyclePaused
         if (playerController != null) playerController.setLifecyclePaused(false)
         AppLog.i(
@@ -249,6 +262,7 @@ class PlayContainer(activity: Activity) : FrameLayout(activity), CustomAdapt, Pl
         qualitySelectedListener = null
         videoSizeReadyListener = null
         if (!handedOver) engine?.detach(this)
+        PlaybackPrefs.removeSubtitleAdjustListener(subtitleAdjustListener)
         overlays.cancelPreloadToast()
         danmuLoadController?.destroy()
         danmuLoadController = null
@@ -272,6 +286,8 @@ class PlayContainer(activity: Activity) : FrameLayout(activity), CustomAdapt, Pl
     private fun init() {
         initView()
         overlays.initDanmuView()
+        PlaybackPrefs.addSubtitleAdjustListener(subtitleAdjustListener)
+        applySubtitleAdjust()
     }
 
     fun applyDanmuSettings(reload: Boolean) = overlays.applyDanmuSettings(reload)
@@ -452,7 +468,10 @@ class PlayContainer(activity: Activity) : FrameLayout(activity), CustomAdapt, Pl
     fun errorWithRetry(err: String, finish: Boolean, playbackError: Boolean = false) =
         overlays.errorWithRetry(err, finish, playbackError)
 
-    fun initSubtitleView() = subtitles.initSubtitleView()
+    fun initSubtitleView() {
+        subtitles.initSubtitleView()
+        applySubtitleAdjust()
+    }
 
     fun closeSubtitles() = subtitles.closeSubtitles()
 
@@ -460,6 +479,7 @@ class PlayContainer(activity: Activity) : FrameLayout(activity), CustomAdapt, Pl
 
     private fun rebindPlaybackOverlay() {
         subtitles.initSubtitleView()
+        applySubtitleAdjust()
         overlays.checkDanmu(scheduler.playDanmu())
     }
 
@@ -793,6 +813,121 @@ class PlayContainer(activity: Activity) : FrameLayout(activity), CustomAdapt, Pl
 
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
             return false
+        }
+    }
+
+    /**
+     * 字幕位置/画面调节真生效（双内核）：
+     * - 位置：字幕层整体 translation 按容器宽高百分比移动，Media3 外挂/内置
+     *   字幕与走同一字幕视图的渲染都跟随；量程 -50..50、0 为默认位置。
+     * - 样式（字号/颜色/描边/背景）：字幕视图是 TextView 时直接设色/阴影/
+     *   背景/字号；是 Media3 SubtitleView 时反射调 setStyle(CaptionStyleCompat)
+     *   与 setFractionalTextSize（staging 内无字幕视图具体类型，故反射尽力，
+     *   仓库侧拿到具体类型后应改为直调）。未自定义样式时不覆盖既有样式。
+     * - MPV 内核字幕由 libmpv 内部渲染时外层 translation 不作用于其字幕，
+     *   另反射尝试内核 setPropertyString/setProperty/setOptionString 传
+     *   sub-pos（100 为底部，垂直偏移正值向下故 100+偏移）、sub-delay、
+     *   sub-scale/sub-color/sub-border-size/sub-back-color；内核未暴露
+     *   这些方法时静默跳过（需仓库 MPV 内核文件直调，见报告）。
+     *   MPV 水平偏移无对应 sub-pos-x 参数，仅靠外层容器偏移。
+     * - 延迟：Media3 内置字幕延迟需在 cue 渲染层做时间偏移，staging 无此
+     *   入口，仅 MPV sub-delay 反射尽力；外挂字幕既有延迟键 subtitle_time_delay
+     *   与本组 subtitle_delay_ms 并存，见报告。
+     */
+    fun applySubtitleAdjust() {
+        if (!::playerController.isInitialized) return
+        val adjust = PlaybackPrefs.subtitleAdjust
+        post {
+            runCatching {
+                val subtitleView: View = playerController.getSubtitleView()
+                subtitleView.translationX = width * adjust.offsetXPercent / 100f
+                subtitleView.translationY = height * adjust.offsetYPercent / 100f
+                if (adjust.styleCustomized) applySubtitleStyle(subtitleView, adjust)
+                applyMpvSubtitleProperties(adjust)
+            }.onFailure { AppLog.i("echo-subtitle-adjust-apply-failed: $it") }
+        }
+    }
+
+    private fun applySubtitleStyle(subtitleView: View, adjust: SubtitleAdjust) {
+        val bgColor = AndroidColor.argb(
+            adjust.bgAlphaPercent * 255 / 100, 0, 0, 0,
+        )
+        if (subtitleView is TextView) {
+            if (subtitleBaseTextSizePx <= 0f) subtitleBaseTextSizePx = subtitleView.textSize
+            subtitleView.setTextColor(adjust.textColorArgb)
+            subtitleView.setBackgroundColor(bgColor)
+            if (subtitleBaseTextSizePx > 0f) {
+                subtitleView.setTextSize(
+                    TypedValue.COMPLEX_UNIT_PX,
+                    subtitleBaseTextSizePx * adjust.fontScalePercent / 100f,
+                )
+            }
+            if (adjust.edgeEnabled && adjust.edgeWidth > 0) {
+                subtitleView.setShadowLayer(
+                    adjust.edgeWidth.toFloat(), 0f, 0f, AndroidColor.BLACK,
+                )
+            } else {
+                subtitleView.setShadowLayer(0f, 0f, 0f, AndroidColor.TRANSPARENT)
+            }
+            return
+        }
+        // Media3 SubtitleView 路径（反射，见 applySubtitleAdjust 注释）
+        runCatching {
+            val style = CaptionStyleCompat(
+                adjust.textColorArgb,
+                bgColor,
+                AndroidColor.TRANSPARENT,
+                if (adjust.edgeEnabled && adjust.edgeWidth > 0) {
+                    CaptionStyleCompat.EDGE_TYPE_OUTLINE
+                } else {
+                    CaptionStyleCompat.EDGE_TYPE_NONE
+                },
+                AndroidColor.BLACK,
+                null,
+            )
+            subtitleView.javaClass
+                .getMethod("setStyle", CaptionStyleCompat::class.java)
+                .invoke(subtitleView, style)
+        }
+        runCatching {
+            // Media3 默认字号比例约 0.0533，按缩放百分比等比调整
+            subtitleView.javaClass
+                .getMethod("setFractionalTextSize", Float::class.javaPrimitiveType)
+                .invoke(subtitleView, 0.0533f * adjust.fontScalePercent / 100f)
+        }
+    }
+
+    private fun applyMpvSubtitleProperties(adjust: SubtitleAdjust) {
+        val player = kernelView?.mediaPlayer ?: return
+        fun setProperty(name: String, value: String) {
+            for (methodName in listOf("setPropertyString", "setProperty", "setOptionString")) {
+                val applied = runCatching {
+                    player.javaClass
+                        .getMethod(methodName, String::class.java, String::class.java)
+                        .invoke(player, name, value)
+                    true
+                }.getOrDefault(false)
+                if (applied) return
+            }
+        }
+        setProperty("sub-pos", (100 + adjust.offsetYPercent).coerceIn(0, 150).toString())
+        setProperty("sub-delay", (adjust.delayMs / 1000f).toString())
+        if (adjust.styleCustomized) {
+            setProperty("sub-scale", (adjust.fontScalePercent / 100f).toString())
+            setProperty(
+                "sub-color",
+                "#%06X".format(adjust.textColorArgb and 0xFFFFFF),
+            )
+            setProperty(
+                "sub-border-size",
+                if (adjust.edgeEnabled) adjust.edgeWidth.toString() else "0",
+            )
+            setProperty(
+                "sub-back-color",
+                "#%08X".format(
+                    ((adjust.bgAlphaPercent * 255 / 100) shl 24),
+                ),
+            )
         }
     }
 

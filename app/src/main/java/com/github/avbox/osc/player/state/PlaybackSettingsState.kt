@@ -50,7 +50,12 @@ object PlaybackSettingsState {
         anime4kTier = Anime4kTier.byName(KV.get(KVKeys.ANIME4K_TIER, Anime4kTier.default.name)).name,
         kernelPrewarm = KV.get(KVKeys.KERNEL_PREWARM, KVKeys.KERNEL_PREWARM_DEFAULT),
         playTunnel = KV.get(KVKeys.PLAY_TUNNEL, false),
-        preferAac = KV.get(KVKeys.PLAY_PREFER_AAC, false),
+        // AAC 优先新键 audio_aac_preferred；未写过时回退旧键 play_prefer_aac，
+        // 避免老用户已开的开关被新键默认值冲掉。写入时双写（见 setter）。
+        preferAac = KV.get(
+            KVKeys.AUDIO_AAC_PREFERRED,
+            KV.get(KVKeys.PLAY_PREFER_AAC, false),
+        ),
         autoSwitchLine = KV.get(KVKeys.AUTO_SWITCH_LINE, KVKeys.AUTO_SWITCH_LINE_DEFAULT),
         m3u8Purify = KV.get(KVKeys.M3U8_PURIFY, false),
         bufferTimes = KV.get(KVKeys.BUFFER_TIMES, KVKeys.BUFFER_TIMES_DEFAULT),
@@ -123,6 +128,9 @@ object PlaybackSettingsState {
     var preferAac: Boolean
         get() = current.preferAac
         set(value) {
+            // 双写：新键 audio_aac_preferred 为准，旧键 play_prefer_aac 同步给
+            // 内核侧既有消费方；关掉时两键同为 false，恢复原自动选轨逻辑。
+            KV.put(KVKeys.AUDIO_AAC_PREFERRED, value)
             KV.put(KVKeys.PLAY_PREFER_AAC, value)
             current = current.copy(preferAac = value)
         }

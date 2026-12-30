@@ -311,8 +311,11 @@ object HomeSettings {
     }
 
     /**
-     * 首页编辑布局的一个分区：id 稳定标识（cats/rec/四分区 key/sort:<分类id>），
+     * 首页编辑布局的一个分区：id 稳定标识（cats/rec/四分区 key/tmdb_* /sort:<分类id>），
      * name 为显示名（改名后为自定义名），hidden 隐藏不渲染。
+     * viewStyle 为该栏目独立视图样式，null = 跟随全局卡片样式；
+     * showTitle/showYear 控制卡片标题/年份显隐；
+     * cardSize 为相对全局卡宽的缩放档（小 0.85 / 中 1 / 大 1.2），中 = 不变。
      * 按片源保存，换源各用各的布局；无存档时用默认顺序，
      * 其中四分区顺序/显隐沿用此前「首页分区顺序」设置迁移过来。
      */
@@ -320,7 +323,42 @@ object HomeSettings {
         val id: String,
         val name: String,
         val hidden: Boolean = false,
+        val viewStyle: CardViewStyle? = null,
+        val showTitle: Boolean = true,
+        val showYear: Boolean = true,
+        val cardSize: CardSize = CardSize.Standard,
     )
+
+    // TMDB 真数据栏目稳定 id（数据源/栏目列表里与源站分区同列，可排序/改名/隐藏/换风格）
+    const val SECTION_TMDB_ANIME = "tmdb_anime"
+    const val SECTION_TMDB_VARIETY = "tmdb_variety"
+    const val SECTION_TMDB_MOVIE_CHART = "tmdb_movie_chart"
+    const val SECTION_TMDB_TV_CHART = "tmdb_tv_chart"
+
+    /** TMDB 栏目默认名（编辑布局 defaults 用，改名后以存档名为准）。 */
+    val tmdbSectionDefaults: List<Pair<String, String>> = listOf(
+        SECTION_TMDB_ANIME to "热门动漫",
+        SECTION_TMDB_VARIETY to "热播综艺",
+        SECTION_TMDB_MOVIE_CHART to "电影榜单",
+        SECTION_TMDB_TV_CHART to "电视剧榜单",
+    )
+
+    /**
+     * 默认隐藏的栏目：电影/电视剧榜单与现有热门榜单口径接近，
+     * 默认隐藏但可在编辑布局打开；热门动漫/热播综艺默认显示。
+     */
+    val defaultHiddenSectionIds: Set<String> = setOf(
+        SECTION_TMDB_MOVIE_CHART,
+        SECTION_TMDB_TV_CHART,
+    )
+
+    /**
+     * 视图样式是否适用于该栏目：全部分类/播出平台/热门榜单/厂牌/平台热榜
+     * 是专用分类卡/大卡，不走 VodCard 视图样式（它们的大小在
+     * 「分类平台与榜单大小」里调），选择数据源时这些行不可勾选，不造假效果。
+     */
+    fun sectionStyleApplicable(id: String): Boolean =
+        id != "cats" && HomeExtraSection.entries.none { it.key == id }
 
     private val mutableHomeLayoutVersion = MutableStateFlow(0)
 
@@ -363,6 +401,10 @@ object HomeSettings {
     fun homeLayoutSections(
         sourceKey: String,
         defaults: List<Pair<String, String>>,
+        defaultHiddenIds: Set<String> = defaultHiddenSectionIds,
+        // 设置页 defaults 只有固定栏目（拿不到源站分区）：保留存档里的源站分区行，
+        // 否则设置页一保存就把源站分区的顺序/风格冲掉
+        keepUnknownStored: Boolean = false,
     ): List<HomeLayoutSection> {
         val storedRaw = KV.get(homeLayoutKey(sourceKey), "")
         if (storedRaw.isBlank()) {
@@ -386,11 +428,18 @@ object HomeSettings {
                         }
                     }
                 } else {
-                    result += HomeLayoutSection(id = id, name = name)
+                    result += HomeLayoutSection(
+                        id = id,
+                        name = name,
+                        hidden = id in defaultHiddenIds,
+                    )
                 }
             }
             return result
         }
+        // 存档格式（制表符分隔，字段已转义）：id / hidden / name /
+        // viewStyle key（空=跟随全局）/ showTitle / showYear / cardSize key。
+        // 后四字段为栏目独立风格追加，旧存档只有前三字段，缺省走默认值不丢行。
         val stored = storedRaw.lines().mapNotNull { line ->
             val parts = line.split("\t")
             if (parts.size < 3) return@mapNotNull null
@@ -398,16 +447,34 @@ object HomeSettings {
                 id = unescapeLayoutField(parts[0]),
                 hidden = parts[1] == "1",
                 name = unescapeLayoutField(parts[2]),
+                viewStyle = parts.getOrNull(3)
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { cardViewStyleFromKey(it) },
+                showTitle = parts.getOrNull(4) != "0",
+                showYear = parts.getOrNull(5) != "0",
+                cardSize = cardSizeFromKey(parts.getOrNull(6).orEmpty()),
             )
         }.distinctBy { it.id }
         val defaultIds = defaults.map { it.first }.toSet()
-        val kept = stored.filter { it.id in defaultIds }
+        val kept = if (keepUnknownStored) {
+            stored
+        } else {
+            stored.filter { it.id in defaultIds }
+        }
         val keptIds = kept.map { it.id }.toSet()
-        // 新分区按其默认下标插入，避免一律堆到末尾打乱用户顺序
+        // 新分区按其默认下标插入，避免一律堆到末尾打乱用户顺序；
+        // 默认隐藏的栏目（如电影/电视剧榜单）补入时带 hidden，用户可在编辑布局打开
         val result = kept.toMutableList()
         defaults.forEachIndexed { index, (id, name) ->
             if (id !in keptIds) {
-                result.add(index.coerceIn(0, result.size), HomeLayoutSection(id, name))
+                result.add(
+                    index.coerceIn(0, result.size),
+                    HomeLayoutSection(
+                        id = id,
+                        name = name,
+                        hidden = id in defaultHiddenIds,
+                    ),
+                )
             }
         }
         return result
@@ -419,6 +486,10 @@ object HomeSettings {
                 escapeLayoutField(section.id),
                 if (section.hidden) "1" else "0",
                 escapeLayoutField(section.name),
+                section.viewStyle?.let { cardViewStyleKey(it) }.orEmpty(),
+                if (section.showTitle) "1" else "0",
+                if (section.showYear) "1" else "0",
+                cardSizeKey(section.cardSize),
             ).joinToString("\t")
         }
         KV.put(homeLayoutKey(sourceKey), raw)
@@ -502,6 +573,65 @@ object HomeSettings {
 
     val heroIntervalSecFlow: StateFlow<Int> = mutableHeroIntervalSec
 
+    /**
+     * 海报入场特效 id（auto/star_ring/drop_card/wave_flip/fan/side_slide/off），
+     * 默认 auto。枚举解析在 ui.components.PosterEntranceEffect.fromId，未知 id 回 auto。
+     */
+    var posterEntranceEffect: String
+        get() = KV.get(KVKeys.HOME_POSTER_ENTRANCE_EFFECT, "").ifBlank { "auto" }
+        set(value) {
+            val id = value.ifBlank { "auto" }
+            KV.put(KVKeys.HOME_POSTER_ENTRANCE_EFFECT, id)
+            mutablePosterEntranceEffect.value = id
+        }
+
+    private val mutablePosterEntranceEffect = MutableStateFlow(posterEntranceEffect)
+
+    val posterEntranceEffectFlow: StateFlow<String> = mutablePosterEntranceEffect
+
+    /** 海报入场动画时长毫秒，300-2000、50ms 一档吸附，默认 900。 */
+    var posterEntranceDurationMs: Int
+        get() = KV.get(KVKeys.HOME_POSTER_ENTRANCE_DURATION_MS, 0)
+            .let { if (it in 300..2000) ((it + 25) / 50) * 50 else 900 }
+        set(value) {
+            val snapped = ((value.coerceIn(300, 2000) + 25) / 50) * 50
+            KV.put(KVKeys.HOME_POSTER_ENTRANCE_DURATION_MS, snapped)
+            mutablePosterEntranceDurationMs.value = snapped
+        }
+
+    private val mutablePosterEntranceDurationMs =
+        MutableStateFlow(posterEntranceDurationMs)
+
+    val posterEntranceDurationMsFlow: StateFlow<Int> = mutablePosterEntranceDurationMs
+
+    /** 首页观看历史栏目显隐（…菜单→首页显示），默认显示；无历史/无痕时不渲染不留洞。 */
+    var showWatchHistory: Boolean
+        get() = KV.get(KVKeys.HOME_SHOW_WATCH_HISTORY, true)
+        set(value) {
+            KV.put(KVKeys.HOME_SHOW_WATCH_HISTORY, value)
+            mutableShowWatchHistory.value = value
+        }
+
+    private val mutableShowWatchHistory = MutableStateFlow(showWatchHistory)
+
+    val showWatchHistoryFlow: StateFlow<Boolean> = mutableShowWatchHistory
+
+    /**
+     * 首页栏目筛选按钮显隐（…菜单→首页显示），默认显示。
+     * 口径：源站分区标题右侧「全部›」胶囊与 TMDB/平台/榜单栏目 › 入口；
+     * 关掉只藏入口，栏目内容与点卡播放不变。
+     */
+    var showFilterButton: Boolean
+        get() = KV.get(KVKeys.HOME_SHOW_FILTER_BUTTON, true)
+        set(value) {
+            KV.put(KVKeys.HOME_SHOW_FILTER_BUTTON, value)
+            mutableShowFilterButton.value = value
+        }
+
+    private val mutableShowFilterButton = MutableStateFlow(showFilterButton)
+
+    val showFilterButtonFlow: StateFlow<Boolean> = mutableShowFilterButton
+
     private const val KEY_DUAL_AMBIENCE = "home_dual_ambience"
     private const val KEY_ART_TITLE = "home_art_title"
 
@@ -532,8 +662,92 @@ object HomeSettings {
 
     val artTitleFlow: StateFlow<Boolean> = mutableArtTitle
 
-    /** 自定义首页卡片大小档位，标准 = 现在的卡宽/列数。 */
-    enum class CardSize { Small, Standard, Large }
+    /**
+     * 自定义首页卡片大小档位，标准 = 现在的卡宽/列数。
+     * scale 为栏目级/分区级相对缩放（小 0.85 / 中 1 / 大 1.2）。
+     */
+    enum class CardSize(val scale: Float) {
+        Small(0.85f),
+        Standard(1f),
+        Large(1.2f),
+    }
+
+    fun cardSizeKey(size: CardSize): String = when (size) {
+        CardSize.Small -> "small"
+        CardSize.Standard -> "standard"
+        CardSize.Large -> "large"
+    }
+
+    fun cardSizeFromKey(key: String): CardSize = when (key) {
+        "small" -> CardSize.Small
+        "large" -> CardSize.Large
+        else -> CardSize.Standard
+    }
+
+    /** 卡片视图样式持久化 key（全局设置与栏目独立风格共用同一套编码）。 */
+    fun cardViewStyleKey(style: CardViewStyle): String = when (style) {
+        CardViewStyle.Vertical -> "vertical"
+        CardViewStyle.Horizontal -> "horizontal"
+        CardViewStyle.Wide -> "wide"
+        CardViewStyle.Journal -> "journal"
+        CardViewStyle.Arch -> "arch"
+        CardViewStyle.DoubleStill -> "double_still"
+        CardViewStyle.BigHorizontal -> "big_horizontal"
+        CardViewStyle.SquareGrid -> "square_grid"
+        CardViewStyle.GlassCapsule -> "glass_capsule"
+        CardViewStyle.SlantDuo -> "slant_duo"
+        CardViewStyle.TicketStub -> "ticket_stub"
+        CardViewStyle.Gallery3D -> "gallery_3d"
+        CardViewStyle.ArcShelf -> "arc_shelf"
+        CardViewStyle.ParallaxWide -> "parallax_wide"
+        CardViewStyle.MirrorLake -> "mirror_lake"
+        CardViewStyle.Polaroid -> "polaroid"
+        CardViewStyle.CurtainCinema -> "curtain_cinema"
+        CardViewStyle.CorridorMirror -> "corridor_mirror"
+        CardViewStyle.DualScreen -> "dual_screen"
+        CardViewStyle.FanShadow -> "fan_shadow"
+        CardViewStyle.VinylRecord -> "vinyl_record"
+        CardViewStyle.BlindsLight -> "blinds_light"
+        CardViewStyle.ComicPanels -> "comic_panels"
+        CardViewStyle.SpotlightStage -> "spotlight_stage"
+        CardViewStyle.HardcoverAlbum -> "hardcover_album"
+        CardViewStyle.RetroTv -> "retro_tv"
+        CardViewStyle.StarTrail -> "star_trail"
+        CardViewStyle.CloseUp -> "close_up"
+    }
+
+    /** 未知 key 回 null（栏目存档存坏/旧版不认识的样式按跟随全局处理，不崩）。 */
+    fun cardViewStyleFromKey(key: String): CardViewStyle? =
+        CardViewStyle.entries.firstOrNull { cardViewStyleKey(it) == key }
+
+    /**
+     * 「分类平台与榜单大小」五项：全部分类/播出平台/热门榜单/平台热榜/厂牌榜单，
+     * 各小中大独立调（专用大卡/分类卡不走栏目视图样式，大小在这里调）。
+     */
+    enum class SectionSizeTarget(val kvKey: String, val label: String) {
+        Cats(KVKeys.HOME_CATS_CARD_SIZE, "全部分类"),
+        Platform(KVKeys.HOME_PLATFORM_CARD_SIZE, "播出平台"),
+        Hot(KVKeys.HOME_HOT_CARD_SIZE, "热门榜单"),
+        PlatformHot(KVKeys.HOME_PLATFORM_HOT_CARD_SIZE, "平台热榜"),
+        Studio(KVKeys.HOME_STUDIO_CARD_SIZE, "厂牌榜单"),
+    }
+
+    private val mutableSectionCardSizes = MutableStateFlow(
+        SectionSizeTarget.entries.associateWith {
+            cardSizeFromKey(KV.get(it.kvKey, ""))
+        },
+    )
+
+    val sectionCardSizesFlow: StateFlow<Map<SectionSizeTarget, CardSize>> =
+        mutableSectionCardSizes
+
+    fun sectionCardSize(target: SectionSizeTarget): CardSize =
+        mutableSectionCardSizes.value[target] ?: CardSize.Standard
+
+    fun setSectionCardSize(target: SectionSizeTarget, size: CardSize) {
+        KV.put(target.kvKey, cardSizeKey(size))
+        mutableSectionCardSizes.value = mutableSectionCardSizes.value + (target to size)
+    }
 
     /** 首页卡片视图样式（选择视图），Vertical = 默认竖向卡片。 */
     enum class CardViewStyle { Vertical, Horizontal, Wide, Journal, Arch, DoubleStill, BigHorizontal, SquareGrid, GlassCapsule, SlantDuo, TicketStub, Gallery3D, ArcShelf, ParallaxWide, MirrorLake, Polaroid, CurtainCinema, CorridorMirror, DualScreen, FanShadow, VinylRecord, BlindsLight, ComicPanels, SpotlightStage, HardcoverAlbum, RetroTv, StarTrail, CloseUp }
@@ -600,20 +814,9 @@ object HomeSettings {
 
     /** 卡片大小档位，默认标准。 */
     var cardSize: CardSize
-        get() = when (KV.get(KEY_CARD_SIZE, "")) {
-            "small" -> CardSize.Small
-            "large" -> CardSize.Large
-            else -> CardSize.Standard
-        }
+        get() = cardSizeFromKey(KV.get(KEY_CARD_SIZE, ""))
         set(value) {
-            KV.put(
-                KEY_CARD_SIZE,
-                when (value) {
-                    CardSize.Small -> "small"
-                    CardSize.Standard -> "standard"
-                    CardSize.Large -> "large"
-                },
-            )
+            KV.put(KEY_CARD_SIZE, cardSizeKey(value))
             mutableCardSize.value = value
         }
 
@@ -623,70 +826,10 @@ object HomeSettings {
 
     /** 卡片视图样式，默认竖向卡片；自定义开关关时首页始终用竖向。 */
     var cardViewStyle: CardViewStyle
-        get() = when (KV.get(KEY_CARD_VIEW_STYLE, "")) {
-            "horizontal" -> CardViewStyle.Horizontal
-            "wide" -> CardViewStyle.Wide
-            "journal" -> CardViewStyle.Journal
-            "arch" -> CardViewStyle.Arch
-            "double_still" -> CardViewStyle.DoubleStill
-            "big_horizontal" -> CardViewStyle.BigHorizontal
-            "square_grid" -> CardViewStyle.SquareGrid
-            "glass_capsule" -> CardViewStyle.GlassCapsule
-            "slant_duo" -> CardViewStyle.SlantDuo
-            "ticket_stub" -> CardViewStyle.TicketStub
-            "gallery_3d" -> CardViewStyle.Gallery3D
-            "arc_shelf" -> CardViewStyle.ArcShelf
-            "parallax_wide" -> CardViewStyle.ParallaxWide
-            "mirror_lake" -> CardViewStyle.MirrorLake
-            "polaroid" -> CardViewStyle.Polaroid
-            "curtain_cinema" -> CardViewStyle.CurtainCinema
-            "corridor_mirror" -> CardViewStyle.CorridorMirror
-            "dual_screen" -> CardViewStyle.DualScreen
-            "fan_shadow" -> CardViewStyle.FanShadow
-            "vinyl_record" -> CardViewStyle.VinylRecord
-            "blinds_light" -> CardViewStyle.BlindsLight
-            "comic_panels" -> CardViewStyle.ComicPanels
-            "spotlight_stage" -> CardViewStyle.SpotlightStage
-            "hardcover_album" -> CardViewStyle.HardcoverAlbum
-            "retro_tv" -> CardViewStyle.RetroTv
-            "star_trail" -> CardViewStyle.StarTrail
-            "close_up" -> CardViewStyle.CloseUp
-            else -> CardViewStyle.Vertical
-        }
+        get() = cardViewStyleFromKey(KV.get(KEY_CARD_VIEW_STYLE, ""))
+            ?: CardViewStyle.Vertical
         set(value) {
-            KV.put(
-                KEY_CARD_VIEW_STYLE,
-                when (value) {
-                    CardViewStyle.Vertical -> "vertical"
-                    CardViewStyle.Horizontal -> "horizontal"
-                    CardViewStyle.Wide -> "wide"
-                    CardViewStyle.Journal -> "journal"
-                    CardViewStyle.Arch -> "arch"
-                    CardViewStyle.DoubleStill -> "double_still"
-                    CardViewStyle.BigHorizontal -> "big_horizontal"
-                    CardViewStyle.SquareGrid -> "square_grid"
-                    CardViewStyle.GlassCapsule -> "glass_capsule"
-                    CardViewStyle.SlantDuo -> "slant_duo"
-                    CardViewStyle.TicketStub -> "ticket_stub"
-                    CardViewStyle.Gallery3D -> "gallery_3d"
-                    CardViewStyle.ArcShelf -> "arc_shelf"
-                    CardViewStyle.ParallaxWide -> "parallax_wide"
-                    CardViewStyle.MirrorLake -> "mirror_lake"
-                    CardViewStyle.Polaroid -> "polaroid"
-                    CardViewStyle.CurtainCinema -> "curtain_cinema"
-                    CardViewStyle.CorridorMirror -> "corridor_mirror"
-                    CardViewStyle.DualScreen -> "dual_screen"
-                    CardViewStyle.FanShadow -> "fan_shadow"
-                    CardViewStyle.VinylRecord -> "vinyl_record"
-                    CardViewStyle.BlindsLight -> "blinds_light"
-                    CardViewStyle.ComicPanels -> "comic_panels"
-                    CardViewStyle.SpotlightStage -> "spotlight_stage"
-                    CardViewStyle.HardcoverAlbum -> "hardcover_album"
-                    CardViewStyle.RetroTv -> "retro_tv"
-                    CardViewStyle.StarTrail -> "star_trail"
-                    CardViewStyle.CloseUp -> "close_up"
-                },
-            )
+            KV.put(KEY_CARD_VIEW_STYLE, cardViewStyleKey(value))
             mutableCardViewStyle.value = value
         }
 

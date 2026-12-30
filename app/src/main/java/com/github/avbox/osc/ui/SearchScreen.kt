@@ -23,8 +23,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -193,7 +191,6 @@ fun SearchScreen(vm: SearchViewModel = rememberSearchViewModel()) {
                         context.openVodCardOrDetail(it)
                     },
                     onCardLongClick = { vodMenu.show(it) },
-                    onRetryFailed = { vm.retryFailed() },
                 )
             }
         }
@@ -230,58 +227,25 @@ private fun SearchResultsContent(
     topPad: Dp,
     onCardClick: (Movie.Video) -> Unit,
     onCardLongClick: (Movie.Video) -> Unit,
-    onRetryFailed: () -> Unit,
 ) {
     val hits = SearchHits.sources(results)
-    val timeoutSources = results.filter { it.state == SearchViewModel.ResultState.Timeout }
-    val failedSources = results.filter { it.state == SearchViewModel.ResultState.Failed }
-    val hasTerminalFailure = timeoutSources.isNotEmpty() || failedSources.isNotEmpty()
     if (hits.isEmpty() && !running) {
-        if (!hasTerminalFailure) {
-            SearchEmptyBox(
-                topPad = topPad,
-                text = if (exactMatch) {
-                    stringResource(R.string.search_no_exact_result, searchedTitle)
-                } else {
-                    stringResource(R.string.search_no_result, searchedTitle)
-                },
-            )
-        } else {
-            // 全军覆没也要说清：是真没结果，还是源超时/打不开。
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = topPad, start = 16.dp, end = 16.dp),
-            ) {
-                Text(
-                    text = if (exactMatch) {
-                        stringResource(R.string.search_no_exact_result, searchedTitle)
-                    } else {
-                        stringResource(R.string.search_no_result, searchedTitle)
-                    },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(top = 16.dp, bottom = 8.dp),
-                )
-                SearchSourceSummary(results, timeoutSources, failedSources, onRetryFailed)
-            }
-        }
+        // 搜索失败汇总整行去掉（用户明确一行都不要留）：没结果就只显示没结果，
+        // 失败/超时源不再在搜索页露面。
+        SearchEmptyBox(
+            topPad = topPad,
+            text = if (exactMatch) {
+                stringResource(R.string.search_no_exact_result, searchedTitle)
+            } else {
+                stringResource(R.string.search_no_result, searchedTitle)
+            },
+        )
         return
     }
     val railState = rememberLazyListState()
     val railResultState = rememberLazyListState()
-    val showSummary = !running && hasTerminalFailure
-    val contentTopPad = if (showSummary) 0.dp else topPad
+    val contentTopPad = topPad
     Column(modifier = Modifier.fillMaxSize()) {
-        if (showSummary) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = topPad, start = 16.dp, end = 16.dp),
-            ) {
-                SearchSourceSummary(results, timeoutSources, failedSources, onRetryFailed)
-            }
-        }
         Box(modifier = Modifier.weight(1f)) {
     AnimatedContent(
         targetState = resultLayout,
@@ -328,69 +292,4 @@ private fun SearchResultsContent(
     }
         }
     }
-}
-
-@Composable
-private fun SearchSourceSummary(
-    results: List<SearchViewModel.SourceResult>,
-    timeoutSources: List<SearchViewModel.SourceResult>,
-    failedSources: List<SearchViewModel.SourceResult>,
-    onRetryFailed: () -> Unit,
-) {
-    val doneCount = results.count { it.state == SearchViewModel.ResultState.Done }
-    val emptyCount = results.count {
-        it.state == SearchViewModel.ResultState.Done && it.videos.isEmpty()
-    }
-    Text(
-        text = stringResource(
-            R.string.search_source_summary,
-            doneCount,
-            emptyCount,
-            timeoutSources.size,
-            failedSources.size,
-        ),
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    if (failedSources.isNotEmpty()) {
-        // stringResource 是 @Composable，不能在 joinToString 的 lambda 里调用；
-        // 先在 composable 上下文里用 for 循环逐条拼好再 join。
-        val nameParts = mutableListOf<String>()
-        for (result in failedSources) {
-            nameParts.add(
-                result.sourceName + "（" + stringResource(searchFailureRes(result.failureReason)) + "）",
-            )
-        }
-        val names = nameParts.joinToString("、")
-        Text(
-            text = stringResource(R.string.search_source_failed_names, names),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 4.dp),
-        )
-    }
-    if (timeoutSources.isNotEmpty()) {
-        Text(
-            text = stringResource(
-                R.string.search_source_timeout_names,
-                timeoutSources.joinToString("、") { it.sourceName },
-            ),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 4.dp),
-        )
-    }
-    TextButton(onClick = onRetryFailed) {
-        Text(text = stringResource(R.string.search_retry_failed))
-    }
-}
-
-/** 失败原因对应的文案资源 id；非 composable，调用方在 composable 上下文里 stringResource 取文案。 */
-private fun searchFailureRes(reason: SearchViewModel.FailureReason?): Int = when (reason) {
-    SearchViewModel.FailureReason.NoSource -> R.string.search_fail_no_source
-    SearchViewModel.FailureReason.UnknownType -> R.string.search_fail_unknown_type
-    SearchViewModel.FailureReason.SpiderEmpty -> R.string.search_fail_spider_empty
-    SearchViewModel.FailureReason.SpiderError -> R.string.search_fail_spider_error
-    SearchViewModel.FailureReason.ApiError -> R.string.search_fail_api_error
-    else -> R.string.search_fail_generic
 }

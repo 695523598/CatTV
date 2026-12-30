@@ -117,6 +117,34 @@ fun RatingBadgesRow(
 }
 
 /**
+ * 排行榜行内紧凑评分徽章：左对齐小标（不带分级、不居中），
+ * 顺序/隐藏仍按评分图标设置；无可显示徽章时不占位。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun RatingBadgesInline(
+    badges: List<MdbListApi.Rating>,
+    modifier: Modifier = Modifier,
+) {
+    val order by HomeSettings.ratingBadgeOrderFlow.collectAsStateWithLifecycle()
+    val hidden by HomeSettings.ratingBadgeHiddenFlow.collectAsStateWithLifecycle()
+    val metrics = BadgeMetrics(0.85f)
+    val byLabel = badges.associateBy { it.label }
+    val knownLabels = HomeSettings.RatingBadgeKind.entries.map { it.label }.toSet()
+    val visible = order.filter {
+        it !in hidden && it != HomeSettings.RatingBadgeKind.Age && byLabel.containsKey(it.label)
+    }.mapNotNull { byLabel[it.label] } + badges.filter { it.label !in knownLabels }
+    if (visible.isEmpty()) return
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(metrics.itemSpacing),
+        verticalArrangement = Arrangement.spacedBy(metrics.rowSpacing),
+        modifier = modifier,
+    ) {
+        visible.forEach { badge -> SolidRatingBadge(badge = badge, metrics = metrics) }
+    }
+}
+
+/**
  * 徽章全部尺寸按同一倍数缩放：标准档（1f）即原尺寸
  * （高 18dp、标签 10sp、emoji 13sp、数字 12sp、行高 18sp）。
  */
