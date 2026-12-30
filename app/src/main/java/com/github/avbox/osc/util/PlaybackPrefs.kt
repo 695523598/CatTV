@@ -80,10 +80,19 @@ enum class OpenEffect(val id: String, val label: String, val category: String) {
     STAR_GRID("star_grid", "星格", "经典"),
     CIRCLE("circle", "圆幕扩散", "经典"),
     BLINDS("blinds", "百叶开合", "经典"),
+    // 动态组（2026-12-31 新增，动作感强；老 id 不变向后兼容）
+    INK_WAVE("ink_wave", "墨浪翻涌", "动态"),
+    PARTICLE_GATHER("particle_gather", "粒子汇聚", "动态"),
+    LIGHT_BEAM("light_beam", "光束揭幕", "动态"),
+    DEPTH_PUSH("depth_push", "景深推镜", "动态"),
+    SHARD_ASSEMBLE("shard_assemble", "碎片拼合", "动态"),
+    RIPPLE("ripple", "涟漪扩散", "动态"),
+    FLAME_EDGE("flame_edge", "火焰燃开", "动态"),
+    STAR_VORTEX("star_vortex", "星尘旋涡", "动态"),
     ;
 
     companion object {
-        val CATEGORIES = listOf("海报动效", "CatTV精选", "电影感", "经典")
+        val CATEGORIES = listOf("海报动效", "CatTV精选", "动态", "电影感", "经典")
         fun byId(id: String): OpenEffect = entries.firstOrNull { it.id == id } ?: INK
     }
 }
@@ -123,6 +132,66 @@ object PlaybackPrefs {
         KV.put(KVKeys.OPEN_EFFECT_DURATION_MS, value)
         durationState = value
     }
+
+    // ---- 播放行为（照模板补齐，2026-12-31）----
+    // 播放时常显时间 / TMDB 艺术字常驻 / 点击播放直接全屏（默认开）/
+    // 全屏跟随手机方向 / 下滑全屏播放 / 旋转自动全屏 / 短剧模式 / 后台播放。
+    // mutableStateOf 驱动设置页与播放页即时刷新，KV 落盘。
+
+    private var alwaysShowTimeState by mutableStateOf(KV.get(KVKeys.PLAY_ALWAYS_SHOW_TIME, false))
+    val alwaysShowTime: Boolean get() = alwaysShowTimeState
+    fun setAlwaysShowTime(value: Boolean) {
+        KV.put(KVKeys.PLAY_ALWAYS_SHOW_TIME, value); alwaysShowTimeState = value
+    }
+
+    private var logoResidentState by mutableStateOf(KV.get(KVKeys.PLAY_LOGO_RESIDENT, false))
+    val logoResident: Boolean get() = logoResidentState
+    fun setLogoResident(value: Boolean) {
+        KV.put(KVKeys.PLAY_LOGO_RESIDENT, value); logoResidentState = value
+    }
+
+    private var directFullscreenState by mutableStateOf(KV.get(KVKeys.PLAY_DIRECT_FULLSCREEN, true))
+    val directFullscreen: Boolean get() = directFullscreenState
+    fun setDirectFullscreen(value: Boolean) {
+        KV.put(KVKeys.PLAY_DIRECT_FULLSCREEN, value); directFullscreenState = value
+    }
+
+    private var followOrientationState by mutableStateOf(KV.get(KVKeys.PLAY_FOLLOW_ORIENTATION, false))
+    val followOrientation: Boolean get() = followOrientationState
+    fun setFollowOrientation(value: Boolean) {
+        KV.put(KVKeys.PLAY_FOLLOW_ORIENTATION, value); followOrientationState = value
+    }
+
+    private var swipeDownFullscreenState by mutableStateOf(KV.get(KVKeys.PLAY_SWIPE_DOWN_FULLSCREEN, false))
+    val swipeDownFullscreen: Boolean get() = swipeDownFullscreenState
+    fun setSwipeDownFullscreen(value: Boolean) {
+        KV.put(KVKeys.PLAY_SWIPE_DOWN_FULLSCREEN, value); swipeDownFullscreenState = value
+    }
+
+    private var rotateAutoFullscreenState by mutableStateOf(KV.get(KVKeys.PLAY_ROTATE_AUTO_FULLSCREEN, false))
+    val rotateAutoFullscreen: Boolean get() = rotateAutoFullscreenState
+    fun setRotateAutoFullscreen(value: Boolean) {
+        KV.put(KVKeys.PLAY_ROTATE_AUTO_FULLSCREEN, value); rotateAutoFullscreenState = value
+    }
+
+    private var shortDramaModeState by mutableStateOf(KV.get(KVKeys.PLAY_SHORT_DRAMA_MODE, false))
+    val shortDramaMode: Boolean get() = shortDramaModeState
+    fun setShortDramaMode(value: Boolean) {
+        KV.put(KVKeys.PLAY_SHORT_DRAMA_MODE, value); shortDramaModeState = value
+    }
+
+    private var backgroundPlayState by mutableStateOf(KV.get(KVKeys.PLAY_BACKGROUND_PLAY, false))
+    val backgroundPlay: Boolean get() = backgroundPlayState
+    fun setBackgroundPlay(value: Boolean) {
+        KV.put(KVKeys.PLAY_BACKGROUND_PLAY, value); backgroundPlayState = value
+    }
+
+    /**
+     * 小窗手势请求进全屏的回调：DetailActivity 在前台时注册、销毁时清除。
+     * 播放 overlay 不直接持有详情页引用，经此回调走 vm 的全屏入口（带就绪校验）。
+     */
+    @Volatile
+    var onRequestFullscreen: (() -> Unit)? = null
 
     // ---- 字幕与音轨（第五组）同源状态 ----
     // 设置独立页「字幕与音轨」读写 KV；改动经监听（播放页不放调节面板）

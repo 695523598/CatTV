@@ -160,15 +160,7 @@ fun SettingsRow(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        leadingIconRes?.let { RowLeadingIcon(it, enabled) }
-        if (leading != null) {
-            leading()
-            Spacer(Modifier.width(16.dp))
-        }
-        if (iconRes != null) {
-            SettingsIconBadge(iconRes, title)
-            Spacer(Modifier.width(16.dp))
-        }
+        // 模板样式：行左侧不放装饰图标（leadingIconRes/leading/iconRes 参数保留兼容调用方，不再渲染）
         Column(modifier = Modifier.weight(1f)) {
             RowTitle(title = title, enabled = enabled)
             if (subtitle != null) {
@@ -361,13 +353,7 @@ fun SettingsOptionRow(
 
 @Composable
 internal fun RowLeadingIcon(@DrawableRes iconRes: Int, enabled: Boolean) {
-    Icon(
-        painter = painterResource(iconRes),
-        contentDescription = null,
-        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (enabled) 1f else 0.38f),
-        modifier = Modifier.size(RowLeadingIconSize),
-    )
-    Spacer(Modifier.width(RowLeadingIconGap))
+    // 模板样式：设置行左侧装饰图标全部去掉，保留函数签名兼容各页调用
 }
 
 @Composable

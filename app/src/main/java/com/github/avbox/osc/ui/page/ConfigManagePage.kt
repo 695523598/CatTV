@@ -71,13 +71,11 @@ import com.github.avbox.osc.api.ApiConfig
 import com.github.avbox.osc.ui.ConfigManageActivity
 import com.github.avbox.osc.ui.components.AVBoxAlertDialog
 import com.github.avbox.osc.ui.components.AVBoxBottomSheet
-import com.github.avbox.osc.ui.components.CapsuleSegmentedButton
 import com.github.avbox.osc.ui.components.LoadState
 import com.github.avbox.osc.ui.components.AppTopBarScaffold
 import com.github.avbox.osc.ui.components.LoadStateBox
 import com.github.avbox.osc.ui.components.LocalSheetDismiss
 import com.github.avbox.osc.ui.components.LocalSheetDismissThen
-import com.github.avbox.osc.ui.components.SegmentOption
 import com.github.avbox.osc.ui.components.SettingsCard
 import com.github.avbox.osc.ui.components.SettingsCardPosition
 import com.github.avbox.osc.ui.components.SettingsGroup
@@ -202,8 +200,14 @@ fun ConfigManageScreen(onNavigateBack: () -> Unit, initialMode: String? = null) 
     AppTopBarScaffold(
         titleContent = {
             Text(
-                text = stringResource(if (isVod) R.string.common_vod else R.string.settings_config_manage),
-                style = MaterialTheme.typography.headlineSmall,
+                text = stringResource(
+                    when (mode) {
+                        ConfigMode.Vod -> R.string.common_vod
+                        ConfigMode.Live -> R.string.common_live
+                        ConfigMode.Tmdb -> R.string.common_tmdb
+                    },
+                ),
+                style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onSurface,
             )
         },
@@ -252,6 +256,13 @@ fun ConfigManageScreen(onNavigateBack: () -> Unit, initialMode: String? = null) 
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (!isTmdb) {
+                            if (currentItems.isNotEmpty()) {
+                                TopBarActionBox(
+                                    iconRes = R.drawable.ic_episode_grid_all,
+                                    contentDescription = stringResource(R.string.config_manage_sources),
+                                    onClick = { vm.enterManageMode() },
+                                )
+                            }
                             if (canSwitchRepo) {
                                 TopBarActionBox(
                                     iconRes = R.drawable.ic_switch_repo,
@@ -281,45 +292,20 @@ fun ConfigManageScreen(onNavigateBack: () -> Unit, initialMode: String? = null) 
                     detectTapGestures(onTap = { focusManager.clearFocus() })
                 },
         ) {
-            CapsuleSegmentedButton(
-                options = listOf(
-                    SegmentOption(
-                        label = stringResource(R.string.common_vod),
-                        value = ConfigMode.Vod,
-                        iconPainter = painterResource(R.drawable.ic_config_vod),
-                    ),
-                    SegmentOption(
-                        label = stringResource(R.string.common_tmdb),
-                        value = ConfigMode.Tmdb,
-                        iconPainter = painterResource(R.drawable.ic_config_tmdb),
-                    ),
-                    SegmentOption(
-                        label = stringResource(R.string.common_live),
-                        value = ConfigMode.Live,
-                        iconPainter = painterResource(R.drawable.ic_config_live),
-                    ),
-                ),
-                selectedValue = mode,
-                onOptionSelected = { mode = it },
-                containerColor = MaterialTheme.colorScheme.surfaceBright,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = topPad + 8.dp),
-            )
             if (isVod) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp),
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = topPad + 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Surface(
                         modifier = Modifier.weight(1f).clip(RoundedCornerShape(28.dp))
                             .clickable { addDialogOpen = true },
                         shape = RoundedCornerShape(28.dp),
-                        color = Color(0xFF6B4A3A),
+                        color = MaterialTheme.colorScheme.primary,
                     ) {
                         Text(
                             text = stringResource(R.string.config_custom_source_py_js),
-                            color = Color(0xFFF3E2D8),
+                            color = MaterialTheme.colorScheme.onPrimary,
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.padding(vertical = 16.dp),
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -332,11 +318,11 @@ fun ConfigManageScreen(onNavigateBack: () -> Unit, initialMode: String? = null) 
                             }
                         },
                         shape = RoundedCornerShape(28.dp),
-                        color = Color(0xFF6B4A3A),
+                        color = MaterialTheme.colorScheme.primary,
                     ) {
                         Text(
                             text = stringResource(R.string.config_import_py),
-                            color = Color(0xFFF3E2D8),
+                            color = MaterialTheme.colorScheme.onPrimary,
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.padding(horizontal = 28.dp, vertical = 16.dp),
                         )
@@ -361,7 +347,7 @@ fun ConfigManageScreen(onNavigateBack: () -> Unit, initialMode: String? = null) 
                             },
                         ),
                         style = MaterialTheme.typography.titleSmall,
-                        color = Color(0xFFE8A0A0),
+                        color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.clip(RoundedCornerShape(12.dp))
                             .clickable { sortMode = (sortMode + 1) % 3 }
                             .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -384,11 +370,11 @@ fun ConfigManageScreen(onNavigateBack: () -> Unit, initialMode: String? = null) 
                             modifier = Modifier.clip(RoundedCornerShape(28.dp))
                                 .clickable { category = cat },
                             shape = RoundedCornerShape(28.dp),
-                            color = if (selectedCat) Color(0xFFF2B8B5) else MaterialTheme.colorScheme.surfaceBright,
+                            color = if (selectedCat) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceBright,
                         ) {
                             Text(
                                 text = stringResource(labelRes),
-                                color = if (selectedCat) Color(0xFF5A2320) else MaterialTheme.colorScheme.onSurface,
+                                color = if (selectedCat) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                                 style = MaterialTheme.typography.titleMedium,
                                 modifier = Modifier.padding(horizontal = 30.dp, vertical = 14.dp),
                             )
@@ -396,6 +382,7 @@ fun ConfigManageScreen(onNavigateBack: () -> Unit, initialMode: String? = null) 
                     }
                 }
             }
+            if (!isVod) Spacer(Modifier.height(topPad + 8.dp))
             AnimatedContent(
                 targetState = mode,
                 transitionSpec = {
@@ -431,6 +418,7 @@ fun ConfigManageScreen(onNavigateBack: () -> Unit, initialMode: String? = null) 
                                     stringResource(R.string.config_current_vod_source, vodBadge)
                                 },
                                 onFollow = { vm.followLiveNow() },
+                                onUnfollow = { vm.unfollowLive() },
                                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 12.dp),
                             )
                         }
@@ -487,6 +475,7 @@ fun ConfigManageScreen(onNavigateBack: () -> Unit, initialMode: String? = null) 
                                         stringResource(R.string.config_current_vod_source, vodBadge)
                                     },
                                     onFollow = { vm.followLiveNow() },
+                                onUnfollow = { vm.unfollowLive() },
                                     modifier = Modifier.animateItem(),
                                 )
                             }
@@ -690,16 +679,16 @@ private fun FollowVodCard(
     checked: Boolean,
     subtitle: String,
     onFollow: () -> Unit,
+    onUnfollow: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     SettingsCard(position = SettingsCardPosition.SINGLE, modifier = modifier) {
         SettingsSwitchRow(
             title = stringResource(R.string.live_follow_vod_source),
-            leadingIconRes = R.drawable.ic_subscribe_source,
             subtitle = subtitle,
             subtitleMaxLines = 1,
             checked = checked,
-            onCheckedChange = { next -> if (next) onFollow() },
+            onCheckedChange = { next -> if (next) onFollow() else onUnfollow() },
             modifier = Modifier.padding(vertical = 6.dp),
         )
     }
@@ -737,12 +726,12 @@ private fun SubscribeCard(
         ) {
             Box(
                 modifier = Modifier.size(52.dp).clip(CircleShape)
-                    .background(Color(0xFF8A5A44)),
+                    .background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = item.name.trim().firstOrNull()?.toString() ?: "?",
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                 )
@@ -771,9 +760,10 @@ private fun SubscribeCard(
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = when {
-                            latencyMs == null -> Color(0xFFE8A0A0)
+                            latencyMs == null -> MaterialTheme.colorScheme.primary
                             latencyMs < 500 -> Color(0xFF7BC47F)
-                            else -> Color(0xFFD8B45A)
+                            latencyMs < 1500 -> Color(0xFFD8B45A)
+                            else -> Color(0xFFE57373)
                         },
                         maxLines = 1,
                         modifier = Modifier.clip(RoundedCornerShape(8.dp))
@@ -784,7 +774,7 @@ private fun SubscribeCard(
                         Text(
                             text = stringResource(R.string.config_site_count, siteCount),
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFD8B45A),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                         )
                     }

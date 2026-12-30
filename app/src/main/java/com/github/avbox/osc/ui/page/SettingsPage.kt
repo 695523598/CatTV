@@ -103,6 +103,8 @@ import com.github.avbox.osc.util.AppIconState
 import com.github.avbox.osc.util.DefaultConfig
 import com.github.avbox.osc.util.HistoryHelper
 import com.github.avbox.osc.util.HomeSettings
+import com.github.avbox.osc.util.KV
+import com.github.avbox.osc.util.KVKeys
 import com.github.avbox.osc.util.SearchSettingsState
 import com.github.avbox.osc.util.SpiderStorageNotice
 import com.github.avbox.osc.api.TmdbPoster
@@ -195,6 +197,9 @@ fun SettingsPage(
     val versionName = remember { DefaultConfig.appVersionName(context) ?: "" }
     var aboutSheet by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
+    var posterStyle by remember {
+        mutableStateOf(TmdbPosterStyle.of(KV.get(KVKeys.TMDB_POSTER_STYLE, 0)))
+    }
 
     // 设置项清单：标题 + 搜索关键词 + 彩色图标 + 行内容，搜索框按标题/关键词真过滤。
     val groups: List<Pair<Int, List<SettingsEntry>>> = listOf(
@@ -207,6 +212,20 @@ fun SettingsPage(
             },
             entry(R.string.settings_entry_tmdb, "tmdb 海报 刮削 评分 mdblist", Icons.Filled.Movie, Color(0xFF0FA3A3)) {
                 ColorSettingsRow(it) { ConfigManageActivity.start(context, "Tmdb") }
+            },
+            entry(R.string.tmdb_poster_style, "海报展示样式 随机 固定 轮播 tmdb", Icons.Filled.Movie, Color(0xFF0FA3A3)) {
+                SettingsOptionMenuRow(
+                    title = stringResource(R.string.tmdb_poster_style),
+                    valueText = stringResource(posterStyle.labelRes()),
+                    options = TmdbPosterStyle.entries.map { stringResource(it.labelRes()) },
+                    selectedIndex = posterStyle.ordinal,
+                    onSelect = { index ->
+                        val style = TmdbPosterStyle.of(index)
+                        posterStyle = style
+                        KV.put(KVKeys.TMDB_POSTER_STYLE, style.ordinal)
+                        TmdbPoster.notifyConfigChanged()
+                    },
+                )
             },
         ),
         R.string.settings_group_playback to listOf(
@@ -239,7 +258,6 @@ fun SettingsPage(
                 SettingsOptionMenuRow(
                     title = stringResource(it.titleRes),
                     iconRes = null,
-                    leading = { ColorIconBadge(it) },
                     valueText = if (uiConfig.dohIndex == 0) stringResource(R.string.common_off)
                     else HttpClients.dnsHttpsList.getOrNull(uiConfig.dohIndex)
                         ?: stringResource(R.string.common_off),
@@ -288,7 +306,6 @@ fun SettingsPage(
                 SettingsOptionMenuRow(
                     title = stringResource(it.titleRes),
                     iconRes = null,
-                    leading = { ColorIconBadge(it) },
                     valueText = stringResource(if (uiConfig.defaultLoadLive) R.string.common_live else R.string.common_vod),
                     options = listOf(
                         stringResource(R.string.common_vod),
@@ -309,7 +326,6 @@ fun SettingsPage(
                 SettingsOptionMenuRow(
                     title = stringResource(it.titleRes),
                     iconRes = null,
-                    leading = { ColorIconBadge(it) },
                     valueText = stringResource(
                         R.string.settings_history_limit_value,
                         HistoryHelper.getHisNum(SearchSettingsState.config.historyNumIndex),
@@ -482,25 +498,6 @@ private fun entry(
     content: @Composable (SettingsEntry) -> Unit,
 ) = SettingsEntry(titleRes, keywords, icon, color, content)
 
-/** 彩色圆角图标徽章：每项一个颜色，照参考视频。 */
-@Composable
-private fun ColorIconBadge(e: SettingsEntry) {
-    Box(
-        modifier = Modifier
-            .size(36.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(e.color),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = e.icon,
-            contentDescription = null,
-            tint = Color.White,
-            modifier = Modifier.size(20.dp),
-        )
-    }
-}
-
 @Composable
 private fun ColorSettingsRow(
     e: SettingsEntry,
@@ -510,7 +507,6 @@ private fun ColorSettingsRow(
     SettingsRow(
         title = stringResource(e.titleRes),
         valueText = valueText,
-        leading = { ColorIconBadge(e) },
         onClick = onClick,
     )
 }

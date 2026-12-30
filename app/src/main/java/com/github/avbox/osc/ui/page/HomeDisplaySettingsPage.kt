@@ -183,7 +183,6 @@ fun HomeDisplaySettingsScreen(onNavigateBack: () -> Unit) {
                 SettingsCard(SettingsCardPosition.MIDDLE) {
                     SettingsOptionMenuRow(
                         title = stringResource(R.string.tmdb_poster_style),
-                        leadingIconRes = R.drawable.ic_config_poster_style,
                         valueText = stringResource(posterStyle.labelRes()),
                         options = TmdbPosterStyle.entries.map { stringResource(it.labelRes()) },
                         selectedIndex = posterStyle.ordinal,

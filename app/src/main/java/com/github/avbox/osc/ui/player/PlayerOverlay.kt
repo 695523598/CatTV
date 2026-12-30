@@ -49,6 +49,14 @@ import com.github.avbox.osc.player.state.PlayerUiState
 import com.github.avbox.osc.ui.components.AgeRatingCornerBadge
 import com.github.avbox.osc.util.AppLog
 import com.github.avbox.osc.util.HomeSettings
+import com.github.avbox.osc.util.PlaybackPrefs
+import com.github.avbox.osc.util.TmdbImages
+import com.github.avbox.osc.api.TmdbPoster
+import coil3.compose.AsyncImage
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.layout.ContentScale
 import com.github.avbox.osc.player.gesture.VideoGestureHandler
 import com.github.avbox.osc.player.gesture.VideoGestureSession
 import kotlin.math.roundToInt
@@ -67,6 +75,7 @@ fun PlayerOverlay(
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
+            .behaviorSwipeLayer(state, actions)
             .videoGestureLayer(
                 handler = gestureHandler,
                 sessionProvider = { size, downY ->
@@ -101,6 +110,45 @@ fun PlayerOverlay(
                     .windowInsetsPadding(WindowInsets.safeDrawing)
                     .padding(start = playerEdgePadding(), end = playerEdgePadding(), top = 76.dp),
             )
+        }
+        // 播放时常显时间：控制栏收起后右上角仍显示时钟（顶栏那份随控制栏走）
+        if (PlaybackPrefs.alwaysShowTime && !state.controlsVisible && !state.previewMode &&
+            state.sysTime.isNotBlank()
+        ) {
+            Text(
+                text = state.sysTime,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(end = playerEdgePadding(), top = 12.dp)
+                    .background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            )
+        }
+        // TMDB 艺术字常驻：控制栏收起后左上角仍显示片名艺术字（只读缓存，无艺术字不显示）
+        if (PlaybackPrefs.logoResident && !state.controlsVisible && !state.previewMode) {
+            val vod = state.sessionVod
+            val logoPath = remember(state.title, vod?.year, vod?.en) {
+                TmdbPoster.cachedLogo(state.title, vod?.year ?: 0, vod?.en)
+            }
+            if (!logoPath.isNullOrBlank()) {
+                AsyncImage(
+                    model = TmdbImages.logoUrl(logoPath),
+                    contentDescription = state.title,
+                    contentScale = ContentScale.Fit,
+                    alignment = Alignment.CenterStart,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .padding(start = playerEdgePadding(), top = 12.dp)
+                        .height(36.dp)
+                        .widthIn(max = 180.dp),
+                )
+            }
         }
         PlayerSlideVisibility(
             visible = state.controlsVisible,
@@ -386,4 +434,51 @@ internal fun playerIconBox(availableWidth: Dp): Dp {
         playerDim(R.dimen.vs_70),
         (availableWidth - gap * (PILL_MAX_ICONS + 1)) / PILL_MAX_ICONS,
     ).coerceAtLeast(1.dp)
+}
+
+/**
+ * 播放行为竖滑手势（Initial 通道观察，不消费事件、不抢原有亮度/音量/进度手势）：
+ * - 短剧模式（竖屏全屏）：上滑下一集、下滑上一集，优先于下滑全屏；
+ * - 下滑全屏播放（小窗）：任意区域下滑进全屏。
+ * 竖直位移过阈值且竖直占优才触发，每次触摸只触发一次；面板打开时不触发。
+ */
+private fun Modifier.behaviorSwipeLayer(
+    state: PlayerUiState,
+    actions: PlayerActions,
+): Modifier = this.pointerInput(state.previewMode) {
+    val thresholdPx = 110.dp.toPx()
+    awaitPointerEventScope {
+        while (true) {
+            val downEvent = awaitPointerEvent(PointerEventPass.Initial)
+            val down = downEvent.changes.firstOrNull { it.pressed } ?: continue
+            val startX = down.position.x
+            val startY = down.position.y
+            var fired = false
+            var tracking = true
+            while (tracking) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == down.id }
+                if (change == null || !change.pressed) {
+                    tracking = false
+                    break
+                }
+                if (fired || state.overlayPanelOpen) continue
+                val dx = change.position.x - startX
+                val dy = change.position.y - startY
+                if (kotlin.math.abs(dy) < thresholdPx) continue
+                if (kotlin.math.abs(dy) < kotlin.math.abs(dx) * 1.5f) continue
+                val portrait = size.height > size.width
+                when {
+                    PlaybackPrefs.shortDramaMode && !state.previewMode && portrait -> {
+                        fired = true
+                        if (dy < 0) actions.onNextClicked() else actions.onPreClicked()
+                    }
+                    PlaybackPrefs.swipeDownFullscreen && state.previewMode && dy > 0 -> {
+                        fired = true
+                        PlaybackPrefs.onRequestFullscreen?.invoke()
+                    }
+                }
+            }
+        }
+    }
 }

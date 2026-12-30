@@ -273,10 +273,27 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
         sortViewModel.getSort(loadingSourceKey, HomeSettings.layout == HomeSettings.HomeLayout.Horizontal)
     }
 
-    private fun onHomeLoadTimeout() {
+    private fun onHomeLoadTimeout(graceExpired: Boolean = false) {
         val recLoading = _rec.value.state == PartitionState.Loading
         val partitionLoading = _partitions.value.any { it.state == PartitionState.Loading }
         if (!recLoading && !partitionLoading && !_pageLoading.value) return
+        // 两段式看门狗：15 秒先停全屏转圈让已加载栏目（历史/平台/榜单）
+        // 露出来；Boot 已就绪、源站分类/分区还在加载或自动重试中时
+        // （getSort 单次期限 15 秒、失败自动重试一次，最长约 30 秒），
+        // 不立刻判失败挂「加载失败」行，宽限再 15 秒，仍没回来才判失败。
+        // Boot 本身没就绪（配置卡住）不宽限，15 秒照常出失败态。
+        if (!graceExpired && bootReady.value &&
+            (recLoading || partitionLoading || !sortsLoaded.value)
+        ) {
+            _pageLoading.value = false
+            val gen = loadGeneration
+            watchdogJob?.cancel()
+            watchdogJob = scope.launch {
+                delay(15_000)
+                if (gen == loadGeneration) onHomeLoadTimeout(graceExpired = true)
+            }
+            return
+        }
         // 分类一直没回来（getSort 不发射/Boot 不 Ready）：明确失败态+重试入口
         if (!sortsLoaded.value) {
             _sortLoadFailed.value = true
@@ -421,6 +438,9 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
             return
         }
         _sorts.value = visible
+        // 分类成功回来（含看门狗判失败后自动重试迟到成功）：清失败行，
+        // 否则分区都出来了顶部还挂一行「加载失败，请检查网络」。
+        _sortLoadFailed.value = false
         val vertical = HomeSettings.layout == HomeSettings.HomeLayout.Vertical
         val active = _activeSortId.value?.takeIf { id -> visible.any { it.id == id } } ?: visible.firstOrNull()?.id
         _activeSortId.value = active

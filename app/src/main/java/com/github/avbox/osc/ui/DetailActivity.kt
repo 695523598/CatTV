@@ -33,6 +33,8 @@ import com.github.avbox.osc.ui.theme.AVBoxTheme
 import com.github.avbox.osc.ui.theme.AppThemeState
 import com.github.avbox.osc.util.AppLog
 import com.github.avbox.osc.util.PermissionHelper
+import com.github.avbox.osc.util.PlaybackPrefs
+import android.view.OrientationEventListener
 import com.github.avbox.osc.util.SpiderStorageNotice
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.launch
@@ -50,6 +52,40 @@ class DetailActivity : BaseActivity(), PageHost {
     private var appliedFullscreen = false
     private var pendingEpisodeSync = false
     private var videoSizeWatchArmed = false
+    // 全屏跟随手机方向：手动进过全屏后武装，竖起回小窗、再横放恢复；手动退出/返回解除
+    private var followArmed = false
+    private var lastOrientationZone = 0 // 1=竖 2=横
+    private val orientationListener by lazy {
+        object : OrientationEventListener(this) {
+            override fun onOrientationChanged(orientation: Int) {
+                if (orientation == ORIENTATION_UNKNOWN) return
+                val zone = when (orientation) {
+                    in 60..120, in 240..300 -> 2
+                    in 330..359, in 0..30, in 150..210 -> 1
+                    else -> 0
+                }
+                if (zone == 0 || zone == lastOrientationZone) return
+                lastOrientationZone = zone
+                onDeviceOrientationZone(zone)
+            }
+        }
+    }
+
+    private fun onDeviceOrientationZone(zone: Int) {
+        if (isFinishing || isDestroyed) return
+        val full = vm.fullScreen.value
+        if (zone == 2 && !full) {
+            // 横放：旋转自动全屏直接进；跟随模式需先手动进过全屏（武装后）才恢复
+            if (PlaybackPrefs.rotateAutoFullscreen ||
+                (PlaybackPrefs.followOrientation && followArmed)
+            ) {
+                vm.onFullScreenToggleRequested(true, playbackFacts())
+            }
+        } else if (zone == 1 && full && PlaybackPrefs.followOrientation && followArmed) {
+            // 竖起：回详情页小窗（不停止播放，与返回键退全屏的区别）
+            vm.onFullScreenToggleRequested(false, playbackFacts())
+        }
+    }
 
     private val localSubtitlePicker = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -104,6 +140,7 @@ class DetailActivity : BaseActivity(), PageHost {
                 }
                 if (vm.exitingFullscreen.value) return
                 if (vm.fullScreen.value) {
+                    followArmed = false
                     if (container != null && container.onBackPressed()) return
                     if (DetailPlaybackPolicy.plan(DetailPlaybackEntry.ExitFullscreen).stopPlayback) {
                         container?.stopForExitFullscreen()
@@ -121,6 +158,11 @@ class DetailActivity : BaseActivity(), PageHost {
                 }
             }
         })
+        // 小窗下滑手势进全屏回调（播放 overlay 经 PlaybackPrefs 转发）
+        PlaybackPrefs.onRequestFullscreen = {
+            runOnUiThread { vm.onFullScreenToggleRequested(true, playbackFacts()) }
+        }
+        if (orientationListener.canDetectOrientation()) orientationListener.enable()
         vm.initFromIntent(intent)
         findViewById<androidx.compose.ui.platform.ComposeView>(R.id.compose_view).setContent {
             AVBoxTheme(manageStatusBarIcons = false) {
@@ -344,7 +386,16 @@ class DetailActivity : BaseActivity(), PageHost {
     fun applyFullscreen(full: Boolean) {
         if (appliedFullscreen == full) return
         appliedFullscreen = full
-        requestedOrientation = orientationPolicyValue()
+        if (full && PlaybackPrefs.followOrientation) followArmed = true
+        requestedOrientation = when {
+            // 短剧模式竖屏全屏，不锁横屏
+            full && PlaybackPrefs.shortDramaMode ->
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            // 跟随/旋转自动全屏时不锁方向，靠方向监听进退全屏
+            PlaybackPrefs.followOrientation || PlaybackPrefs.rotateAutoFullscreen ->
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            else -> orientationPolicyValue()
+        }
         if (full) {
             armVideoSizeWatch()
             hideSysBar()
@@ -382,6 +433,10 @@ class DetailActivity : BaseActivity(), PageHost {
 
     private fun applyVideoOrientation(portraitVideo: Boolean) {
         if (!vm.fullScreen.value || portraitVideo) return
+        if (PlaybackPrefs.shortDramaMode ||
+            PlaybackPrefs.followOrientation ||
+            PlaybackPrefs.rotateAutoFullscreen
+        ) return
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     }
 
@@ -424,11 +479,17 @@ class DetailActivity : BaseActivity(), PageHost {
     }
 
     override fun onPause() {
-        playContainer?.hostPause()
+        // 后台播放开：切后台/锁屏不暂停（hostPause 会 pause 内核），声音继续；
+        // 关时保持原行为。回前台 hostResume 照常同步画面。
+        if (!PlaybackPrefs.backgroundPlay) {
+            playContainer?.hostPause()
+        }
         super.onPause()
     }
 
     override fun onDestroy() {
+        PlaybackPrefs.onRequestFullscreen = null
+        orientationListener.disable()
         playContainer?.cancelCastWait()
         releasePlayContainer()
         vm.destroyEngine()

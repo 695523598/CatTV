@@ -6,9 +6,14 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.isCanceled
+import androidx.compose.ui.input.pointer.changedToUpOrCanceled
+import androidx.compose.ui.input.pointer.changedToDown
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
@@ -849,13 +854,19 @@ private fun NavCustomEditor() {
     val entries = config.entries
     var selected by remember { mutableIntStateOf(0) }
     if (selected > entries.lastIndex) selected = entries.lastIndex
-    val selectedEntry = entries[selected]
+
+    // 拖动中的本地顺序：松手才写回 NavCustomState 保存，拖动过程邻居靠它让位
+    var order by remember { mutableStateOf(entries) }
+    var dragging by remember { mutableStateOf<NavEntry?>(null) }
+    if (dragging == null && order != entries) order = entries
+    val selectedEntry = order[selected.coerceIn(0, order.lastIndex)]
 
     fun move(from: Int, to: Int) {
-        if (to !in entries.indices || from == to) return
-        val next = entries.toMutableList()
+        if (to !in order.indices || from == to) return
+        val next = order.toMutableList()
         val item = next.removeAt(from)
         next.add(to, item)
+        order = next
         NavCustomState.entries = next
         selected = to
     }
@@ -874,217 +885,377 @@ private fun NavCustomEditor() {
             )
             TextButton(onClick = {
                 NavCustomState.resetEntries()
+                order = NavCustomState.entries
                 selected = 0
             }) {
                 Text(stringResource(R.string.theme_reset))
             }
         }
-        Text(
-            text = stringResource(R.string.theme_nav_custom_hint),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
 
-        // 预览条：点选位置，左右拖动排序
+        // 预览胶囊：点选位置；直接横向拖按钮实时跟手，拖过邻居中心邻居平滑让位，松手落位保存
+        val capsuleColor = if (config.barColorArgb != 0) {
+            Color(config.barColorArgb)
+        } else {
+            MaterialTheme.colorScheme.primary
+        }
+        val onCapsule = if (config.barColorArgb != 0 && NavCustomState.isLightBarColor(config.barColorArgb)) {
+            Color.Black
+        } else if (config.barColorArgb != 0) {
+            Color.White
+        } else {
+            MaterialTheme.colorScheme.onPrimary
+        }
         Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(32.dp),
+            color = capsuleColor,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Row(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(config.iconSpacingDp.dp),
             ) {
-                entries.forEachIndexed { index, entry ->
-                    var dragX by remember(entry) { mutableFloatStateOf(0f) }
-                    val isSelected = index == selected
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                val itemWidthPx = with(density) { maxWidth.toPx() } / order.size.coerceAtLeast(1)
+                val itemWidthDp = maxWidth / order.size.coerceAtLeast(1)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(58.dp),
+                ) {
+                    order.forEachIndexed { index, entry ->
+                        key(entry) {
+                            var dragTotal by remember { mutableFloatStateOf(0f) }
+                            var dragStartIndex by remember { mutableIntStateOf(index) }
+                            val isDragging = dragging == entry
+                            val isSelected = index == selected || isDragging
+                            // 非拖动项：目标槽位变化时平滑滑动让位；拖动项：位移=手指位移实时跟手
+                            val slotX by androidx.compose.animation.core.animateFloatAsState(
+                                targetValue = index * itemWidthPx,
+                                animationSpec = androidx.compose.animation.core.tween(220),
+                                label = "navSlotX",
+                            )
+                            val visualX = if (isDragging) {
+                                (dragStartIndex * itemWidthPx + dragTotal)
+                                    .coerceIn(0f, (order.size - 1) * itemWidthPx)
+                            } else {
+                                slotX
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .width(itemWidthDp)
+                                    .height(58.dp)
+                                    .offset { IntOffset(visualX.roundToInt(), 0) }
+                                    .zIndex(if (isDragging) 1f else 0f)
+                                    .graphicsLayer {
+                                        if (isDragging) {
+                                            scaleX = 1.06f
+                                            scaleY = 1.06f
+                                            shadowElevation = 12f
+                                        }
+                                    }
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .background(
+                                        if (isSelected) {
+                                            onCapsule.copy(alpha = 0.28f)
+                                        } else {
+                                            Color.Transparent
+                                        }
+                                    )
+                                    .clickable { selected = order.indexOf(entry) }
+                                    .pointerInput(entry, itemWidthPx) {
+                                        // 自定义手势：横向一动就跟手（不等长按），纵向为主则放行页面滚动
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val down = awaitPointerEvent(
+                                                    androidx.compose.ui.input.pointer.PointerEventPass.Initial,
+                                                ).changes.firstOrNull { it.changedToDown() }
+                                                    ?: continue
+                                                var totalX = 0f
+                                                var totalY = 0f
+                                                var active = false
+                                                var cancelled = false
+                                                while (true) {
+                                                    val event = awaitPointerEvent(
+                                                        androidx.compose.ui.input.pointer.PointerEventPass.Initial,
+                                                    )
+                                                    val change = event.changes
+                                                        .firstOrNull { it.id == down.id } ?: break
+                                                    if (change.changedToUpOrCanceled()) {
+                                                        cancelled = change.isCanceled
+                                                        break
+                                                    }
+                                                    val delta = change.positionChange()
+                                                    totalX += delta.x
+                                                    totalY += delta.y
+                                                    if (!active) {
+                                                        if (kotlin.math.abs(totalY) > kotlin.math.abs(totalX) &&
+                                                            kotlin.math.abs(totalY) > viewConfiguration.touchSlop
+                                                        ) {
+                                                            // 纵向滚动意图：不抢手势
+                                                            break
+                                                        }
+                                                        if (kotlin.math.abs(totalX) > viewConfiguration.touchSlop / 2f &&
+                                                            kotlin.math.abs(totalX) >= kotlin.math.abs(totalY)
+                                                        ) {
+                                                            active = true
+                                                            dragStartIndex = order.indexOf(entry)
+                                                            dragTotal = totalX
+                                                            dragging = entry
+                                                            selected = dragStartIndex
+                                                        }
+                                                    }
+                                                    if (active) {
+                                                        change.consume()
+                                                        dragTotal = totalX
+                                                        // 拖过邻居中心：本地顺序互换，邻居动画让位
+                                                        val center = dragStartIndex * itemWidthPx +
+                                                            dragTotal + itemWidthPx / 2f
+                                                        val target = (center / itemWidthPx).toInt()
+                                                            .coerceIn(0, order.lastIndex)
+                                                        val current = order.indexOf(entry)
+                                                        if (target != current) {
+                                                            val next = order.toMutableList()
+                                                            next.removeAt(current)
+                                                            next.add(target, entry)
+                                                            order = next
+                                                            selected = target
+                                                        }
+                                                    }
+                                                }
+                                                if (active) {
+                                                    // 松手落位保存（取消也按当前顺序保存，避免顺序丢失）
+                                                    NavCustomState.entries = order
+                                                    selected = order.indexOf(entry)
+                                                    dragging = null
+                                                    dragTotal = 0f
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .padding(vertical = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    painter = painterResource(entry.iconRes()),
+                                    contentDescription = stringResource(entry.labelRes()),
+                                    tint = if (config.labelColorArgb != 0) {
+                                        Color(config.labelColorArgb)
+                                    } else {
+                                        onCapsule
+                                    },
+                                    modifier = Modifier.size((24f * config.navIconPct / 100f).dp),
+                                )
+                                Text(
+                                    text = stringResource(entry.labelRes()),
+                                    fontSize = config.labelFontSp.sp,
+                                    fontWeight = if (config.labelBold) {
+                                        FontWeight.Bold
+                                    } else {
+                                        FontWeight.Normal
+                                    },
+                                    color = if (config.labelColorArgb != 0) {
+                                        Color(config.labelColorArgb)
+                                    } else {
+                                        onCapsule
+                                    },
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = stringResource(R.string.theme_nav_replace, selected + 1),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = {
+                    val next = order - selectedEntry
+                    order = next
+                    NavCustomState.entries = next
+                    selected = (selected - 1).coerceAtLeast(0)
+                },
+                enabled = order.size > NavCustomState.MIN_ENTRIES &&
+                    selectedEntry != NavEntry.SETTINGS,
+            ) { Text(stringResource(R.string.theme_nav_remove)) }
+            val missing = NavEntry.entries.firstOrNull { it !in order }
+            TextButton(
+                onClick = {
+                    if (missing != null) {
+                        val next = order + missing
+                        order = next
+                        NavCustomState.entries = next
+                        selected = next.lastIndex
+                    }
+                },
+                enabled = missing != null && order.size < NavCustomState.MAX_ENTRIES,
+            ) { Text(stringResource(R.string.theme_nav_add)) }
+        }
+        Spacer(Modifier.height(8.dp))
+
+        // 功能格子 3 列：现有全部可添加入口（首页/厂牌/记录/我的/直播/追剧）
+        NavEntry.entries.chunked(3).forEach { rowEntries ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                rowEntries.forEach { entry ->
+                    val cellSelected = entry == selectedEntry
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .offset { IntOffset(dragX.roundToInt(), 0) }
-                            .clip(RoundedCornerShape(20.dp))
+                            .height(74.dp)
+                            .clip(RoundedCornerShape(16.dp))
                             .background(
-                                if (isSelected) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                                if (cellSelected) {
+                                    MaterialTheme.colorScheme.primary
                                 } else {
-                                    Color.Transparent
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
                                 }
                             )
-                            .clickable { selected = index }
-                            .pointerInput(entry, entries) {
-                                detectHorizontalDragGestures(
-                                    onDragEnd = { dragX = 0f },
-                                    onDragCancel = { dragX = 0f },
-                                ) { change, dragAmount ->
-                                    change.consume()
-                                    dragX += dragAmount
-                                    val step = 56f
-                                    if (dragX > step && index < entries.lastIndex) {
-                                        dragX = 0f
-                                        move(index, index + 1)
-                                    } else if (dragX < -step && index > 0) {
-                                        dragX = 0f
-                                        move(index, index - 1)
-                                    }
+                            .clickable {
+                                val existing = order.indexOf(entry)
+                                val next = order.toMutableList()
+                                if (existing >= 0) {
+                                    // 已显示：与当前位置互换
+                                    next[existing] = selectedEntry
+                                    next[selected] = entry
+                                } else {
+                                    next[selected] = entry
                                 }
+                                order = next
+                                NavCustomState.entries = next
                             }
-                            .padding(vertical = 6.dp),
+                            .padding(vertical = 10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
                     ) {
                         Icon(
                             painter = painterResource(entry.iconRes()),
                             contentDescription = stringResource(entry.labelRes()),
-                            tint = if (config.labelColorArgb != 0) {
-                                Color(config.labelColorArgb)
-                            } else if (isSelected) {
-                                MaterialTheme.colorScheme.primary
+                            tint = if (cellSelected) {
+                                MaterialTheme.colorScheme.onPrimary
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },
-                            modifier = Modifier.size((24f * config.navIconPct / 100f).dp),
+                            modifier = Modifier.size(26.dp),
                         )
+                        Spacer(Modifier.height(4.dp))
                         Text(
                             text = stringResource(entry.labelRes()),
-                            fontSize = config.labelFontSp.sp,
-                            fontWeight = if (config.labelBold) {
-                                FontWeight.Bold
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (cellSelected) {
+                                MaterialTheme.colorScheme.onPrimary
                             } else {
-                                FontWeight.Normal
-                            },
-                            color = if (config.labelColorArgb != 0) {
-                                Color(config.labelColorArgb)
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
+                                MaterialTheme.colorScheme.onSurface
                             },
                             maxLines = 1,
                         )
                     }
                 }
+                // 不满 3 个时补空位保持格子等宽
+                repeat(3 - rowEntries.size) { Spacer(Modifier.weight(1f)) }
             }
+            Spacer(Modifier.height(10.dp))
         }
-        Spacer(Modifier.height(12.dp))
 
         Text(
-            text = stringResource(R.string.theme_nav_replace, selected + 1),
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurface,
+            text = stringResource(R.string.theme_nav_custom_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Spacer(Modifier.height(8.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            NavEntry.entries.forEach { entry ->
-                FilterChip(
-                    selected = entry == selectedEntry,
-                    onClick = {
-                        val existing = entries.indexOf(entry)
-                        val next = entries.toMutableList()
-                        if (existing >= 0) {
-                            // 已显示：与当前位置互换
-                            next[existing] = selectedEntry
-                            next[selected] = entry
-                        } else {
-                            next[selected] = entry
-                        }
-                        NavCustomState.entries = next
-                    },
-                    label = { Text(stringResource(entry.labelRes())) },
-                    colors = MaterialTheme.colorScheme.filterChipColors(),
-                )
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Spacer(Modifier.height(6.dp))
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(
                 onClick = { move(selected, selected - 1) },
                 enabled = selected > 0,
-            ) { Text(stringResource(R.string.theme_nav_move_left)) }
+            ) { Text("← " + stringResource(R.string.theme_nav_move_left)) }
             TextButton(
                 onClick = { move(selected, selected + 1) },
-                enabled = selected < entries.lastIndex,
-            ) { Text(stringResource(R.string.theme_nav_move_right)) }
-            TextButton(
-                onClick = {
-                    NavCustomState.entries = entries - selectedEntry
-                    selected = (selected - 1).coerceAtLeast(0)
-                },
-                enabled = entries.size > NavCustomState.MIN_ENTRIES &&
-                    selectedEntry != NavEntry.SETTINGS,
-            ) { Text(stringResource(R.string.theme_nav_remove)) }
-            val missing = NavEntry.entries.firstOrNull { it !in entries }
-            TextButton(
-                onClick = {
-                    if (missing != null) {
-                        NavCustomState.entries = entries + missing
-                        selected = entries.size
-                    }
-                },
-                enabled = missing != null && entries.size < NavCustomState.MAX_ENTRIES,
-            ) { Text(stringResource(R.string.theme_nav_add)) }
+                enabled = selected < order.lastIndex,
+            ) { Text(stringResource(R.string.theme_nav_move_right) + " →") }
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = stringResource(R.string.theme_nav_bold),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.width(8.dp))
+            SettingsSwitch(
+                checked = config.labelBold,
+                onCheckedChange = { NavCustomState.labelBold = it },
+            )
         }
 
-        SettingsSwitchRow(
-            title = stringResource(R.string.theme_nav_bold),
-            checked = config.labelBold,
-            onCheckedChange = { NavCustomState.labelBold = it },
-        )
         PercentSliderRow(
             title = stringResource(R.string.theme_nav_font_size),
             value = config.labelFontSp,
             range = NavCustomState.FONT_RANGE,
-            suffix = "sp",
+            suffix = " sp",
             step = 1,
             onChange = { NavCustomState.labelFontSp = it },
         )
+
+        // 颜色圆点：A 自动 / 白 / 黑 / 蓝 / 绿 / 粉 / 橙
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text(
-                text = stringResource(R.string.theme_nav_label_color),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
-            )
             val dots = listOf(
                 0,
-                0xFFD02020.toInt(),
-                0xFFE07A00.toInt(),
-                0xFF208040.toInt(),
-                0xFF1B6EF3.toInt(),
-                0xFF6750A4.toInt(),
-                0xFFB04080.toInt(),
                 0xFFFFFFFF.toInt(),
+                0xFF000000.toInt(),
+                0xFF1B6EF3.toInt(),
+                0xFF2FA84F.toInt(),
+                0xFFE56B9F.toInt(),
+                0xFFE07A00.toInt(),
             )
             dots.forEach { argb ->
-                val dotColor = if (argb == 0) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    Color(argb)
-                }
+                val dotSelected = config.labelColorArgb == argb
                 Surface(
                     modifier = Modifier
-                        .padding(start = 8.dp)
-                        .size(26.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
                         .clickable { NavCustomState.labelColorArgb = argb },
                     shape = CircleShape,
-                    color = dotColor,
+                    color = if (argb == 0) {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    } else {
+                        Color(argb)
+                    },
                     border = BorderStroke(
-                        width = if (config.labelColorArgb == argb) 2.dp else 1.dp,
-                        color = if (config.labelColorArgb == argb) {
-                            MaterialTheme.colorScheme.onSurface
+                        width = if (dotSelected) 2.dp else 1.dp,
+                        color = if (dotSelected) {
+                            MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.outline
                         },
                     ),
-                ) {}
+                ) {
+                    if (argb == 0) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "A",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

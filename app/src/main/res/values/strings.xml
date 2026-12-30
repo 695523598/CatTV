@@ -465,8 +465,8 @@
     <string name="theme_distortion">扭曲效果</string>
     <string name="theme_translucency">通透度</string>
     <string name="theme_dispersion">边缘色散</string>
-    <string name="theme_nav_custom">首页导航</string>
-    <string name="theme_nav_custom_hint">左右拖动预览条排序，可显示 1~5 个按钮。点上方位置，再选下方功能；已显示的会自动互换。「我的」不可移除，免得进不去设置。</string>
+    <string name="theme_nav_custom">首页导航 · 左右拖动排序</string>
+    <string name="theme_nav_custom_hint">可显示 1-5 个按钮。点上方位置，再选下方功能。已显示的按钮会互换。直接左右拖动上方按钮排序。「我的」不可移除。</string>
     <string name="theme_nav_replace">更换第 %1$d 个按钮</string>
     <string name="theme_nav_remove">移除</string>
     <string name="theme_nav_add">添加</string>
@@ -717,6 +717,22 @@
     <string name="settings_danmu_api">弹幕 API</string>
     <string name="settings_danmu_api_builtin">内置默认</string>
     <string name="settings_long_press_speed">长按倍速</string>
+    <string name="settings_always_show_time">播放时常显时间</string>
+    <string name="settings_always_show_time_subtitle">控制栏收起后，仍在右上角显示当前时间</string>
+    <string name="settings_logo_resident">TMDB 艺术字常驻</string>
+    <string name="settings_logo_resident_subtitle">有片名艺术字时，收起控制栏后仍显示在所选位置</string>
+    <string name="settings_direct_fullscreen">点击播放直接全屏</string>
+    <string name="settings_direct_fullscreen_subtitle">关闭后，详情页播放按钮使用小窗。点击下方选集始终使用小窗。</string>
+    <string name="settings_follow_orientation">全屏跟随手机方向</string>
+    <string name="settings_follow_orientation_subtitle">横屏全屏播放时，竖起手机回到详情页小窗，再横放恢复全屏</string>
+    <string name="settings_swipe_down_fullscreen">下滑全屏播放</string>
+    <string name="settings_swipe_down_fullscreen_subtitle">小窗播放页任意区域向下滑动进入全屏</string>
+    <string name="settings_rotate_auto_fullscreen">旋转自动全屏</string>
+    <string name="settings_rotate_auto_fullscreen_subtitle">详情页小窗播放时，横放手机自动展开全屏</string>
+    <string name="settings_short_drama_mode">短剧模式</string>
+    <string name="settings_short_drama_mode_subtitle">竖屏全屏隐藏控件，上滑下一集、下滑上一集，轻点显示操作</string>
+    <string name="settings_background_play">后台播放</string>
+    <string name="settings_background_play_subtitle">切到后台或锁屏后继续播放声音</string>
     <string name="settings_buffer_time">缓冲时间</string>
     <string name="settings_search_threads">搜索线程</string>
 
@@ -872,6 +888,8 @@
     <string name="config_cat_js">JS</string>
     <string name="config_cat_cat">猫源</string>
     <string name="config_speed_test">测速</string>
+    <string name="config_manage_sources">批量管理接口</string>
+    <string name="mdblist_api_key_desc">评分栏无需设置即可显示 TMDB 和豆瓣评分。登录 mdblist.com，在 Preferences 里免费申请 API Key 并填在这里，还可显示 Trakt、IMDb、烂番茄、爆米花和 Metacritic 评分。具体以影片可用数据为准。API Key 只保存在本机。</string>
     <string name="config_measuring">测速中…</string>
     <string name="config_latency_ms">%1$d ms</string>
     <string name="config_site_count"> · %1$d 个站点</string>

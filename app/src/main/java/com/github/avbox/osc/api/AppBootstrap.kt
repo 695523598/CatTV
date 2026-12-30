@@ -121,6 +121,21 @@ object AppBootstrap {
                 }
                 var dataInitOk = offline
                 var jarInitOk = offline
+                if (offline) {
+                    // 点「取消」离线继续：先用上次成功缓存的配置进首页，
+                    // 不要空配置进首页（旧版直接 Ready，首页必然空白）。
+                    // 缓存读取不发网络、不排配置队列；没有缓存也照常进首页，
+                    // 后台刷新拉到新配置后会自动应用。
+                    try {
+                        val cacheErr = ApiConfig.get().loadConfigCacheOnly()
+                        AppLog.debugI("echo-boot-offline: cache config " + if (cacheErr == null) "applied" else "unavailable")
+                        if (cacheErr == null && !ApiConfig.get().getSpider().isNullOrEmpty()) {
+                            jarInitOk = false
+                        }
+                    } catch (th: Throwable) {
+                        AppLog.e("AppBootstrap", th)
+                    }
+                }
                 if (!dataInitOk) {
                     // 配置加载总期限 25 秒：单线程配置队列/慢滴响应挂住时
                     // 不能让 Boot 永远 Loading、首页无限黑屏转圈。
@@ -156,7 +171,9 @@ object AppBootstrap {
                     ApiConfig.get().warmSearchSpiders()
                     SearchSourcesState.refresh()
                     _state.value = Boot.Ready(generation)
-                    if (!offline && !forceFresh) {
+                    if (!forceFresh) {
+                        // 缓存优先/离线进首页后后台拉新配置，有变化自动应用，
+                        // 不让用户对着旧配置或空首页干等
                         scheduleConfigRefresh(generation)
                         scheduleLiveConfigRefresh(generation)
                     }
@@ -164,8 +181,6 @@ object AppBootstrap {
             }
         }
     }
-
-    private const val CONFIG_CACHE_TTL_MS = 12 * 60 * 60 * 1000L
 
     private const val CONFIG_REFRESH_DELAY_MS = 4_000L
 
@@ -241,12 +256,15 @@ object AppBootstrap {
     }
 
     private fun useCachedConfig(): Boolean {
+        // 缓存优先：只要有上次成功拉到的配置就先用它进首页，
+        // 不再卡 12 小时新鲜度——旧版缓存一过期就必须先联网拉配置，
+        // 网络一抽风（IPv6 路由不通等）整页卡在配置加载失败弹窗。
+        // 新配置由进首页后的后台刷新拉取并自动应用。
         val apiUrl = KV.get(KVKeys.API_URL, "")
         if (!apiUrl.startsWith("http://") && !apiUrl.startsWith("https://")) return false
         val app = App.getInstance() ?: return false
         val cache = File(app.filesDir, requireNotNull(MD5.encode(apiUrl)) { "md5 of api url failed" })
-        return cache.exists() &&
-            System.currentTimeMillis() - cache.lastModified() < CONFIG_CACHE_TTL_MS
+        return cache.exists() && cache.length() > 0
     }
 
     private suspend fun awaitLoadConfig(forceFresh: Boolean): String? {

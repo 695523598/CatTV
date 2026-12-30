@@ -195,6 +195,8 @@
             android:name=".ui.PlaySettingsActivity" />
         <activity
             android:name=".ui.PreferenceSettingsActivity" />
+        <activity
+            android:name=".ui.OpenEffectSettingsActivity" />
 
         <service
             android:name=".dlna.DLNACastService"

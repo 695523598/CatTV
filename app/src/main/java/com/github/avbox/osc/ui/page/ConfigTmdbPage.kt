@@ -25,6 +25,7 @@ import com.github.avbox.osc.api.MdbListApi
 import com.github.avbox.osc.ui.components.SettingsCard
 import com.github.avbox.osc.ui.components.SettingsCardPosition
 import com.github.avbox.osc.ui.components.SettingsGroup
+import com.github.avbox.osc.ui.components.SettingsOptionMenuRow
 import com.github.avbox.osc.ui.components.SettingsSwitchRow
 import com.github.avbox.osc.ui.components.SettingsTestButton
 import com.github.avbox.osc.ui.components.SettingsTextFieldRow
@@ -57,53 +58,21 @@ fun ConfigTmdbScreen(
         verticalArrangement = Arrangement.spacedBy(SectionSpacing),
     ) {
         SettingsGroup(title = null) {
-            SettingsCard(SettingsCardPosition.SINGLE) {
+            SettingsCard(SettingsCardPosition.FIRST) {
                 SettingsSwitchRow(
                     title = stringResource(R.string.tmdb_enable),
-                    leadingIconRes = if (state.enabled) {
-                        R.drawable.ic_config_tmdb_on
-                    } else {
-                        R.drawable.ic_config_tmdb_off
-                    },
                     checked = state.enabled,
                     onCheckedChange = actions.setEnabled,
                 )
             }
-        }
-        SettingsGroup(title = null) {
-            SettingsCard(SettingsCardPosition.FIRST) {
-                TmdbTextField(
-                    label = stringResource(R.string.tmdb_api_key),
-                    value = state.apiKey,
-                    onValueChange = actions.setApiKey,
-                    masked = true,
-                    clearable = true,
-                )
-            }
             SettingsCard(SettingsCardPosition.LAST) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = CardContentPadding, vertical = TestButtonSpacing),
-                    horizontalArrangement = Arrangement.spacedBy(TestButtonSpacing),
-                ) {
-                    SettingsTestButton(
-                        text = stringResource(
-                            if (testing == TmdbTest.Api) R.string.tmdb_test_running else R.string.tmdb_test_api,
-                        ),
-                        onClick = actions.testApi,
-                        loading = testing == TmdbTest.Api,
-                        modifier = Modifier.weight(1f),
-                    )
-                    SettingsTestButton(
-                        text = stringResource(
-                            if (testing == TmdbTest.Image) R.string.tmdb_test_running else R.string.tmdb_test_image,
-                        ),
-                        onClick = actions.testImage,
-                        loading = testing == TmdbTest.Image,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                SettingsOptionMenuRow(
+                    title = stringResource(R.string.tmdb_poster_style),
+                    valueText = stringResource(state.posterStyle.labelRes()),
+                    options = TmdbPosterStyle.entries.map { stringResource(it.labelRes()) },
+                    selectedIndex = state.posterStyle.ordinal,
+                    onSelect = { index -> actions.setPosterStyle(TmdbPosterStyle.of(index)) },
+                )
             }
         }
         // 评分状态提示：豆瓣无 key 独立显示；IMDb/TMDB/烂番茄等需要
@@ -176,6 +145,16 @@ fun ConfigTmdbScreen(
                     placeholder = stringResource(R.string.mdblist_api_key_hint),
                     masked = true,
                     clearable = true,
+                )
+                Text(
+                    text = stringResource(R.string.mdblist_api_key_desc),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(
+                        start = CardContentPadding,
+                        end = CardContentPadding,
+                        bottom = TestButtonSpacing,
+                    ),
                 )
             }
             SettingsCard(SettingsCardPosition.LAST) {
@@ -251,6 +230,72 @@ fun ConfigTmdbScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                }
+            }
+        }
+        SettingsGroup(title = null) {
+            SettingsCard(SettingsCardPosition.FIRST) {
+                TmdbTextField(
+                    label = stringResource(R.string.tmdb_api_key),
+                    value = state.apiKey,
+                    onValueChange = actions.setApiKey,
+                    masked = true,
+                    clearable = true,
+                )
+            }
+            SettingsCard(SettingsCardPosition.MIDDLE) {
+                TmdbTextField(
+                    label = stringResource(R.string.tmdb_api_base),
+                    value = state.apiBase,
+                    onValueChange = actions.setApiBase,
+                    placeholder = "https://api.tmdb.org",
+                    errorText = if (state.apiBaseError) {
+                        stringResource(R.string.tmdb_api_base_invalid)
+                    } else {
+                        null
+                    },
+                    clearable = true,
+                    onFocusLost = actions.commitApiBase,
+                )
+            }
+            SettingsCard(SettingsCardPosition.MIDDLE) {
+                TmdbTextField(
+                    label = stringResource(R.string.tmdb_image_base),
+                    value = state.imageBase,
+                    onValueChange = actions.setImageBase,
+                    placeholder = "https://images.tmdb.org/t/p",
+                    errorText = if (state.imageBaseError) {
+                        stringResource(R.string.tmdb_api_base_invalid)
+                    } else {
+                        null
+                    },
+                    clearable = true,
+                    onFocusLost = actions.commitImageBase,
+                )
+            }
+            SettingsCard(SettingsCardPosition.LAST) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = CardContentPadding, vertical = TestButtonSpacing),
+                    horizontalArrangement = Arrangement.spacedBy(TestButtonSpacing),
+                ) {
+                    SettingsTestButton(
+                        text = stringResource(
+                            if (testing == TmdbTest.Api) R.string.tmdb_test_running else R.string.tmdb_test_api,
+                        ),
+                        onClick = actions.testApi,
+                        loading = testing == TmdbTest.Api,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SettingsTestButton(
+                        text = stringResource(
+                            if (testing == TmdbTest.Image) R.string.tmdb_test_running else R.string.tmdb_test_image,
+                        ),
+                        onClick = actions.testImage,
+                        loading = testing == TmdbTest.Image,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }

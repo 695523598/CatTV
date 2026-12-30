@@ -21,6 +21,7 @@ import com.github.avbox.osc.util.PermissionHelper
 import com.github.avbox.osc.util.PySourcePack
 
 import java.io.File
+import java.net.InetAddress
 import java.util.ArrayList
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
@@ -49,6 +50,26 @@ class ConfigLoader(private val owner: ApiConfig) {
         })
     }
 
+    /**
+     * 只用上次成功缓存的配置进首页（离线兜底），不发网络请求。
+     * 直接在调用线程执行，不排 configLoadExecutor 的队——
+     * 前一次拉取挂住时队列被占，排队等它等于继续卡死。
+     * 返回 null 表示缓存配置已应用；"-1" 表示没有可用缓存。
+     */
+    fun loadConfigCacheOnly(): String? {
+        var result: String? = "-1"
+        runLoadConfig(true, object : ApiConfig.LoadConfigCallback {
+            override fun success() {
+                result = null
+            }
+
+            override fun error(msg: String?) {
+                result = msg ?: "-1"
+            }
+        }, cacheOnly = true)
+        return result
+    }
+
     fun cancelVodFetches() {
         cancelFetch(KIND_VOD)
         cancelFetch(KIND_REFRESH)
@@ -72,7 +93,7 @@ class ConfigLoader(private val owner: ApiConfig) {
         }
     }
 
-    private fun runLoadConfig(useCache: Boolean, callback: ApiConfig.LoadConfigCallback) {
+    private fun runLoadConfig(useCache: Boolean, callback: ApiConfig.LoadConfigCallback, cacheOnly: Boolean = false) {
         val apiUrl = guarded(callback, R.string.toast_config_parse_failed) { KV.get(KVKeys.API_URL, "") } ?: return
         if (apiUrl.isEmpty()) {
             callback.error("-1")
@@ -85,7 +106,7 @@ class ConfigLoader(private val owner: ApiConfig) {
             try {
                 val json = readConfigFile(cache)
                 if (switchApiCollectionIfNeeded(apiUrl, json)) {
-                    runLoadConfig(false, callback)
+                    runLoadConfig(cacheOnly, callback, cacheOnly)
                     return
                 }
                 clearApiLinesIfUnmatched(apiUrl)
@@ -101,6 +122,12 @@ class ConfigLoader(private val owner: ApiConfig) {
         } ?: return
         val configUrl = resolved.url
         val configKey = resolved.key
+        if (cacheOnly) {
+            // 离线兜底模式没有可用缓存（或缓存是合集且子线路无缓存）：
+            // 不发网络请求，明确告诉上层无缓存，避免弹窗后继续卡死
+            callback.error("-1")
+            return
+        }
 
         fetchConfigAsync(apiUrl, configUrl, configKey, KIND_VOD, object : ConfigFetchCallback {
             override fun success(body: String) {
@@ -112,7 +139,7 @@ class ConfigLoader(private val owner: ApiConfig) {
                 try {
                     if (switchApiCollectionIfNeeded(apiUrl, body)) {
                         FileUtils.saveCache(cache, body)
-                        runLoadConfig(false, callback)
+                        runLoadConfig(cacheOnly, callback, cacheOnly)
                         return
                     }
                     clearApiLinesIfUnmatched(apiUrl)
@@ -143,7 +170,7 @@ class ConfigLoader(private val owner: ApiConfig) {
                     try {
                         val json = readConfigFile(cache)
                         if (switchApiCollectionIfNeeded(apiUrl, json)) {
-                            runLoadConfig(false, callback)
+                            runLoadConfig(cacheOnly, callback, cacheOnly)
                             return
                         }
                         clearApiLinesIfUnmatched(apiUrl)
@@ -505,48 +532,87 @@ class ConfigLoader(private val owner: ApiConfig) {
         fun error(error: String?)
     }
 
+    /**
+     * DNS 包装：IPv4 排前面（或只要 IPv4）。
+     * 根因：自定义 DNS（DoH/hosts 映射）可能只给 IPv6 或把 v6 排最前，
+     * 用户网络/VPN 的 v6 路由不通时 OkHttp 逐个 v6 路由各等满
+     * connectTimeout，轮不到 v4 就被 callTimeout/上层期限截断，
+     * 表现为「failed to connect to /2606:4700:... after 10000ms」。
+     * 没有 v4 结果时原样返回，避免把能通的纯 v6 站点弄成解析失败。
+     */
+    private fun ipv4Dns(base: okhttp3.Dns, ipv4Only: Boolean): okhttp3.Dns = object : okhttp3.Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val all = base.lookup(hostname)
+            // 排序逻辑与全 App 共用 OkDns 助手，避免两份拷贝漂移
+            return if (ipv4Only) com.github.catvod.net.OkDns.ipv4Only(all)
+                   else com.github.catvod.net.OkDns.ipv4First(all)
+        }
+    }
+
     private fun fetchConfigAsync(apiUrl: String, requestUrl: String, configKey: String?, kind: String, callback: ConfigFetchCallback) {
         configLoadExecutor.execute(Runnable {
             var result = ""
             var error: String? = ""
-            var response: okhttp3.Response? = null
-            var call: okhttp3.Call? = null
-            try {
-                val request = okhttp3.Request.Builder()
-                        .url(requestUrl)
+            // 两次尝试：1) 原 DNS 但 IPv4 优先；2) 连接类失败时换系统 DNS 只要 IPv4
+            // （绕开 DoH 只给 v6 / hosts 把域名钉死在 v6 的情况，VPN fake-ip 也走系统 DNS）。
+            // HTTP 状态错误说明已经连上服务器，不重试；被取消不重试。
+            for (attempt in 1..2) {
+                var response: okhttp3.Response? = null
+                var call: okhttp3.Call? = null
+                var httpError = false
+                try {
+                    val request = okhttp3.Request.Builder()
+                            .url(requestUrl)
+                            .build()
+                    var client: okhttp3.OkHttpClient? = HttpClients.defaultClient
+                    if (client == null) client = com.github.catvod.net.OkHttp.client()
+                    val dns = if (attempt == 1) ipv4Dns(client.dns, ipv4Only = false)
+                              else ipv4Dns(okhttp3.Dns.SYSTEM, ipv4Only = true)
+                    // 配置拉取单次期限 10 秒、连接 5 秒：v6 路由不通时快速失败换路，
+                    // 两次尝试合计不超过上层 25 秒总期限；慢滴响应不占死单线程配置队列
+                    val configCall = client.newBuilder()
+                        .dns(dns)
+                        .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                        .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                        .callTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                        .retryOnConnectionFailure(true)
                         .build()
-                var client: okhttp3.OkHttpClient? = HttpClients.defaultClient
-                if (client == null) client = com.github.catvod.net.OkHttp.client()
-                // 配置拉取整调用期限 20 秒：慢滴响应不占死单线程配置队列
-                val configCall = client.newBuilder()
-                    .callTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
-                    .build()
-                    .newCall(request)
-                call = configCall
-                activeFetches[kind] = configCall
-                response = configCall.execute()
-                if (!response.isSuccessful) {
-                    error = "HTTP " + response.code
-                } else if (response.body == null) {
-                    error = "empty body"
-                } else {
-                    val bodyBytes = response.body.bytes()
-                    val declaredCharset = response.body.contentType()?.charset()?.name()
-                    val bodyText = ConfigParser.decodeConfigBytes(bodyBytes, declaredCharset)
-                    result = requireNotNull(ApiConfig.FindResult(bodyText, configKey)) { "find result failed" }
-                    val packedPy = PySourcePack.packUrl(apiUrl, result)
-                    if (packedPy != null) result = packedPy
-                    if (apiUrl.startsWith("clan")) {
-                        result = ConfigParser.clanContentFix(ConfigParser.clanToAddress(apiUrl, Supplier { ApiConfig.localFileBase() }), result)
+                        .newCall(request)
+                    call = configCall
+                    activeFetches[kind] = configCall
+                    response = configCall.execute()
+                    if (!response.isSuccessful) {
+                        error = "HTTP " + response.code
+                        httpError = true
+                    } else if (response.body == null) {
+                        error = "empty body"
+                        httpError = true
+                    } else {
+                        val bodyBytes = response.body.bytes()
+                        val declaredCharset = response.body.contentType()?.charset()?.name()
+                        val bodyText = ConfigParser.decodeConfigBytes(bodyBytes, declaredCharset)
+                        result = requireNotNull(ApiConfig.FindResult(bodyText, configKey)) { "find result failed" }
+                        val packedPy = PySourcePack.packUrl(apiUrl, result)
+                        if (packedPy != null) result = packedPy
+                        if (apiUrl.startsWith("clan")) {
+                            result = ConfigParser.clanContentFix(ConfigParser.clanToAddress(apiUrl, Supplier { ApiConfig.localFileBase() }), result)
+                        }
+                        result = ConfigParser.fixContentPath(apiUrl, result, Supplier { ApiConfig.localFileBase() })
+                        error = ""
                     }
-                    result = ConfigParser.fixContentPath(apiUrl, result, Supplier { ApiConfig.localFileBase() })
+                } catch (th: Throwable) {
+                    error = th.message
+                    if (TextUtils.isEmpty(error)) error = th.toString()
+                } finally {
+                    if (call != null && activeFetches[kind] === call) activeFetches.remove(kind)
+                    if (response != null) SpiderLoader.closeQuietly(response.body)
                 }
-            } catch (th: Throwable) {
-                error = th.message
-                if (TextUtils.isEmpty(error)) error = th.toString()
-            } finally {
-                if (call != null && activeFetches[kind] === call) activeFetches.remove(kind)
-                if (response != null) SpiderLoader.closeQuietly(response.body)
+                if (TextUtils.isEmpty(error) || httpError) break
+                if (call?.isCanceled() == true) break
+                if (attempt == 1) {
+                    AppLog.debugI("echo-config-fetch: attempt1 failed (" + error + "), retry system-dns ipv4-only")
+                    error = ""
+                }
             }
             val finalResult = result
             val finalError = error

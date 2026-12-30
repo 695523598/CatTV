@@ -130,6 +130,14 @@ internal fun OpenEffectVisual(
             OpenEffect.APERTURE -> CircleEffect(p, posterUrl, title, aperture = true)
             OpenEffect.BLINDS -> BlindsEffect(p, posterUrl, title)
             OpenEffect.STAR_GRID -> StarGridEffect(p, posterUrl, title)
+            OpenEffect.INK_WAVE -> InkWaveEffect(p, posterUrl, title)
+            OpenEffect.PARTICLE_GATHER -> ParticleGatherEffect(p, posterUrl, title)
+            OpenEffect.LIGHT_BEAM -> LightBeamEffect(p, posterUrl, title)
+            OpenEffect.DEPTH_PUSH -> DepthPushEffect(p, posterUrl, title)
+            OpenEffect.SHARD_ASSEMBLE -> ShardAssembleEffect(p, posterUrl, title)
+            OpenEffect.RIPPLE -> RippleEffect(p, posterUrl, title)
+            OpenEffect.FLAME_EDGE -> FlameEdgeEffect(p, posterUrl, title)
+            OpenEffect.STAR_VORTEX -> StarVortexEffect(p, posterUrl, title)
         }
     }
 }
@@ -540,20 +548,51 @@ private fun CatShadowEffect(p: Float, posterUrl: String?, title: String) {
             val alpha = appear * fade
             if (alpha <= 0.01f) return@Canvas
             val cx = size.width / 2f
-            val cy = size.height / 2f
-            val r = size.minDimension * (0.20f + 0.10f * easeOutCubic(p))
+            // 弹跳入场：猫头从下方弹起、过冲回落，再随尾段上浮散去
+            val bounce = easeOutBack(smoothstep(0.02f, 0.42f, p))
+            val cy = size.height * (0.5f + 0.16f * (1f - bounce) - 0.05f * smoothstep(0.68f, 1f, p))
+            val r = size.minDimension * (0.20f + 0.10f * easeOutCubic(p)) * (0.72f + 0.28f * bounce)
             val head = catHeadPath(cx, cy, r)
             drawPath(head, Color(0xFFFF9EC4), alpha = 0.16f * alpha, style = Stroke(width = r * 0.22f, join = StrokeJoin.Round))
             drawPath(head, Color(0xFF14101A), alpha = 0.55f * alpha)
             drawPath(head, Color(0xFFFFC7DC), alpha = 0.95f * alpha, style = Stroke(width = max(r * 0.035f, 2f), join = StrokeJoin.Round))
             val eyeY = cy - r * 0.08f
+            // 眨眼：中段眼睛压成弯线再睁开
+            val blink = 1f - 0.85f * sin(smoothstep(0.42f, 0.62f, p) * PI.toFloat())
             for (side in -1..1 step 2) {
-                drawCircle(
+                drawOval(
                     Color(0xFFFFE3EE),
-                    radius = r * 0.075f,
-                    center = Offset(cx + side * r * 0.36f, eyeY),
+                    topLeft = Offset(cx + side * r * 0.36f - r * 0.075f, eyeY - r * 0.075f * blink),
+                    size = Size(r * 0.15f, r * 0.15f * blink),
                     alpha = alpha,
                 )
+            }
+            // 周围星光闪烁 + 小爪印逐个浮现
+            for (i in 0 until 18) {
+                val a = hash01(i * 41 + 6) * PI.toFloat() * 2f
+                val dist = r * (1.35f + hash01(i * 53) * 1.1f)
+                val sx = cx + cos(a) * dist
+                val sy = cy + sin(a) * dist * 0.8f
+                val tw = 0.35f + 0.65f * (0.5f + 0.5f * sin(p * 11f + i * 1.9f))
+                val arm = r * 0.09f * tw
+                drawLine(Color(0xFFFFE3EE), Offset(sx - arm, sy), Offset(sx + arm, sy),
+                    strokeWidth = 1.6f, cap = StrokeCap.Round, alpha = alpha * tw)
+                drawLine(Color(0xFFFFE3EE), Offset(sx, sy - arm), Offset(sx, sy + arm),
+                    strokeWidth = 1.6f, cap = StrokeCap.Round, alpha = alpha * tw)
+            }
+            for (i in 0 until 5) {
+                val appearPaw = smoothstep(0.15f + i * 0.11f, 0.3f + i * 0.11f, p)
+                if (appearPaw <= 0f) continue
+                val px = cx + (i - 2) * r * 0.85f
+                val py = cy + r * (1.35f + (i % 2) * 0.28f)
+                val pr = r * 0.11f * appearPaw
+                drawOval(Color(0xFFFFC7DC), topLeft = Offset(px - pr, py - pr * 0.8f),
+                    size = Size(pr * 2f, pr * 1.6f), alpha = 0.8f * alpha * appearPaw)
+                for (toe in -1..1) {
+                    drawCircle(Color(0xFFFFC7DC), radius = pr * 0.42f,
+                        center = Offset(px + toe * pr * 0.95f, py - pr * 1.15f),
+                        alpha = 0.8f * alpha * appearPaw)
+                }
             }
             val nose = Path().apply {
                 moveTo(cx - r * 0.09f, cy + r * 0.22f)
@@ -872,6 +911,41 @@ private fun SoftFocusEffect(p: Float, posterUrl: String?, title: String) {
                 radius = size.maxDimension * (0.34f + p * 0.30f),
                 center = Offset(size.width / 2f, size.height * 0.44f),
             )
+            // 漂移光斑：大小不一的 bokeh 缓缓上浮横移，焦外感拉满
+            val bokehColors = listOf(Color(0xFFFFD9A8), Color(0xFFFFB7C9), Color(0xFFBFE0FF), Color.White)
+            for (i in 0 until 26) {
+                val bx = (hash01(i * 43 + 4) + p * 0.05f * (hash01(i * 59) - 0.3f)) * size.width
+                val by = (hash01(i * 67 + 8) - p * 0.10f) * size.height
+                val br = size.minDimension * (0.025f + hash01(i * 73) * 0.075f) * (0.7f + p * 0.6f)
+                drawCircle(
+                    bokehColors[i % bokehColors.size],
+                    radius = br,
+                    center = Offset(bx, by),
+                    alpha = 0.16f * glow * (0.5f + hash01(i * 83) * 0.5f),
+                )
+                drawCircle(
+                    bokehColors[i % bokehColors.size],
+                    radius = br,
+                    center = Offset(bx, by),
+                    alpha = 0.22f * glow,
+                    style = Stroke(width = 1.4f),
+                )
+            }
+            // 对焦环：自大而小收拢对焦，合焦瞬间闪一下
+            val focus = smoothstep(0.08f, 0.72f, p)
+            val focusR = size.minDimension * (0.34f - 0.20f * easeOutCubic(focus))
+            val focusAlpha = (1f - smoothstep(0.74f, 0.95f, p)) * smoothstep(0f, 0.15f, p)
+            drawCircle(
+                Color.White, radius = focusR,
+                center = Offset(size.width / 2f, size.height * 0.46f),
+                alpha = 0.55f * focusAlpha, style = Stroke(width = 2f),
+            )
+            for (k in 0 until 4) {
+                val a = k * PI.toFloat() / 2f + PI.toFloat() / 4f
+                val fx = size.width / 2f + cos(a) * focusR
+                val fy = size.height * 0.46f + sin(a) * focusR
+                drawCircle(Color.White, radius = 3f, center = Offset(fx, fy), alpha = 0.8f * focusAlpha)
+            }
         }
     }
 }
@@ -967,6 +1041,23 @@ private fun DiagonalEffect(p: Float, posterUrl: String?, title: String) {
                 end = Offset(size.width / 2f - slant + shift, size.height),
                 strokeWidth = 2.4f, alpha = edgeAlpha,
             )
+            // 斜边流光：一道亮点沿两条斜边自上而下跑
+            val runner = smoothstep(0.08f, 0.9f, p)
+            for (side in -1..1 step 2) {
+                val ex = size.width / 2f + slant - side * shift +
+                    (if (side < 0) 0f else 2f * slant)
+                val rx = ex - 2f * slant * runner
+                val ry = size.height * runner
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        listOf(Color.White.copy(alpha = 0.85f * (1f - p)), Color.Transparent),
+                        center = Offset(rx, ry),
+                        radius = size.height * 0.09f,
+                    ),
+                    radius = size.height * 0.09f,
+                    center = Offset(rx, ry),
+                )
+            }
         }
     }
 }
@@ -983,13 +1074,15 @@ private fun BlindsEffect(p: Float, posterUrl: String?, title: String) {
                 val h = rowH * (1f - easeOutCubic(local))
                 if (h <= 0f) continue
                 val top = i * rowH
+                // 交替方向横向滑出，百叶翻开更有动作
+                val slideX = (if (i % 2 == 0) 1f else -1f) * size.width * 0.16f * easeOutCubic(local)
                 drawRect(
                     brush = Brush.verticalGradient(
                         listOf(Color(0xFF23232C), Color(0xFF070709)),
                         startY = top, endY = top + h,
                     ),
-                    topLeft = Offset(0f, top),
-                    size = Size(size.width, h),
+                    topLeft = Offset(slideX - size.width * 0.08f, top),
+                    size = Size(size.width * 1.16f, h),
                     alpha = 0.96f,
                 )
                 drawLine(
@@ -1044,6 +1137,561 @@ private fun StarGridEffect(p: Float, posterUrl: String?, title: String) {
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 动态（2026-12-31 新增）：动作感强，海报遮罩以运动方式让出画面。
+// 全部 Canvas/graphicsLayer，粒子数克制，结束由 progress>=1 整层移除。
+// ---------------------------------------------------------------------------
+
+/** 墨浪翻涌：水墨系加强——墨浪前锋自左向右翻卷擦除海报，浪头带飞沫墨点。 */
+@Composable
+private fun InkWaveEffect(p: Float, posterUrl: String?, title: String) {
+    val sweep = smoothstep(0.02f, 0.86f, p)
+    val posterAlpha = 1f - smoothstep(0.78f, 1f, p)
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .alpha(posterAlpha)
+                .graphicsLayer {
+                    compositingStrategy = CompositingStrategy.Offscreen
+                    val s = 1f + p * 0.04f
+                    scaleX = s
+                    scaleY = s
+                }
+                .drawWithContent {
+                    drawContent()
+                    if (sweep <= 0f) return@drawWithContent
+                    // 浪前锋：竖直波浪边，振幅随浪头翻卷呼吸
+                    val frontX = size.width * (sweep * 1.25f - 0.12f)
+                    val amp = size.width * 0.055f * (0.7f + 0.3f * sin(p * PI.toFloat() * 3f))
+                    fun wavePath(extra: Float): Path = Path().apply {
+                        moveTo(-size.width * 0.05f, -size.height * 0.05f)
+                        val steps = 28
+                        for (i in 0..steps) {
+                            val fy = i.toFloat() / steps
+                            val y = fy * size.height * 1.1f - size.height * 0.05f
+                            val x = frontX + extra +
+                                sin((fy * 3.2f + p * 2.4f) * PI.toFloat() * 2f) * amp +
+                                sin((fy * 7.5f - p * 3.6f) * PI.toFloat() * 2f) * amp * 0.35f
+                            lineTo(x, y)
+                        }
+                        lineTo(-size.width * 0.05f, size.height * 1.05f)
+                        close()
+                    }
+                    drawPath(wavePath(size.width * 0.045f), Color.Black, alpha = 0.28f, blendMode = BlendMode.DstOut)
+                    drawPath(wavePath(size.width * 0.02f), Color.Black, alpha = 0.55f, blendMode = BlendMode.DstOut)
+                    drawPath(wavePath(0f), Color.Black, blendMode = BlendMode.DstOut)
+                },
+        ) {
+            PosterLayer(posterUrl, title, Modifier.fillMaxSize())
+        }
+        Canvas(Modifier.fillMaxSize()) {
+            val fade = 1f - smoothstep(0.74f, 1f, p)
+            if (fade <= 0.01f || sweep <= 0f) return@Canvas
+            val frontX = size.width * (sweep * 1.25f - 0.12f)
+            val amp = size.width * 0.055f * (0.7f + 0.3f * sin(p * PI.toFloat() * 3f))
+            // 浪头浓墨边
+            val crest = Path()
+            val steps = 28
+            for (i in 0..steps) {
+                val fy = i.toFloat() / steps
+                val y = fy * size.height
+                val x = frontX +
+                    sin((fy * 3.2f + p * 2.4f) * PI.toFloat() * 2f) * amp +
+                    sin((fy * 7.5f - p * 3.6f) * PI.toFloat() * 2f) * amp * 0.35f
+                if (i == 0) crest.moveTo(x, y) else crest.lineTo(x, y)
+            }
+            drawPath(crest, Color(0xFF14100C), alpha = 0.75f * fade, style = brushStroke(size.height * 0.016f))
+            drawPath(crest, Color(0xFF3A2E20), alpha = 0.35f * fade, style = brushStroke(size.height * 0.045f))
+            // 飞沫墨点：浪头前方溅出，带抛物线下落
+            for (i in 0 until 42) {
+                val seed = hash01(i * 47 + 3)
+                val fy = hash01(i * 59 + 8)
+                val born = seed * 0.8f
+                if (p < born) continue
+                val age = ((p - born) / 0.35f).coerceIn(0f, 1f)
+                val x = frontX + size.width * (0.01f + seed * 0.10f) * age
+                val y = fy * size.height - size.height * 0.05f * sin(age * PI.toFloat()) +
+                    size.height * 0.06f * age * age
+                drawCircle(
+                    Color(0xFF14100C),
+                    radius = 1.2f + hash01(i * 67) * size.height * 0.007f,
+                    center = Offset(x, y),
+                    alpha = 0.7f * fade * (1f - age * 0.6f),
+                )
+            }
+        }
+    }
+}
+
+/** 粒子汇聚：星尘自四周螺旋汇入中心成光环，随后散开让出画面。 */
+@Composable
+private fun ParticleGatherEffect(p: Float, posterUrl: String?, title: String) {
+    Box(Modifier.fillMaxSize()) {
+        PosterLayer(
+            posterUrl, title,
+            Modifier
+                .fillMaxSize()
+                .alpha(1f - smoothstep(0.35f, 0.95f, p))
+                .graphicsLayer {
+                    val s = 0.94f + easeOutCubic(p) * 0.10f
+                    scaleX = s
+                    scaleY = s
+                },
+        )
+        Canvas(Modifier.fillMaxSize()) {
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val maxR = hypot(cx, cy)
+            val gather = smoothstep(0.02f, 0.62f, p)
+            val burst = smoothstep(0.62f, 1f, p)
+            val ringR = size.minDimension * (0.30f - 0.10f * gather + 0.55f * burst)
+            val fade = (1f - smoothstep(0.8f, 1f, p)) * smoothstep(0f, 0.12f, p)
+            if (fade <= 0.01f) return@Canvas
+            drawCircle(
+                brush = Brush.radialGradient(
+                    listOf(Color(0xFFBFD8FF).copy(alpha = 0.40f * fade * gather), Color.Transparent),
+                    center = Offset(cx, cy),
+                    radius = ringR * 1.6f,
+                ),
+                radius = ringR * 1.6f,
+                center = Offset(cx, cy),
+            )
+            drawCircle(
+                Color(0xFFDCEBFF), radius = ringR, center = Offset(cx, cy),
+                alpha = 0.55f * fade * gather, style = Stroke(width = 2.2f),
+            )
+            for (i in 0 until 130) {
+                val angle0 = hash01(i * 37 + 1) * PI.toFloat() * 2f
+                val startR = maxR * (0.55f + hash01(i * 53 + 7) * 0.6f)
+                val spin = (1f - gather) * 1.9f + burst * 0.7f
+                val angle = angle0 + spin * (0.6f + hash01(i * 71) * 0.8f)
+                val r = startR * (1f - gather) + ringR * gather +
+                    burst * maxR * (0.3f + hash01(i * 83) * 0.7f)
+                val x = cx + cos(angle) * r
+                val y = cy + sin(angle) * r * 0.72f
+                val twinkle = 0.6f + 0.4f * sin(p * 9f + hash01(i * 97) * 6.28f)
+                drawCircle(
+                    if (i % 5 == 0) Color(0xFFFFD98A) else Color.White,
+                    radius = 1.1f + hash01(i * 61) * 2.4f,
+                    center = Offset(x, y),
+                    alpha = fade * twinkle * 0.95f,
+                )
+            }
+        }
+    }
+}
+
+/** 光束揭幕：斜光束自左向右扫过，光到之处幕布打开，带光晕与尘埃。 */
+@Composable
+private fun LightBeamEffect(p: Float, posterUrl: String?, title: String) {
+    Box(Modifier.fillMaxSize()) {
+        PosterLayer(posterUrl, title, Modifier.fillMaxSize().alpha(1f - smoothstep(0.55f, 1f, p)))
+        Canvas(Modifier.fillMaxSize()) {
+            val sweep = easeOutCubic(smoothstep(0.02f, 0.92f, p))
+            val beamX = size.width * (sweep * 1.45f - 0.22f)
+            val slant = size.width * 0.20f
+            // 光束右侧仍是暗幕，左侧已揭开
+            val curtain = Path().apply {
+                moveTo(beamX + slant, -size.height * 0.05f)
+                lineTo(size.width * 1.05f, -size.height * 0.05f)
+                lineTo(size.width * 1.05f, size.height * 1.05f)
+                lineTo(beamX - slant, size.height * 1.05f)
+                close()
+            }
+            drawPath(
+                curtain,
+                brush = Brush.horizontalGradient(
+                    listOf(Color(0xFF101016), Color(0xFF050507)),
+                    startX = beamX, endX = size.width,
+                ),
+                alpha = 0.96f * (1f - smoothstep(0.88f, 1f, p)),
+            )
+            val fade = sin(min(p * 1.25f, 1f) * PI.toFloat())
+            if (fade <= 0.01f) return@Canvas
+            // 光束本体：宽光晕 + 窄亮芯
+            drawLine(
+                Color(0xFFFFE9B8),
+                start = Offset(beamX + slant, -size.height * 0.05f),
+                end = Offset(beamX - slant, size.height * 1.05f),
+                strokeWidth = size.width * 0.075f, cap = StrokeCap.Round, alpha = 0.30f * fade,
+            )
+            drawLine(
+                Color.White,
+                start = Offset(beamX + slant, -size.height * 0.05f),
+                end = Offset(beamX - slant, size.height * 1.05f),
+                strokeWidth = size.width * 0.016f, cap = StrokeCap.Round, alpha = 0.92f * fade,
+            )
+            // 光束里的浮尘
+            for (i in 0 until 46) {
+                val fy = hash01(i * 43 + 5)
+                val off = (hash01(i * 59 + 2) - 0.5f) * size.width * 0.16f
+                val x = beamX + slant * (1f - fy * 2f) + off
+                val y = fy * size.height + sin(p * 7f + i) * 4f
+                drawCircle(
+                    Color(0xFFFFF3D6),
+                    radius = 0.9f + hash01(i * 71) * 1.8f,
+                    center = Offset(x, y),
+                    alpha = 0.75f * fade * hash01(i * 83 + 4),
+                )
+            }
+        }
+    }
+}
+
+/** 景深推镜：镜头由远及近推向海报，取景框四角外扩，中心光圈张开。 */
+@Composable
+private fun DepthPushEffect(p: Float, posterUrl: String?, title: String) {
+    Box(Modifier.fillMaxSize()) {
+        PosterLayer(
+            posterUrl, title,
+            Modifier
+                .fillMaxSize()
+                .alpha(1f - smoothstep(0.45f, 1f, p))
+                .blur(((1f - smoothstep(0.05f, 0.55f, p)) * 10f).dp)
+                .graphicsLayer {
+                    val s = 0.80f + easeOutCubic(p) * 0.48f
+                    scaleX = s
+                    scaleY = s
+                },
+        )
+        Canvas(Modifier.fillMaxSize()) {
+            val fade = 1f - smoothstep(0.72f, 1f, p)
+            if (fade <= 0.01f) return@Canvas
+            // 暗角随推镜收拢
+            drawRect(
+                brush = Brush.radialGradient(
+                    listOf(
+                        Color.Transparent,
+                        Color.Black.copy(alpha = 0.62f * fade),
+                    ),
+                    center = Offset(size.width / 2f, size.height / 2f),
+                    radius = size.maxDimension * (0.34f + easeOutCubic(p) * 0.42f),
+                ),
+            )
+            // 取景框四角：自中心向外扩
+            val grow = easeOutCubic(smoothstep(0.04f, 0.9f, p))
+            val insetX = size.width * (0.42f - 0.36f * grow)
+            val insetY = size.height * (0.40f - 0.33f * grow)
+            val armX = size.width * 0.055f
+            val armY = size.height * 0.10f
+            val corners = listOf(
+                Offset(insetX, insetY) to Offset(1f, 1f),
+                Offset(size.width - insetX, insetY) to Offset(-1f, 1f),
+                Offset(insetX, size.height - insetY) to Offset(1f, -1f),
+                Offset(size.width - insetX, size.height - insetY) to Offset(-1f, -1f),
+            )
+            corners.forEach { (corner, dir) ->
+                drawLine(
+                    Color.White, corner,
+                    Offset(corner.x + dir.x * armX, corner.y),
+                    strokeWidth = 3f, cap = StrokeCap.Round, alpha = 0.85f * fade,
+                )
+                drawLine(
+                    Color.White, corner,
+                    Offset(corner.x, corner.y + dir.y * armY),
+                    strokeWidth = 3f, cap = StrokeCap.Round, alpha = 0.85f * fade,
+                )
+            }
+            // 中心对焦圈张开
+            val focusR = size.minDimension * (0.07f + easeOutCubic(p) * 0.30f)
+            drawCircle(
+                Color.White, radius = focusR,
+                center = Offset(size.width / 2f, size.height / 2f),
+                alpha = 0.5f * fade, style = Stroke(width = 2f),
+            )
+        }
+    }
+}
+
+/** 碎片拼合：暗色碎片自中心炸开旋转飞散，海报随之拼出又让位画面。 */
+@Composable
+private fun ShardAssembleEffect(p: Float, posterUrl: String?, title: String) {
+    Box(Modifier.fillMaxSize()) {
+        PosterLayer(
+            posterUrl, title,
+            Modifier
+                .fillMaxSize()
+                .alpha(1f - smoothstep(0.5f, 1f, p))
+                .graphicsLayer {
+                    val s = 1.07f - easeOutCubic(p) * 0.07f
+                    scaleX = s
+                    scaleY = s
+                },
+        )
+        Canvas(Modifier.fillMaxSize()) {
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val fly = easeOutCubic(smoothstep(0.03f, 0.95f, p))
+            val fade = 1f - smoothstep(0.7f, 1f, p)
+            if (fade <= 0.01f) return@Canvas
+            for (i in 0 until 54) {
+                val angle = hash01(i * 37 + 2) * PI.toFloat() * 2f
+                val dist = fly * hypot(cx, cy) * (0.35f + hash01(i * 53 + 6) * 0.95f)
+                val x = cx + cos(angle) * dist
+                val y = cy + sin(angle) * dist * 0.78f
+                val shardSize = size.minDimension * (0.035f + hash01(i * 67) * 0.075f) * (1f - fly * 0.45f)
+                val rot = angle + fly * (2.2f + hash01(i * 71) * 3.4f) * if (i % 2 == 0) 1f else -1f
+                val shard = Path()
+                for (k in 0 until 3) {
+                    val a = rot + k * PI.toFloat() * 2f / 3f
+                    val rr = shardSize * (0.65f + hash01(i * 83 + k * 13) * 0.6f)
+                    val px = x + cos(a) * rr
+                    val py = y + sin(a) * rr
+                    if (k == 0) shard.moveTo(px, py) else shard.lineTo(px, py)
+                }
+                shard.close()
+                val shade = 0.06f + hash01(i * 97) * 0.16f
+                drawPath(
+                    shard,
+                    Color(shade, shade, shade + 0.05f),
+                    alpha = 0.94f * fade,
+                )
+                drawPath(
+                    shard, Color.White,
+                    alpha = 0.38f * fade, style = Stroke(width = 1.3f, join = StrokeJoin.Round),
+                )
+            }
+            // 中心闪光
+            val flash = sin(min(p * 2.2f, 1f) * PI.toFloat())
+            drawCircle(
+                brush = Brush.radialGradient(
+                    listOf(Color.White.copy(alpha = 0.5f * flash * fade), Color.Transparent),
+                    center = Offset(cx, cy),
+                    radius = size.minDimension * (0.12f + p * 0.3f),
+                ),
+                radius = size.minDimension * (0.12f + p * 0.3f),
+                center = Offset(cx, cy),
+            )
+        }
+    }
+}
+
+/** 涟漪扩散：水波自中心一圈圈扩散，海报随波纹扭动淡出。 */
+@Composable
+private fun RippleEffect(p: Float, posterUrl: String?, title: String) {
+    Box(Modifier.fillMaxSize()) {
+        PosterLayer(
+            posterUrl, title,
+            Modifier
+                .fillMaxSize()
+                .alpha(1f - smoothstep(0.4f, 1f, p))
+                .graphicsLayer {
+                    val s = 1f + sin(p * PI.toFloat() * 2.2f) * 0.018f + p * 0.05f
+                    scaleX = s
+                    scaleY = s
+                },
+        )
+        Canvas(Modifier.fillMaxSize()) {
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val maxR = hypot(cx, cy)
+            val fade = 1f - smoothstep(0.78f, 1f, p)
+            if (fade <= 0.01f) return@Canvas
+            for (ring in 0 until 6) {
+                val local = ((p * 1.35f - ring * 0.13f) / 0.85f).coerceIn(0f, 1f)
+                if (local <= 0f || local >= 1f) continue
+                val r = easeOutCubic(local) * maxR * 1.05f
+                val alpha = (1f - local) * 0.75f * fade
+                // 波纹边带正弦起伏，不是死圆
+                val path = Path()
+                val steps = 64
+                for (i in 0..steps) {
+                    val a = i.toFloat() / steps * PI.toFloat() * 2f
+                    val wobble = 1f + sin(a * 7f + p * 9f + ring * 1.7f) * 0.022f
+                    val x = cx + cos(a) * r * wobble
+                    val y = cy + sin(a) * r * 0.78f * wobble
+                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                path.close()
+                drawPath(
+                    path, Color(0xFFBFE6FF),
+                    alpha = alpha * 0.45f, style = Stroke(width = size.height * 0.028f),
+                )
+                drawPath(
+                    path, Color.White,
+                    alpha = alpha, style = Stroke(width = 2.2f),
+                )
+            }
+            // 落点水花
+            val splash = sin(min(p * 2.6f, 1f) * PI.toFloat())
+            for (i in 0 until 26) {
+                val a = hash01(i * 41 + 3) * PI.toFloat() * 2f
+                val dist = size.minDimension * (0.05f + easeOutCubic(p) * 0.30f) * (0.5f + hash01(i * 53))
+                drawCircle(
+                    Color(0xFFDFF3FF),
+                    radius = 1.1f + hash01(i * 67) * 2f,
+                    center = Offset(
+                        cx + cos(a) * dist,
+                        cy + sin(a) * dist * 0.7f - size.height * 0.03f * splash,
+                    ),
+                    alpha = 0.85f * splash * fade,
+                )
+            }
+        }
+    }
+}
+
+/** 火焰燃开：火圈自中心燃开海报，边缘火舌跳动，火星上飘。 */
+@Composable
+private fun FlameEdgeEffect(p: Float, posterUrl: String?, title: String) {
+    val burn = smoothstep(0.02f, 0.88f, p)
+    val posterAlpha = 1f - smoothstep(0.8f, 1f, p)
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .alpha(posterAlpha)
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    if (burn <= 0f) return@drawWithContent
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    val maxR = hypot(cx, cy)
+                    val baseR = easeOutCubic(burn) * maxR * 1.08f
+                    val hole = Path()
+                    val steps = 72
+                    for (i in 0..steps) {
+                        val a = i.toFloat() / steps * PI.toFloat() * 2f
+                        val flicker = 1f +
+                            sin(a * 9f + p * 26f) * 0.045f +
+                            sin(a * 17f - p * 34f) * 0.03f +
+                            (hash01((i % 24) * 31 + 7) - 0.5f) * 0.05f
+                        val x = cx + cos(a) * baseR * flicker
+                        val y = cy + sin(a) * baseR * 0.82f * flicker
+                        if (i == 0) hole.moveTo(x, y) else hole.lineTo(x, y)
+                    }
+                    hole.close()
+                    drawPath(hole, Color.Black, alpha = 0.35f, blendMode = BlendMode.DstOut)
+                    // 内圈实烧（略小一圈，边缘留半透明焦痕）
+                    val inner = Path()
+                    for (i in 0..steps) {
+                        val a = i.toFloat() / steps * PI.toFloat() * 2f
+                        val flicker = 1f + sin(a * 9f + p * 26f) * 0.045f
+                        val x = cx + cos(a) * baseR * 0.94f * flicker
+                        val y = cy + sin(a) * baseR * 0.82f * 0.94f * flicker
+                        if (i == 0) inner.moveTo(x, y) else inner.lineTo(x, y)
+                    }
+                    inner.close()
+                    drawPath(inner, Color.Black, blendMode = BlendMode.DstOut)
+                },
+        ) {
+            PosterLayer(posterUrl, title, Modifier.fillMaxSize())
+        }
+        Canvas(Modifier.fillMaxSize()) {
+            val fade = 1f - smoothstep(0.76f, 1f, p)
+            if (fade <= 0.01f || burn <= 0f) return@Canvas
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val maxR = hypot(cx, cy)
+            val baseR = easeOutCubic(burn) * maxR * 1.08f
+            // 火舌边缘：三层描边（外焰橙、中焰金、内芯白）
+            val edge = Path()
+            val steps = 72
+            for (i in 0..steps) {
+                val a = i.toFloat() / steps * PI.toFloat() * 2f
+                val flicker = 1f +
+                    sin(a * 9f + p * 26f) * 0.045f +
+                    sin(a * 17f - p * 34f) * 0.03f +
+                    (hash01((i % 24) * 31 + 7) - 0.5f) * 0.05f
+                val x = cx + cos(a) * baseR * flicker
+                val y = cy + sin(a) * baseR * 0.82f * flicker
+                if (i == 0) edge.moveTo(x, y) else edge.lineTo(x, y)
+            }
+            edge.close()
+            drawPath(edge, Color(0xFFFF5A1A), alpha = 0.45f * fade, style = Stroke(width = size.height * 0.05f))
+            drawPath(edge, Color(0xFFFFB03A), alpha = 0.8f * fade, style = Stroke(width = size.height * 0.02f))
+            drawPath(edge, Color(0xFFFFF3C4), alpha = 0.95f * fade, style = Stroke(width = 2.4f))
+            // 火星上飘
+            for (i in 0 until 40) {
+                val a = hash01(i * 43 + 9) * PI.toFloat() * 2f
+                val born = hash01(i * 59 + 4) * 0.75f
+                if (p < born) continue
+                val age = ((p - born) / 0.4f).coerceIn(0f, 1f)
+                val r = baseR * (0.85f + hash01(i * 67) * 0.25f)
+                val x = cx + cos(a) * r + sin(p * 12f + i * 2.1f) * 6f
+                val y = cy + sin(a) * r * 0.82f - size.height * 0.16f * age
+                drawCircle(
+                    if (i % 3 == 0) Color(0xFFFFD98A) else Color(0xFFFF8A3A),
+                    radius = 1.1f + hash01(i * 73) * 2.2f,
+                    center = Offset(x, y),
+                    alpha = 0.9f * fade * (1f - age),
+                )
+            }
+        }
+    }
+}
+
+/** 星尘旋涡：星尘绕中心旋涡加速旋转并外扩，海报随之微旋让位。 */
+@Composable
+private fun StarVortexEffect(p: Float, posterUrl: String?, title: String) {
+    Box(Modifier.fillMaxSize()) {
+        PosterLayer(
+            posterUrl, title,
+            Modifier
+                .fillMaxSize()
+                .alpha(1f - smoothstep(0.4f, 1f, p))
+                .graphicsLayer {
+                    rotationZ = easeOutCubic(p) * 5f
+                    val s = 1f + easeOutCubic(p) * 0.22f
+                    scaleX = s
+                    scaleY = s
+                },
+        )
+        Canvas(Modifier.fillMaxSize()) {
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val maxR = hypot(cx, cy)
+            val fade = (1f - smoothstep(0.78f, 1f, p)) * smoothstep(0f, 0.1f, p)
+            if (fade <= 0.01f) return@Canvas
+            drawCircle(
+                brush = Brush.radialGradient(
+                    listOf(
+                        Color(0xFF9A7BFF).copy(alpha = 0.34f * fade * sin(p * PI.toFloat())),
+                        Color.Transparent,
+                    ),
+                    center = Offset(cx, cy),
+                    radius = size.minDimension * 0.5f,
+                ),
+                radius = size.minDimension * 0.5f,
+                center = Offset(cx, cy),
+            )
+            for (i in 0 until 140) {
+                val arm = (i % 3) * PI.toFloat() * 2f / 3f
+                val seedR = 0.05f + hash01(i * 37 + 3) * 0.95f
+                val r = seedR * maxR * (0.35f + easeOutCubic(p) * 0.95f)
+                if (r > maxR * 1.08f) continue
+                val angle = arm + seedR * 4.6f + easeOutCubic(p) * 3.4f +
+                    (hash01(i * 53) - 0.5f) * 0.35f
+                val x = cx + cos(angle) * r
+                val y = cy + sin(angle) * r * 0.74f
+                // 切线拖尾，显出旋转方向
+                val tail = 0.10f + p * 0.16f
+                val tx = cx + cos(angle - tail) * r * 0.97f
+                val ty = cy + sin(angle - tail) * r * 0.74f * 0.97f
+                val twinkle = 0.6f + 0.4f * sin(p * 10f + hash01(i * 71) * 6.28f)
+                val color = when (i % 4) {
+                    0 -> Color(0xFFFFD98A)
+                    1 -> Color(0xFFBFA8FF)
+                    else -> Color.White
+                }
+                drawLine(
+                    color, Offset(tx, ty), Offset(x, y),
+                    strokeWidth = 1f + seedR * 1.8f, cap = StrokeCap.Round,
+                    alpha = fade * twinkle * 0.55f,
+                )
+                drawCircle(
+                    color,
+                    radius = 1f + seedR * 2.1f,
+                    center = Offset(x, y),
+                    alpha = fade * twinkle,
+                )
             }
         }
     }
@@ -1119,6 +1767,12 @@ private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
     if (edge1 <= edge0) return if (x >= edge1) 1f else 0f
     val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
     return t * t * (3f - 2f * t)
+}
+
+private fun easeOutBack(x: Float): Float {
+    val t = x.coerceIn(0f, 1f) - 1f
+    val c = 1.70158f
+    return 1f + t * t * ((c + 1f) * t + c)
 }
 
 private fun easeOutCubic(x: Float): Float {

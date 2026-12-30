@@ -9,6 +9,27 @@ from abc import abstractmethod, ABCMeta
 from importlib.util import spec_from_file_location, module_from_spec
 from base.localProxy import Proxy
 
+# ---- IPv4 优先解析（2026-12-31）----
+# PY 蜘蛛源的 fetch/post/net.req 都走 Python requests + 系统解析，
+# 不经过 Java 侧 OkHttp 的 DNS。系统解析把 IPv6 排前面时，用户网络/
+# VPN 的 v6 路由不通，urllib3 逐个 v6 地址各等满连接超时，
+# homeContent 在轮到 v4 前就被上层期限截断，首页分区加载失败。
+# 这里只把 getaddrinfo 结果改成 IPv4 在前、v6 保留兜底，不删地址，
+# 纯 v6 站点不受影响。幂等：重复 import 不叠加包装。
+try:
+    import socket as _socket
+    if not getattr(_socket, "_cattv_ipv4_first", False):
+        _orig_getaddrinfo = _socket.getaddrinfo
+
+        def _ipv4_first_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+            results = _orig_getaddrinfo(host, port, family, type, proto, flags)
+            return sorted(results, key=lambda r: 0 if r[0] == _socket.AF_INET else 1)
+
+        _socket.getaddrinfo = _ipv4_first_getaddrinfo
+        _socket._cattv_ipv4_first = True
+except Exception:
+    pass
+
 class Spider(metaclass=ABCMeta):
     _instance = None
 

@@ -18,9 +18,19 @@ internal data class DetailPlaybackPlan(
 
 internal object DetailPlaybackPolicy {
 
-    fun plan(entry: DetailPlaybackEntry, resumable: Boolean = false): DetailPlaybackPlan = when (entry) {
-        DetailPlaybackEntry.PlayCapsule,
-        DetailPlaybackEntry.Episode -> DetailPlaybackPlan(startPlayback = true, enterFullScreen = true, stopPlayback = false)
+    fun plan(
+        entry: DetailPlaybackEntry,
+        resumable: Boolean = false,
+        directFullscreen: Boolean = true,
+    ): DetailPlaybackPlan = when (entry) {
+        // 点击播放直接全屏：开时播放按钮进全屏，关时小窗；选集点击始终小窗（照模板说明）
+        DetailPlaybackEntry.PlayCapsule -> DetailPlaybackPlan(
+            startPlayback = true,
+            enterFullScreen = directFullscreen,
+            stopPlayback = false,
+        )
+
+        DetailPlaybackEntry.Episode -> DetailPlaybackPlan(startPlayback = true, enterFullScreen = false, stopPlayback = false)
 
         DetailPlaybackEntry.SwitchRollback,
         DetailPlaybackEntry.MusicReturn -> DetailPlaybackPlan(startPlayback = resumable, enterFullScreen = false, stopPlayback = false)

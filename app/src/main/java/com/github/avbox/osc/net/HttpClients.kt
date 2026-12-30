@@ -297,7 +297,11 @@ object HttpClients {
                 return Collections.singletonList(InetAddress.getByName(hostname))
             } else {
                 val dns = dnsOverHttps ?: Dns.SYSTEM
-                return dns.lookup(hostname)
+                // IPv4 优先：理由见 OkDns.ipv4First。默认客户端被配置拉取、
+                // CMS 源站请求、海报图片（VodImages dnsProvider）共用，
+                // 在这里排序全受益；评分 RatingHttp 有自己的 DNS 策略
+                // （builder.dns 覆盖），不受影响。
+                return OkDns.ipv4First(dns.lookup(hostname))
             }
         }
 
@@ -331,7 +335,7 @@ object HttpClients {
                         validAddresses.add(address)
                     }
                 }
-                return validAddresses
+                return OkDns.ipv4First(validAddresses)
             } catch (e: Exception) {
                 return ArrayList()
             }

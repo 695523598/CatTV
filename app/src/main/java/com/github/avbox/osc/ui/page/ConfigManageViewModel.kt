@@ -314,6 +314,20 @@ class ConfigManageViewModel(
         closeEdit()
     }
 
+    fun enterManageMode() {
+        _manageMode.value = true
+    }
+
+    /** 关闭跟随：切到第一个独立直播源；没有直播源时提示并保持跟随。 */
+    fun unfollowLive() {
+        val first = _liveItems.value.firstOrNull()?.let { parseSubscribe(it) }
+        if (first == null) {
+            _toastEvent.value = str(R.string.config_empty_live_source)
+        } else {
+            requestSwitch(first, false)
+        }
+    }
+
     fun exitManageMode() {
         onModeChanged()
     }
