@@ -823,7 +823,7 @@ private fun TmdbSearchHit.genreText(): String =
 private fun RankRow(hit: TmdbSearchHit, rank: Int, onClick: () -> Unit) {
     // 只读已有评分缓存显示徽章小标，不为榜单逐行发请求烧额度；没缓存只显 TMDB 分
     val cachedBadges = remember(hit.mediaType, hit.id) {
-        RatingLookup.cached(hit.title, hit.originalTitle, hit.year)
+        RatingLookup.cachedForDisplay(hit.title, hit.originalTitle, hit.year)
             ?.badges.orEmpty()
             .filter { it.label != "TMDB" }
     }
@@ -2802,7 +2802,7 @@ internal fun TmdbHomeListPage(
             StudioCache.requestSemaphore.withPermit {
                 TmdbApi.DefaultTmdbClient().chartList(
                     tmdbKey(), tmdbBase(), tab.endpoint,
-                    params = tab.params,
+                    extraParams = tab.params,
                     page = targetPage,
                     defaultMediaType = tab.defaultMediaType,
                 )
@@ -3027,7 +3027,7 @@ internal suspend fun loadTmdbChartSectionHits(
         StudioCache.requestSemaphore.withPermit {
             client.chartList(
                 tmdbKey(), tmdbBase(), endpoint,
-                params = params,
+                extraParams = params,
                 page = 1,
                 defaultMediaType = defaultMediaType,
             )
@@ -3040,7 +3040,7 @@ internal suspend fun loadTmdbChartSectionHits(
             val tv = StudioCache.requestSemaphore.withPermit {
                 client.chartList(
                     tmdbKey(), tmdbBase(), "discover/tv",
-                    params = mapOf(
+                    extraParams = mapOf(
                         "with_genres" to "16",
                         "sort_by" to "popularity.desc",
                     ),
@@ -3052,7 +3052,7 @@ internal suspend fun loadTmdbChartSectionHits(
                 StudioCache.requestSemaphore.withPermit {
                     client.chartList(
                         tmdbKey(), tmdbBase(), "discover/movie",
-                        params = mapOf(
+                        extraParams = mapOf(
                             "with_genres" to "16",
                             "sort_by" to "popularity.desc",
                         ),

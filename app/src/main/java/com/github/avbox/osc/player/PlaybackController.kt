@@ -187,7 +187,7 @@ class PlaybackController {
             return
         }
         // 先推缓存（详情页查过的立刻显示），没有缓存先标记未查完不闪「未分级」
-        val cached = RatingLookup.cached(name, current?.en, current?.year ?: 0)
+        val cached = RatingLookup.cachedForDisplay(name, current?.en, current?.year ?: 0)
         if (cached != null) {
             lastAgeRating = Triple(cached.ageRating, cached.mediaType, true)
             view?.setAgeRating(cached.ageRating, cached.mediaType, true)
@@ -202,8 +202,11 @@ class PlaybackController {
             }.getOrNull() ?: return@launch
             // 切集/换片后旧结果不串进来（同片不同集 playbackKey 不同也重查，命中缓存便宜）
             if (currentSession?.playbackKey() != sessionKey) return@launch
-            lastAgeRating = Triple(result.ageRating, result.mediaType, true)
-            view?.setAgeRating(result.ageRating, result.mediaType, true)
+            // 只增不减：刷新没查到分级时保留缓存已显示的，不闪成未分级
+            val age = result.ageRating ?: cached?.ageRating
+            val media = result.mediaType ?: cached?.mediaType
+            lastAgeRating = Triple(age, media, true)
+            view?.setAgeRating(age, media, true)
         }
     }
 

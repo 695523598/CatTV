@@ -55,7 +55,7 @@ object DoubanApi {
     // 6 小时内算新鲜直接用（与 MDBList 对齐），不再每次进详情都打豆瓣
     private const val CACHE_PREFIX = "cache_douban_"
     private const val CACHE_TTL_MS = 7L * 24 * 60 * 60 * 1000
-    private const val CACHE_FRESH_MS = 6L * 60 * 60 * 1000
+    private const val CACHE_FRESH_MS = 7L * 24 * 60 * 60 * 1000 // 看过的片 7 天内直用缓存零请求
     private const val NEGATIVE_TTL_MS = 60_000L
     private const val MIN_REQUEST_INTERVAL_MS = 350L
 
@@ -96,7 +96,7 @@ object DoubanApi {
     /** 返回形如 "8.7" 的豆瓣评分，查不到/失败返回 null。不抛异常。 */
     suspend fun rating(name: String, altName: String?, year: Int): String? {
         val cacheKey = "${cacheName(name)}|$year"
-        // 新鲜缓存直用：6 小时内查过就不再打豆瓣，风控主通道先堵住
+        // 新鲜缓存直用：7 天内查过就不再打豆瓣，风控主通道先堵住
         readCachedEntry(name, year)?.takeIf {
             System.currentTimeMillis() - it.second <= CACHE_FRESH_MS
         }?.let { return it.first }

@@ -91,6 +91,33 @@ object RatingLookup {
         it.label != "豆瓣" && !(result.tmdbFallback && it.label == "TMDB")
     }
 
+    private val badgeOrder = listOf("IMDb", "TMDB", "豆瓣", "Trakt", "烂番茄", "爆米花", "MC")
+
+    /**
+     * 评分只增不减合并：新结果覆盖同来源，缺失来源保留旧值，
+     * 分级/logo/简介/媒体类型新值为空时保留旧值。
+     * 后台刷新失败/只查到一部分时，已显示的完整评分不被清掉或降级。
+     */
+    fun mergeResults(old: Result?, new: Result): Result {
+        if (old == null || old.isEmpty) return new
+        if (new.isEmpty) return old
+        val byLabel = LinkedHashMap<String, MdbListApi.Rating>()
+        old.badges.forEach { byLabel[it.label] = it }
+        new.badges.forEach { byLabel[it.label] = it }
+        val badges = byLabel.values.sortedBy {
+            badgeOrder.indexOf(it.label).takeIf { i -> i >= 0 } ?: badgeOrder.size
+        }
+        return Result(
+            badges,
+            new.ageRating ?: old.ageRating,
+            new.logoPath?.takeIf { it.isNotEmpty() } ?: old.logoPath,
+            new.overview?.takeIf { it.isNotBlank() } ?: old.overview,
+            // 合并后只要有真 TMDB 来源就不是保底；两边都是保底才仍算保底
+            new.tmdbFallback && old.tmdbFallback,
+            new.mediaType ?: old.mediaType,
+        )
+    }
+
     // 落盘缓存（7 天）：开 VPN 查过一次后，不开 VPN 打开也先显示缓存再后台刷新。
     // v2 前缀作废旧缓存；存原 key 校验，32 位 hashCode 撞键时认出不是这部片不串片。
     // v3：键改归一化主名，旧 raw 片名键作废
@@ -150,9 +177,11 @@ object RatingLookup {
         if (apiKey.isEmpty() || !hasMdbBadges(result)) return
         try {
             val key = completeKey(name, altName, apiKey)
+            // 落盘只增不减：部分结果不覆盖已存的完整结果
+            val merged = mergeResults(readComplete(name, altName, apiKey), result)
             KV.put(
                 COMPLETE_PREFIX + key.hashCode(),
-                gson.toJson(Persisted(System.currentTimeMillis(), result, key)),
+                gson.toJson(Persisted(System.currentTimeMillis(), merged, key)),
             )
         } catch (e: Exception) {
             AppLog.e("RatingLookup", e)
@@ -167,20 +196,11 @@ object RatingLookup {
         if (name.isNullOrBlank() || result.badges.isEmpty()) return
         val apiKey = KV.get(KVKeys.MDBLIST_API_KEY, "").trim()
         val key = cacheKey(name, altName, year, apiKey)
-        val old = cache[key] ?: readComplete(name, altName, apiKey)
-        val merged = if (old == null) result else {
-            val byLabel = LinkedHashMap<String, MdbListApi.Rating>()
-            old.badges.forEach { byLabel[it.label] = it }
-            result.badges.forEach { byLabel[it.label] = it }
-            Result(
-                byLabel.values.toList(),
-                result.ageRating ?: old.ageRating,
-                result.logoPath ?: old.logoPath,
-                result.overview ?: old.overview,
-                result.tmdbFallback && old.tmdbFallback,
-                result.mediaType ?: old.mediaType,
-            )
-        }
+        val old = mergeResults(
+            readComplete(name, altName, apiKey),
+            mergeResults(readPersisted(key)?.result, cache[key] ?: empty),
+        ).takeIf { !it.isEmpty }
+        val merged = mergeResults(old, result)
         cache[key] = merged
         writePersisted(key, merged, apiKey)
         writeComplete(name, altName, merged, apiKey)
@@ -189,9 +209,11 @@ object RatingLookup {
     private fun writePersisted(key: String, result: Result, apiKey: String) {
         if (!persistable(result, apiKey)) return
         try {
+            // 落盘只增不减：刷新只查到一部分时不覆盖已存的完整结果
+            val merged = mergeResults(readPersisted(key)?.result, result)
             KV.put(
                 PERSIST_PREFIX + key.hashCode(),
-                gson.toJson(Persisted(System.currentTimeMillis(), result, key)),
+                gson.toJson(Persisted(System.currentTimeMillis(), merged, key)),
             )
         } catch (e: Exception) {
             AppLog.e("RatingLookup", e)
@@ -215,24 +237,72 @@ object RatingLookup {
         return readComplete(name, altName, apiKey)?.also { cache[key] = it }
     }
 
-    /** 查评分：先看缓存，没缓存才发请求。失败/超时返回空结果，不抛异常。 */
+    /**
+     * 只为显示读缓存：不完整且重试到期也照样返回已有的，
+     * 详情页种子用这个，避免已显示的徽章因重试到期被清掉再等刷新。
+     * 是否触发重新查询由调用方照常走 lookup/自己的刷新链路。
+     */
+    fun cachedForDisplay(name: String?, altName: String?, year: Int): Result? {
+        if (name.isNullOrBlank()) return empty
+        val apiKey = KV.get(KVKeys.MDBLIST_API_KEY, "").trim()
+        val key = cacheKey(name, altName, year, apiKey)
+        val merged = mergeResults(
+            readComplete(name, altName, apiKey),
+            mergeResults(readPersisted(key)?.result, cache[key] ?: empty),
+        )
+        return merged.takeIf { !it.isEmpty }
+    }
+
+    /** 评分是否够用：核心齐全，或 MDBList 来源已有 3 个以上（缺的，多半是该片本无此来源）。
+     *  只剩 TMDB 保底/单个来源不算够用，还要补查。 */
+    private fun isSufficient(result: Result): Boolean {
+        val mdbLabels = result.badges
+            .filter { it.label != "豆瓣" && !(result.tmdbFallback && it.label == "TMDB") }
+            .map { it.label }.toSet()
+        return mdbLabels.size >= 3
+    }
+
+    /**
+     * 看过的影片评分是否在 7 天有效期内且够用：是则详情/首页直接用缓存零请求，
+     * 不再每次打开重新加载浪费网络与 MDBList 额度。过期或缺来源才补查。
+     */
+    fun hasFreshRating(name: String?, altName: String?, year: Int): Boolean {
+        if (name.isNullOrBlank()) return false
+        val apiKey = KV.get(KVKeys.MDBLIST_API_KEY, "").trim()
+        if (apiKey.isEmpty()) return false
+        val key = cacheKey(name, altName, year, apiKey)
+        val now = System.currentTimeMillis()
+        val persisted = readPersisted(key)
+        if (persisted != null && now - persisted.at <= PERSIST_TTL_MS &&
+            isSufficient(mergeResults(readComplete(name, altName, apiKey), persisted.result))
+        ) return true
+        // 完整索引在有效期内且够用同样零请求（标题变体/年份写错复用同一份）
+        val complete = readComplete(name, altName, apiKey)
+        return complete != null && isSufficient(complete)
+    }
+
+    /** 查评分：先看缓存，没缓存才发请求。失败/超时返回已有缓存，不抛异常。 */
     suspend fun lookup(name: String?, altName: String?, year: Int): Result {
         if (name.isNullOrBlank()) return empty
         val apiKey = KV.get(KVKeys.MDBLIST_API_KEY, "").trim()
         val key = cacheKey(name, altName, year, apiKey)
         cache[key]?.takeIf { !(isIncomplete(it, apiKey) && retryDue(key, it, apiKey)) }
             ?.let { return it }
-        // 有落盘缓存先返回显示，超过 6 小时在后台刷新一份新的
+        // 有落盘缓存先返回显示。够用的评分 7 天有效期内零请求直接用；
+        // 不够用（缺来源）且超过 6 小时才后台补查缺的来源，不全量重查。
         readPersisted(key)?.takeIf { persistable(it.result, apiKey) }?.let { persisted ->
-            cache[key] = persisted.result
-            if (System.currentTimeMillis() - persisted.at > REFRESH_AFTER_MS) {
+            val merged = mergeResults(readComplete(name, altName, apiKey), persisted.result)
+            cache[key] = merged
+            if (!isSufficient(merged) &&
+                System.currentTimeMillis() - persisted.at > REFRESH_AFTER_MS
+            ) {
                 val refreshing = inFlight.computeIfAbsent(key) {
                     scope.async { fetch(name, altName, year, apiKey, key) }
                 }
                 // 后台刷新完成必须移除 inFlight，否则本进程再不真刷新（泄漏）
                 refreshing.invokeOnCompletion { inFlight.remove(key, refreshing) }
             }
-            return persisted.result
+            return merged
         }
         readComplete(name, altName, apiKey)?.let {
             cache[key] = it
@@ -269,7 +339,13 @@ object RatingLookup {
         // 按来源补缺：上次结果不完整来重试时，已齐的来源直接复用不再发请求，
         // 只补缺的那路（MDBList 齐了只补豆瓣、豆瓣有了只补 MDBList 等）。
         // 上次已完整时这是 6 小时后台刷新，整包重查拿新数据，不复用。
-        val previous = cache[key]?.takeIf { isIncomplete(it, apiKey) }
+        // 上次结果无论完整与否都留作合并底：完整结果 6 小时后台刷新时
+        // 若这次失败/只查到一部分，合并后仍保留已显示的完整评分。
+        val previousAll = mergeResults(
+            readComplete(name, altName, apiKey),
+            mergeResults(readPersisted(key)?.result, cache[key] ?: empty),
+        ).takeIf { !it.isEmpty }
+        val previous = previousAll?.takeIf { isIncomplete(it, apiKey) }
         val prevMdbRatings = previous?.badges
             ?.filter { it.label != "豆瓣" && !(previous.tmdbFallback && it.label == "TMDB") }
             .orEmpty()
@@ -382,18 +458,20 @@ object RatingLookup {
                 )
             }
         }
-        // 超时不缓存，下次停稳还能重试；正常完成（含查不到）才写缓存
-        if (result == null) return empty
+        // 超时不缓存新结果，下次停稳还能重试；已有评分原样保留不闪没
+        if (result == null) return previousAll ?: empty
+        // 只增不减：这次查到的覆盖同来源，缺的来源保留上次的
+        val merged = mergeResults(previousAll, result)
         if (cache.size > 256) {
             cache.clear()
             incompleteAt.clear()
         }
-        cache[key] = result
-        writePersisted(key, result, apiKey)
-        writeComplete(name, altName, result, apiKey)
-        if (isIncomplete(result, apiKey)) incompleteAt[key] = System.currentTimeMillis()
+        cache[key] = merged
+        writePersisted(key, merged, apiKey)
+        writeComplete(name, altName, merged, apiKey)
+        if (isIncomplete(merged, apiKey)) incompleteAt[key] = System.currentTimeMillis()
         else incompleteAt.remove(key)
-        return result
+        return merged
     }
 
     /**

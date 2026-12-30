@@ -229,20 +229,42 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
         }
         val key = listOf(name, altName, year, apiKey)
         if (mdbRatingsKey == key) return
+        // 同一部片标题/年份变体再次进入：已显示的徽章留作合并底，只增不减不闪没
+        val previousKey = mdbRatingsKey
+        val sameFilm = previousKey != null &&
+            TmdbApi.normalizeForMatch(previousKey.getOrNull(0) as? String) ==
+            TmdbApi.normalizeForMatch(name) &&
+            TmdbApi.normalizeForMatch(name).isNotEmpty()
+        val displayedRatings = if (sameFilm) _mdbRatings.value else emptyList()
+        val displayedAge = if (sameFilm) _ageRating.value else null
         mdbRatingsKey = key
-        // 先显示落盘缓存（开 VPN 查过的）+ 已匹配详情的 TMDB 分保底，再后台刷新
-        val seeded = RatingLookup.cached(name, altName, year)
-        val seededRatings = seeded?.badges?.filter { it.label != "豆瓣" }.orEmpty()
+        // 先显示缓存（看过的片直接加载缓存）+ 已匹配详情的 TMDB 分保底。
+        // 用 cachedForDisplay：重试到期也不清掉已有的徽章。
+        val seeded = RatingLookup.cachedForDisplay(name, altName, year)
+        val seededRatings = MdbListApi.mergeResults(
+            MdbListApi.Result(
+                seeded?.badges?.filter { it.label != "豆瓣" }.orEmpty(), seeded?.ageRating,
+            ),
+            MdbListApi.Result(displayedRatings, displayedAge),
+        ).ratings
         val fallbackSeed = RatingLookup.tmdbBadge(
             TmdbPoster.cachedDetail(name, year, altName)?.rating ?: currentDetailRating(name, altName, year),
         )
         _mdbRatings.value = mergeTmdbFallback(seededRatings, fallbackSeed)
-        _ageRating.value = seeded?.ageRating
-        _ageMediaType.value = seeded?.mediaType
+        _ageRating.value = seeded?.ageRating ?: displayedAge
+        _ageMediaType.value = seeded?.mediaType ?: if (sameFilm) _ageMediaType.value else null
         // 种子已齐全就清掉旧提示，不残留上次的报错小字
         val seededComplete = seededRatings.isNotEmpty() &&
             !MdbListApi.missingCore(MdbListApi.Result(seededRatings, seeded?.ageRating))
         if (seededComplete) setMdbHint(null)
+        // 看过的影片完整评分在 7 天有效期内：直接用缓存零请求，
+        // 不每次打开重新加载浪费网络/额度；过期或缺来源才往下补查。
+        if (apiKey.isNotEmpty() && seededRatings.isNotEmpty() &&
+            RatingLookup.hasFreshRating(name, altName, year)
+        ) {
+            if (seededComplete) setMdbHint(null)
+            return
+        }
         // 缺什么先说清：TMDB 关/没填 TMDB key 时 MDBList 拿不到 tmdb id，
         // 填了 MDBList key 也出不来完整评分，别让用户对着 TMDB+豆瓣猜
         val tmdbEnabled = KV.get(KVKeys.TMDB_ENABLE, false)
@@ -325,8 +347,12 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
                 // MDBList 查不到/失败：保留种子与 TMDB 保底徽章，不清空
                 MdbListApi.Result(seededRatings, seeded?.ageRating, result.error)
             }
-            _mdbRatings.value = mergeTmdbFallback(merged.ratings, fallback)
-            _ageRating.value = merged.ageRating
+            // 只增不减：刷新结果与当前已显示取并集，失败/部分结果不清徽章
+            val union = MdbListApi.mergeResults(
+                merged, MdbListApi.Result(_mdbRatings.value, _ageRating.value),
+            )
+            _mdbRatings.value = mergeTmdbFallback(union.ratings, fallback)
+            _ageRating.value = union.ageRating
             // 查到的评分回写共用缓存：点同一部片其它源直接复用同一份，不各显各的
             if (merged.ratings.isNotEmpty()) {
                 RatingLookup.remember(
@@ -339,7 +365,7 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
             }
             // hint 按实际缺什么显隐：齐全清掉；缺失按分类说清缺什么、去哪补。
             // 只有 TMDB+豆瓣时点名还缺哪些来源，不让用户猜是没数据还是 key 出问题。
-            val missing = MdbListApi.missingLabels(merged)
+            val missing = MdbListApi.missingLabels(union)
             setMdbHint(
                 when {
                     missing.isEmpty() -> null
@@ -372,7 +398,7 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
             )
             // 还缺核心来源/分级就清 key，下次进页再补查，不锁死
             // （MDBList 负缓存/熔断会挡住无效重发，不烧额度）
-            if (missing.isNotEmpty() || merged.ageRating == null) {
+            if (missing.isNotEmpty() || union.ageRating == null) {
                 mdbRatingsKey = null
             }
         }
@@ -391,11 +417,18 @@ class DetailViewModel : ViewModel(), TmdbPosterCache {
         }
         val key = listOf(name, altName, year)
         if (doubanRatingKey == key) return
+        val previousDoubanKey = doubanRatingKey
+        val sameFilmDouban = previousDoubanKey != null &&
+            TmdbApi.normalizeForMatch(previousDoubanKey.getOrNull(0) as? String) ==
+            TmdbApi.normalizeForMatch(name) &&
+            TmdbApi.normalizeForMatch(name).isNotEmpty()
+        val displayedDouban = if (sameFilmDouban) _doubanRating.value else null
         doubanRatingKey = key
-        // 先显示落盘缓存，再后台刷新；已有缓存先不清提示，等结果回来再定
+        // 先显示缓存（7 天内直用，DoubanApi.rating 内部新鲜缓存零请求）
         _doubanRating.value = DoubanApi.cachedRating(name, year)
-            ?: RatingLookup.cached(name, altName, year)?.badges
+            ?: RatingLookup.cachedForDisplay(name, altName, year)?.badges
                 ?.firstOrNull { it.label == "豆瓣" }?.valueText
+            ?: displayedDouban
         if (_doubanRating.value != null) setDoubanHint(null)
         viewModelScope.launch {
             val timed = withTimeoutOrNull(25_000) {

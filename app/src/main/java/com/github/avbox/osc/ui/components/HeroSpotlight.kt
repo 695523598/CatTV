@@ -83,7 +83,7 @@ private const val HERO_SPOTLIGHT_HEIGHT_RATIO = 0.62f
 private const val HERO_RATINGS_SETTLE_DELAY_MS = 350L
 
 // 首页评分缓存新鲜期：与 MDBList/豆瓣新鲜缓存对齐，过期重查不永久陈旧
-private const val HERO_RATINGS_CACHE_TTL_MS = 6L * 60 * 60 * 1000
+private const val HERO_RATINGS_CACHE_TTL_MS = 7L * 24 * 60 * 60 * 1000 // 完整评分缓存 7 天零请求
 
 internal val HeroSpotlightFadeStops = arrayOf(
     0.45f to 0f,
@@ -210,16 +210,22 @@ fun HeroSpotlight(
         }
         if (cachedEntry != null) heroRatingsCache.remove(cacheKey)
         // RatingLookup 缓存命中直接显示；没缓存先等停稳再查，快速滑过的不发请求
-        RatingLookup.cached(name, settledVideo.en, settledVideo.year)?.let { cached ->
-            settledRatings = settledRatingsBaseKey to cached
+        RatingLookup.cachedForDisplay(name, settledVideo.en, settledVideo.year)?.let { cached ->
+            // 只增不减：与当前已显示的同片评分取并集，刷新不闪没
+            val shown = settledRatings?.takeIf { it.first == settledRatingsBaseKey }?.second
+            settledRatings = settledRatingsBaseKey to RatingLookup.mergeResults(shown, cached)
             if (RatingLookup.isCompleteForCache(cached)) {
                 heroRatingsCache[cacheKey] = cached to System.currentTimeMillis()
             }
-            return@LaunchedEffect
+            // 够用且在有效期内直接用缓存零请求；缺来源才继续往下补查
+            if (RatingLookup.hasFreshRating(name, settledVideo.en, settledVideo.year)) {
+                return@LaunchedEffect
+            }
         }
         delay(HERO_RATINGS_SETTLE_DELAY_MS)
         val result = RatingLookup.lookup(name, settledVideo.en, settledVideo.year)
-        settledRatings = settledRatingsBaseKey to result
+        val shownAfter = settledRatings?.takeIf { it.first == settledRatingsBaseKey }?.second
+        settledRatings = settledRatingsBaseKey to RatingLookup.mergeResults(shownAfter, result)
         // 不完整（缺豆瓣/MDBList/分级/logo/简介）不入缓存，下次停稳还能补
         if (RatingLookup.isCompleteForCache(result)) {
             heroRatingsCache[cacheKey] = result to System.currentTimeMillis()

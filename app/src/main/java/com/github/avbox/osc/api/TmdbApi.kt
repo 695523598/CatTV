@@ -299,14 +299,16 @@ object TmdbApi {
 
         /**
          * 热门榜单多榜通用列表：endpoint 如 trending/all/day、movie/popular、
-         * movie/top_rated、discover/tv，params 透传查询参数（discover 筛选等）。
+         * movie/top_rated、discover/tv，extraParams 透传查询参数（discover 筛选等）。
          * 结果无 media_type 时用 defaultMediaType 补（movie/popular 等单类型榜）。
+         * 参数名用 extraParams 而非 params：实现类 lambda 内要调 HttpRequest.params()，
+         * 同名会遮蔽；接口与实现、调用点命名参数必须一致（调用点是具体类类型）。
          */
         suspend fun chartList(
             apiKey: String,
             apiBaseUrl: String,
             endpoint: String,
-            params: Map<String, String> = emptyMap(),
+            extraParams: Map<String, String> = emptyMap(),
             page: Int = 1,
             defaultMediaType: String = "",
         ): List<TmdbSearchHit> = emptyList()
