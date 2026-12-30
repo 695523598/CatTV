@@ -182,6 +182,7 @@ fun HomePage(
     val context = LocalContext.current
     val currentSource by vm.currentSource.collectAsStateWithLifecycle()
     val sources by vm.sources.collectAsStateWithLifecycle()
+    val subscribeItems by vm.subscribeItems.collectAsStateWithLifecycle()
     val rec by vm.rec.collectAsStateWithLifecycle()
     val partitions by vm.partitions.collectAsStateWithLifecycle()
     val sorts by vm.sorts.collectAsStateWithLifecycle()
@@ -854,7 +855,11 @@ fun HomePage(
                         )
                         Spacer(Modifier.size(12.dp))
                         Text(
-                            text = stringResource(R.string.home_no_source),
+                            // 已添加接口但配置还没进来时别再说尚未配置，误导人
+                            text = stringResource(
+                                if (subscribeItems.isEmpty()) R.string.home_no_source
+                                else R.string.home_source_not_loaded
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

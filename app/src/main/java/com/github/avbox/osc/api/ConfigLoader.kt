@@ -52,12 +52,19 @@ class ConfigLoader(private val owner: ApiConfig) {
                 }
                 runLoadConfig(useCache, object : ApiConfig.LoadConfigCallback {
                     override fun success() {
-                        // 超时取消后迟到回调不重复 resume（旧版会抛 IllegalState）
+                        // 超时取消后迟到回调不重复 resume（旧版会抛 IllegalState）；
+                        // 但配置已经应用进源列表，必须补发 Ready 让首页
+                        // 重新判定，否则首页停在空状态只能退出重进
                         if (cont.isActive) cont.resume(null)
+                        else AppBootstrap.onConfigAppliedLate()
                     }
 
                     override fun error(msg: String?) {
                         if (cont.isActive) cont.resume(msg)
+                        // 迟到报错但源已应用（如应用后存缓存失败）同样补发
+                        else if (owner.getSourceBeanList().isNotEmpty()) {
+                            AppBootstrap.onConfigAppliedLate()
+                        }
                     }
                 }, loadToken = token)
             })

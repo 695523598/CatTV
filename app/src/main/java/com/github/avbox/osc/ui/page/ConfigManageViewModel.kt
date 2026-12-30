@@ -372,11 +372,15 @@ class ConfigManageViewModel(
             .any { HistoryHelper.apiLineUrl(it) == url }
 
     private fun switchToVod(item: SubscribeSource) {
-        if (_activeUrl.value == item.url) {
-            // 同地址但源列表为空（上次没拉到）：点选触发后台重拉，不点不动
-            if (ApiConfig.get().getSourceBeanList().isEmpty()) {
-                AppBootstrap.reloadConfigInBackground()
-            }
+        // 合集接口当前子线路在用时，点合集卡片也算点当前接口：
+        // 不能当成换接口把已进来的源清掉重新拉一遍
+        if (_activeUrl.value == item.url ||
+            HistoryHelper.isApiLineSourceOf(item.url, _activeUrl.value)
+        ) {
+            // 同地址点选：源已进来就发 Ready 让首页重新判定（首页
+            // 状态过期时此前直接 return，点卡片完全没用），
+            // 源还空着才后台重拉
+            AppBootstrap.refreshHomeFromCurrentConfig()
             return
         }
         val followLive = applyVodSource(item)

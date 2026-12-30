@@ -114,28 +114,43 @@ object AppBootstrap {
                     } catch (th: Throwable) {
                         AppLog.e("AppBootstrap", th)
                     }
+                    // 缓存已应用就先发 Ready 让首页补齐（用本次 generation
+                    // 不推进代次，后面联网拉取成功还能再发一次）；
+                    // 不能等联网结果，拉取失败/超时时缓存配置也进不了首页
+                    if (bootGeneration.isLatest(generation) &&
+                        ApiConfig.get().getSourceBeanList().isNotEmpty()
+                    ) {
+                        _state.value = Boot.Ready(generation)
+                    }
                 }
-                val err = withTimeoutOrNull(30_000) {
+                // 合集配置是两段拉取（合集本身+子线路），每段两路尝试
+                // 最长约 20 秒，还要排单线程配置队列；30 秒期限会先超时
+                // 取消协程，配置随后在执行器线程迟到应用却没人发 Ready，
+                // 首页停在空状态只能退出重进。期限放宽盖住两段拉取。
+                val err = withTimeoutOrNull(90_000) {
                     listOf(ApiConfig.get().loadConfig(useCache))
                 }?.first() ?: "配置加载超时"
-                if (err == null || err == "-1") {
-                    if (bootGeneration.isLatest(generation)) {
-                        ApiConfig.get().warmSearchSpiders()
-                        SearchSourcesState.refresh()
-                        val readyGeneration = bootGeneration.next()
-                        _state.value = Boot.Ready(readyGeneration)
-                        launchJarInBackground(readyGeneration)
+                if (ApiConfig.get().getSourceBeanList().isNotEmpty()) {
+                    // 源已经进来就必须发 Ready 让首页重新判定，不管这次
+                    // 拉取是成功、超时后迟到应用、还是应用后存缓存报错；
+                    // 也不看代次：代次被后续触发推进时吞掉 Ready，
+                    // 首页会一直停在加源前的空状态（点卡片也救不回来）
+                    if (err != null && err != "-1") {
+                        AppLog.debugI("echo-boot: config applied despite fetch err: $err")
                     }
-                } else if (err != "stale") {
-                    // 失败不弹窗：页面保持缓存/空状态，用户可从现有入口再试。
-                    // 源列表还空着时再发一次 Ready，让首页重新判定成空状态
-                    // 停转圈，不能停在加源前的 Loading 状态等退出重进。
-                    AppLog.debugI("echo-boot: background config fetch failed: $err")
-                    if (bootGeneration.isLatest(generation) &&
-                        ApiConfig.get().getSourceBeanList().isEmpty()
-                    ) {
-                        _state.value = Boot.Ready(bootGeneration.next())
+                    ApiConfig.get().warmSearchSpiders()
+                    SearchSourcesState.refresh()
+                    val readyGeneration = bootGeneration.next()
+                    _state.value = Boot.Ready(readyGeneration)
+                    launchJarInBackground(readyGeneration)
+                } else if (bootGeneration.isLatest(generation)) {
+                    // 失败不弹窗：源列表还空着时再发一次 Ready，让首页
+                    // 重新判定成空状态停转圈，不能停在加源前的 Loading
+                    // 状态等退出重进。err=="-1" 是没配置地址，同样处理。
+                    if (err != null && err != "-1") {
+                        AppLog.debugI("echo-boot: background config fetch failed: $err")
                     }
+                    _state.value = Boot.Ready(bootGeneration.next())
                 }
             } finally {
                 configFetchInFlight.set(false)
@@ -185,15 +200,40 @@ object AppBootstrap {
         }
     }
 
+    /**
+     * 配置在上层协程超时/取消后才迟到应用时（ConfigLoader 回调发现
+     * 续体已取消），补发 Ready 让首页重新判定；不补发的话源明明
+     * 已经进来，首页却停在空状态，只能退出重进。
+     */
+    fun onConfigAppliedLate() {
+        if (ApiConfig.get().getSourceBeanList().isEmpty()) return
+        ApiConfig.get().warmSearchSpiders()
+        SearchSourcesState.refresh()
+        val readyGeneration = bootGeneration.next()
+        _state.value = Boot.Ready(readyGeneration)
+        launchJarInBackground(readyGeneration)
+    }
+
+    /**
+     * 手动点选当前接口时让首页按现有源列表重新判定：源已进来就
+     * 直接发 Ready 补齐（此前同地址+源非空直接 return，首页状态
+     * 过期时点卡片完全没用）；源还空着才后台重拉。
+     */
+    fun refreshHomeFromCurrentConfig() {
+        if (ApiConfig.get().getSourceBeanList().isNotEmpty()) {
+            onConfigAppliedLate()
+        } else {
+            reloadConfigInBackground()
+        }
+    }
+
     fun switchVodSubscription(url: String): Boolean {
         val followLive = ApiConfig.isLiveFollowVod()
         if (ConfigRepository.switchVodSource(url)) {
             ApiConfig.get().invalidateLiveConfig()
-            // 同地址但源列表为空（上次没拉到）：手动点选必须能触发重拉，
+            // 同地址手动点选必须能让首页重新判定/重拉，
             // 不能因为地址没变就点不动
-            if (ApiConfig.get().getSourceBeanList().isEmpty()) {
-                reloadConfigInBackground()
-            }
+            refreshHomeFromCurrentConfig()
             return followLive
         }
         onApiUrlChanged()
