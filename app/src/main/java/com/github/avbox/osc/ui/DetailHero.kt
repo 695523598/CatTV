@@ -518,12 +518,13 @@ private fun DetailHeroInfoBlock(
             .clipToBounds(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // 元信息小字一行居中：⭐评分 | 年份 | 地区 | 类型（分级移到徽章行上方，不重复）
-        if (ratingText != null || metaTail.isNotEmpty()) {
+        // 元信息小字一行居中：⭐评分 | 日期 | 地区 | 类型 | 分级标
+        // （仿模板图，分级连体小徽章跟在元信息最后面）
+        if (ratingText != null || metaTail.isNotEmpty() || !ageRating.isNullOrEmpty()) {
             DetailHeroRatingLine(
                 rating = ratingText,
                 tail = metaTail,
-                ageRating = null,
+                ageRating = ageRating,
                 color = captionColor,
             )
         }
@@ -540,6 +541,18 @@ private fun DetailHeroInfoBlock(
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 modifier = Modifier.padding(top = 3.dp),
+            )
+        }
+        // 评分徽章行居中放在元信息下方、播放按钮上方，一进详情页先看到评分；
+        // 分级标已挪到元信息行末尾，这里不再重复显示；缺评分小字提示跟着徽章走。
+        // 没有评分时整块不占位（不预留空洞），查回来靠外层 animateContentSize
+        // 平滑撑开，播放按钮顺势下移不跳版。
+        if (ratingBadges.isNotEmpty() || !ratingHint.isNullOrBlank()) {
+            RatingBadgesRow(
+                badges = ratingBadges,
+                ageRating = null,
+                modifier = Modifier.padding(top = 8.dp),
+                hint = ratingHint,
             )
         }
         // 播放胶囊：宽度收一点，主题 primary→tertiary 渐变 + 轻阴影，
@@ -596,7 +609,7 @@ private fun DetailHeroInfoBlock(
             onFollow = onFollow,
             modifier = Modifier.padding(top = HeroButtonRowSpacing),
         )
-        // 简介在徽章上方（仿截图），3 行折叠点开
+        // 简介在功能图标下方，3 行折叠点开；下方直接接线路区，不留空洞
         if (!descriptionText.isNullOrEmpty()) {
             DetailHeroDescription(
                 text = descriptionText,
@@ -604,15 +617,6 @@ private fun DetailHeroInfoBlock(
                 onToggle = onToggleDescription,
                 color = captionColor,
                 flat = flat,
-            )
-        }
-        // 分级标居中在评分徽章行正上方（与首页共用同一布置），只有分级也显示
-        if (ratingBadges.isNotEmpty() || !ageRating.isNullOrEmpty() || !ratingHint.isNullOrBlank()) {
-            RatingBadgesRow(
-                badges = ratingBadges,
-                ageRating = ageRating,
-                modifier = Modifier.padding(top = 8.dp),
-                hint = ratingHint,
             )
         }
     }
@@ -794,16 +798,24 @@ private fun DetailHeroRatingLine(rating: String?, tail: String, ageRating: Strin
                 maxLines = 1,
             )
         }
-        if (!ageRating.isNullOrEmpty()) {
-            if (rating != null || segments.isNotEmpty()) {
-                Text(
-                    text = MetaSeparator,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = color.copy(alpha = 0.9f),
-                    maxLines = 1,
-                )
+        // 分级标跟在元信息最后（仿模板图）；分隔符与徽章绑成一组，
+        // 元信息太长时整组一起换行，不留孤零零的「|」；评分图标设置里
+        // 隐藏了分级时整组不显示，也不留尾巴分隔符
+        val hiddenBadges by HomeSettings.ratingBadgeHiddenFlow.collectAsStateWithLifecycle()
+        if (!ageRating.isNullOrEmpty() &&
+            HomeSettings.RatingBadgeKind.Age !in hiddenBadges
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (rating != null || segments.isNotEmpty()) {
+                    Text(
+                        text = MetaSeparator,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = color.copy(alpha = 0.9f),
+                        maxLines = 1,
+                    )
+                }
+                AgeRatingBadge(ageRating = ageRating)
             }
-            AgeRatingBadge(ageRating = ageRating)
         }
     }
 }
