@@ -259,7 +259,9 @@ object RatingLookup {
         val mdbLabels = result.badges
             .filter { it.label != "豆瓣" && !(result.tmdbFallback && it.label == "TMDB") }
             .map { it.label }.toSet()
-        return mdbLabels.size >= 3
+        // 分级缺失不算够用：旧缓存只有 IMDb/TMDB/豆瓣时允许补查一次
+        // （MDBList parental 或 TMDB certification 兜底），补到后 7 天零请求
+        return mdbLabels.size >= 3 && !result.ageRating.isNullOrEmpty()
     }
 
     /**
@@ -450,7 +452,9 @@ object RatingLookup {
                 }
                 Result(
                     badges,
-                    mdb.ageRating ?: previous?.ageRating,
+                    // 分级：MDBList parental 优先，缺失用 TMDB certification 兜底
+                    mdb.ageRating ?: detail?.certification?.takeIf { it.isNotBlank() }
+                        ?: previous?.ageRating,
                     logoPath,
                     overview,
                     fallbackBadge != null,

@@ -10,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -47,7 +49,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -60,6 +66,7 @@ import com.github.avbox.osc.R
 import com.github.avbox.osc.api.TmdbPoster
 import com.github.avbox.osc.api.ApiConfig
 import com.github.avbox.osc.bean.Movie
+import com.github.avbox.osc.ui.components.AVBoxBottomSheet
 import com.github.avbox.osc.ui.components.AppTopBarScaffold
 import com.github.avbox.osc.ui.components.CategoryStyleOption
 import com.github.avbox.osc.ui.components.CategoryStyleOptions
@@ -80,6 +87,9 @@ import com.github.avbox.osc.util.HistoryHelper
 import com.github.avbox.osc.util.CardPreviewSamples
 import com.github.avbox.osc.util.TmdbImages
 import com.github.avbox.osc.ui.components.MediaBadgeRow
+import com.github.avbox.osc.ui.components.PosterEntranceEffect
+import com.github.avbox.osc.ui.components.posterEntrance
+import coil3.compose.AsyncImage
 import com.github.avbox.osc.util.HomeSettings
 import com.github.avbox.osc.util.MediaBadges
 import com.github.avbox.osc.util.SearchSettingsState
@@ -196,6 +206,17 @@ fun HomeDisplaySettingsScreen(onNavigateBack: () -> Unit) {
             // 首页栏目（照模板栏目行：栏目名+第N栏+开关+›进选择视图），
             // 与首页编辑布局同源同一份 homeLayoutSections
             SettingsGroup(title = "首页栏目") {
+                // 观看历史开关与首页…浮窗「显示观看历史」同源，关掉首页整栏不渲染
+                SettingsCard(SettingsCardPosition.SINGLE) {
+                    val showHistory by HomeSettings.showWatchHistoryFlow
+                        .collectAsStateWithLifecycle()
+                    SettingsSwitchRow(
+                        title = "显示观看历史",
+                        subtitle = "关掉后首页不显示观看历史栏目",
+                        checked = showHistory,
+                        onCheckedChange = { HomeSettings.showWatchHistory = it },
+                    )
+                }
                 HomeSectionsSettingsSection()
             }
 
@@ -378,7 +399,10 @@ fun RatingBadgesSettingsScreen(onNavigateBack: () -> Unit) {
 }
 
 @Composable
-private fun CategoryStyleSection(selectedStyle: HomeSettings.CategoryStyle) {
+private fun CategoryStyleSection(
+    selectedStyle: HomeSettings.CategoryStyle,
+    previewScale: Float = 1f,
+) {
     val homeSamples by CardPreviewSamples.flow.collectAsStateWithLifecycle()
     var tmdbSamples by remember { mutableStateOf<List<Movie.Video>>(emptyList()) }
     LaunchedEffect(homeSamples.isEmpty()) {
@@ -401,6 +425,7 @@ private fun CategoryStyleSection(selectedStyle: HomeSettings.CategoryStyle) {
                 selected = selectedStyle == option.style,
                 posterPool = posterPool,
                 styleIndex = index,
+                previewScale = previewScale,
                 onClick = { HomeSettings.categoryStyle = option.style },
             )
         }
@@ -414,6 +439,7 @@ private fun CategoryStyleGroupCard(
     selected: Boolean,
     posterPool: List<Movie.Video>,
     styleIndex: Int,
+    previewScale: Float = 1f,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -477,19 +503,21 @@ private fun CategoryStyleGroupCard(
                             val videos = posterPool
                                 .rotated(styleIndex * 2 + cardIndex * 3)
                                 .take(4)
-                            if (option.style == HomeSettings.CategoryStyle.GlassCapsule) {
-                                HomeCategoryGlassCapsule(
-                                    name = categoryName,
-                                    videos = videos,
-                                    onClick = onClick,
-                                )
-                            } else {
-                                HomeCategoryCard(
-                                    style = option.style,
-                                    name = categoryName,
-                                    videos = videos,
-                                    onClick = onClick,
-                                )
+                            ScaledBox(scale = previewScale) {
+                                if (option.style == HomeSettings.CategoryStyle.GlassCapsule) {
+                                    HomeCategoryGlassCapsule(
+                                        name = categoryName,
+                                        videos = videos,
+                                        onClick = onClick,
+                                    )
+                                } else {
+                                    HomeCategoryCard(
+                                        style = option.style,
+                                        name = categoryName,
+                                        videos = videos,
+                                        onClick = onClick,
+                                    )
+                                }
                             }
                         }
                 }
@@ -498,6 +526,720 @@ private fun CategoryStyleGroupCard(
     }
 }
 
+
+
+/**
+ * 首页 … 菜单「卡片选择」大弹层（照截图「选择视图」）：底部大弹层上拉，
+ * 取消+标题、顶部胶囊锚点滚动、28 种样式分组卡真实海报大图预览、
+ * 选中粉色描边，点选即应用（与设置页卡片预览同一份状态）。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun CardViewStylePickerSheet(onDismiss: () -> Unit) {
+    val cardViewStyle by HomeSettings.cardViewStyleFlow.collectAsStateWithLifecycle()
+    val customCard by HomeSettings.customCardFlow.collectAsStateWithLifecycle()
+    val cardSize by HomeSettings.cardSizeFlow.collectAsStateWithLifecycle()
+    val posterPool = rememberPreviewPosterPool()
+    val scope = rememberCoroutineScope()
+    val groupRequesters = remember { CardViewStyleOptions.map { BringIntoViewRequester() } }
+    AVBoxBottomSheet(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.heightIn(max = 820.dp),
+        title = "选择视图",
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        isScrollable = false,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CardViewStyleOptions.forEachIndexed { index, option ->
+                    val selected = customCard && cardViewStyle == option.style
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(
+                                if (selected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceContainer,
+                            )
+                            .then(
+                                if (selected) Modifier else Modifier.border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                                    RoundedCornerShape(18.dp),
+                                ),
+                            )
+                            .clickable { scope.launch { groupRequesters[index].bringIntoView() } }
+                            .padding(horizontal = 18.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = stringResource(option.nameRes),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                CardViewStyleOptions.forEachIndexed { index, option ->
+                    CardStyleGroupCard(
+                        option = option,
+                        selected = customCard && cardViewStyle == option.style,
+                        videos = posterPool.rotated(index * 3)
+                            .take(if (option.style.isWidePreview()) 4 else 6),
+                        cardSize = cardSize,
+                        requester = groupRequesters[index],
+                        previewScale = 1.35f,
+                        onSelect = {
+                            HomeSettings.cardViewStyle = option.style
+                            HomeSettings.customCard = true
+                        },
+                    )
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+/**
+ * 首页 … 菜单「分类设置」大弹层（照截图「全部分类」）：底部大弹层上拉，
+ * 返回+标题、说明、自动单选行、8 种样式分组卡（单选圈+热门电影/
+ * 热播剧集/热门动漫真实海报拼大图预览横滑），点选应用到所有接口，
+ * 与设置页全部分类样式同一份状态。
+ */
+@Composable
+internal fun CategoryStylePickerSheet(onDismiss: () -> Unit) {
+    val categoryStyle by HomeSettings.categoryStyleFlow.collectAsStateWithLifecycle()
+    AVBoxBottomSheet(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.heightIn(max = 820.dp),
+        title = "全部分类",
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        isScrollable = false,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            CategoryStyleSection(selectedStyle = categoryStyle, previewScale = 1.35f)
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+/**
+ * 预览海报池（卡片选择/全部分类/海报与动效共用）：优先首页已加载影片，
+ * TMDB 热门片始终作替换样本追加在后（走现有 TMDB 链路，含图片代理设置）。
+ * 只保留带真实图片地址的样本：源站 pic 为空的剔除；已有 TMDB 缓存海报的
+ * 换成 TMDB 图（走图片代理/DNS 容错的 Coil 全局 loader）。加载失败时
+ * PreviewPosterImage 自动换下一张样本，不留空白占位。
+ */
+@Composable
+internal fun rememberPreviewPosterPool(enabled: Boolean = true): List<Movie.Video> {
+    val homeSamples by CardPreviewSamples.flow.collectAsStateWithLifecycle()
+    var tmdbSamples by remember { mutableStateOf<List<Movie.Video>>(emptyList()) }
+    LaunchedEffect(enabled) {
+        if (enabled && tmdbSamples.isEmpty()) {
+            tmdbSamples = loadTmdbPreviewSamples()
+        }
+    }
+    return remember(homeSamples, tmdbSamples) {
+        val seen = HashSet<String>()
+        val pool = ArrayList<Movie.Video>()
+        for (video in homeSamples + tmdbSamples) {
+            val name = video.name?.trim().orEmpty()
+            if (name.isEmpty()) continue
+            // 已有 TMDB 缓存海报优先换 TMDB 图（图片代理/DNS 容错生效）
+            val tmdbPath = TmdbPoster.cachedPoster(name, video.year, video.en)
+                ?.takeIf { it.isNotBlank() }
+            val pic = when {
+                tmdbPath != null && !tmdbPath.startsWith("http") ->
+                    TmdbImages.imageUrl(tmdbPath, true)
+                tmdbPath != null -> tmdbPath
+                else -> normalizePreviewPic(video.pic)
+            } ?: continue
+            if (!seen.add(pic)) continue
+            pool += Movie.Video().apply {
+                this.name = name
+                this.en = video.en
+                this.pic = pic
+                this.year = video.year
+                this.note = video.note
+                this.area = video.area
+            }
+            if (pool.size >= 24) break
+        }
+        pool
+    }
+}
+
+/** 预览图地址规范化：协议相对补 https，非 http(s) 视为无图。 */
+internal fun normalizePreviewPic(raw: String?): String? {
+    val pic = raw?.trim().orEmpty()
+    return when {
+        pic.startsWith("https://") || pic.startsWith("http://") -> pic
+        pic.startsWith("//") -> "https:$pic"
+        else -> null
+    }
+}
+
+/**
+ * 单张预览海报：从海报池 slot 位置起依次尝试，加载失败自动换下一张样本，
+ * 全部失败才落渐变+片名（不留空白）。Coil 全局 loader 带图片代理/DNS 容错。
+ */
+@Composable
+internal fun PreviewPosterImage(
+    pool: List<Movie.Video>,
+    slot: Int,
+    modifier: Modifier = Modifier,
+) {
+    val candidates = remember(pool, slot) {
+        if (pool.isEmpty()) {
+            emptyList()
+        } else {
+            pool.rotated(slot).mapNotNull { video ->
+                normalizePreviewPic(video.pic)?.let { it to video.name.orEmpty() }
+            }
+        }
+    }
+    var attempt by remember(pool, slot) { mutableStateOf(0) }
+    val current = candidates.getOrNull(attempt)
+    Box(
+        modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (current != null) {
+            AsyncImage(
+                model = current.first,
+                contentDescription = current.second,
+                contentScale = ContentScale.Crop,
+                onError = { if (attempt < candidates.lastIndex) attempt++ },
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            // 池空/全失败的最后兜底：渐变底+片名，不留空白
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color(0xFF3B4CC0), Color(0xFF7B2CBF)),
+                        ),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = candidates.firstOrNull()?.second ?: "示例影片",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(8.dp),
+                )
+            }
+        }
+    }
+}
+
+/** 海报与动效大弹层分组卡：大标题 + 说明 + 内容。 */
+@Composable
+private fun PosterFxGroupCard(
+    title: String,
+    subtitle: String,
+    content: @Composable () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(28.dp))
+            .background(MaterialTheme.colorScheme.surfaceBright)
+            .padding(horizontal = 20.dp, vertical = 18.dp),
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        Spacer(Modifier.height(14.dp))
+        content()
+    }
+}
+
+/** 大弹层选中描边（与卡片选择/全部分类同款）。 */
+private fun Modifier.posterFxSelectedBorder(selected: Boolean, primary: Color): Modifier =
+    if (selected) {
+        this.border(2.dp, primary, RoundedCornerShape(20.dp))
+    } else {
+        this
+    }
+
+/**
+ * 首页 … 菜单「海报与动效」大弹层（照模板底部上拉、大图预览）：
+ * 海报样式沉浸/普通大图预览选择、海报排列数、海报入场特效（点进弹层内页，
+ * 照模板：右上重播、深色预览区 6 张真实海报 3列2行、特效胶囊两行、
+ * 时长滑杆、取消还原/确定保存）、影片艺术字标题、双层氛围背景。
+ * 状态与设置页同源（HomeSettings）。entranceOnly=true 时直接打开入场特效页
+ * （编辑布局「动效」入口），取消/确定即关弹层。
+ */
+@Composable
+internal fun PosterFxSheet(
+    entranceOnly: Boolean = false,
+    onDismiss: () -> Unit,
+) {
+    val layout by HomeSettings.layoutFlow.collectAsStateWithLifecycle()
+    val posterColumns by HomeSettings.homePosterColumnsFlow.collectAsStateWithLifecycle()
+    val entranceId by HomeSettings.posterEntranceEffectFlow.collectAsStateWithLifecycle()
+    val artTitle by HomeSettings.artTitleFlow.collectAsStateWithLifecycle()
+    val dualAmbience by HomeSettings.dualAmbienceFlow.collectAsStateWithLifecycle()
+    val posterPool = rememberPreviewPosterPool()
+    var showEntrance by remember { mutableStateOf(entranceOnly) }
+    // 入场特效临时值：点胶囊/滑杆只改临时值并重播预览，确定才保存、取消还原
+    var tempEffect by remember {
+        mutableStateOf(PosterEntranceEffect.fromId(HomeSettings.posterEntranceEffect))
+    }
+    var tempDurationMs by remember {
+        mutableStateOf(HomeSettings.posterEntranceDurationMs)
+    }
+    var replayKey by remember { mutableStateOf(0) }
+    val previewSession = remember { System.currentTimeMillis() }
+    LaunchedEffect(showEntrance) {
+        if (showEntrance) {
+            tempEffect = PosterEntranceEffect.fromId(HomeSettings.posterEntranceEffect)
+            tempDurationMs = HomeSettings.posterEntranceDurationMs
+            replayKey++
+        }
+    }
+
+    AVBoxBottomSheet(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.heightIn(max = 820.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        isScrollable = false,
+    ) {
+        if (showEntrance) {
+            // —— 海报入场特效页（照模板布局）——
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "海报入场特效",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "重播",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { replayKey++ }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                // 深色圆角预览区：6 张真实海报 3列2行居中大图，点预览重播
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                        .border(
+                            1.dp,
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.18f),
+                            RoundedCornerShape(24.dp),
+                        )
+                        .clickable { replayKey++ }
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    for (rowIndex in 0 until 2) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            for (colIndex in 0 until 3) {
+                                val index = rowIndex * 3 + colIndex
+                                PreviewPosterImage(
+                                    pool = posterPool,
+                                    slot = index,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .aspectRatio(2f / 3f)
+                                        .posterEntrance(
+                                            index = index,
+                                            columns = 3,
+                                            effect = tempEffect,
+                                            durationMs = tempDurationMs,
+                                            playKey = previewSession to replayKey,
+                                        )
+                                        .clip(RoundedCornerShape(14.dp)),
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(20.dp))
+                // 特效胶囊两行多列，选中实色，点选立即重播该特效
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    PosterEntranceEffect.entries.chunked(4).forEach { rowEffects ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            rowEffects.forEach { item ->
+                                val selected = tempEffect == item
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(
+                                            if (selected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceBright
+                                            },
+                                        )
+                                        .clickable {
+                                            tempEffect = item
+                                            replayKey++
+                                        }
+                                        .padding(vertical = 13.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = item.label,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            // 末行不足 4 个时补空位保持胶囊等宽
+                            repeat(4 - rowEffects.size) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(22.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "动画时长",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "$tempDurationMs ms",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Slider(
+                    value = tempDurationMs.toFloat(),
+                    onValueChange = { value ->
+                        tempDurationMs =
+                            ((value / 50f).roundToInt() * 50).coerceIn(300, 2000)
+                    },
+                    onValueChangeFinished = { replayKey++ },
+                    valueRange = 300f..2000f,
+                    steps = 33,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    TextButton(
+                        onClick = {
+                            // 取消还原：临时值丢弃，不写 HomeSettings
+                            if (entranceOnly) onDismiss() else showEntrance = false
+                        },
+                    ) {
+                        Text(
+                            text = "取消",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(MaterialTheme.colorScheme.primary)
+                            .clickable {
+                                HomeSettings.posterEntranceEffect = tempEffect.id
+                                HomeSettings.posterEntranceDurationMs = tempDurationMs
+                                if (entranceOnly) onDismiss() else showEntrance = false
+                            }
+                            .padding(vertical = 15.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "确定",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        } else {
+            // —— 海报与动效主页 ——
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Text(
+                    text = "海报与动效",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                PosterFxGroupCard(
+                    title = "海报样式",
+                    subtitle = "沉浸式大海报或普通网格，点选立即生效",
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        // 沉浸：宽幅大图 + 渐隐标题叠字
+                        val immersive =
+                            layout == HomeSettings.HomeLayout.Horizontal
+                        Column(
+                            modifier = Modifier
+                                .weight(1.25f)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                                .posterFxSelectedBorder(
+                                    immersive,
+                                    MaterialTheme.colorScheme.primary,
+                                )
+                                .clickable {
+                                    HomeSettings.layout =
+                                        HomeSettings.HomeLayout.Horizontal
+                                }
+                                .padding(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(16f / 10f)
+                                    .clip(RoundedCornerShape(14.dp)),
+                            ) {
+                                PreviewPosterImage(
+                                    pool = posterPool,
+                                    slot = 0,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(
+                                                    Color.Transparent,
+                                                    Color.Black.copy(alpha = 0.72f),
+                                                ),
+                                            ),
+                                        ),
+                                )
+                                Text(
+                                    text = posterPool.firstOrNull()?.name ?: "示例影片",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(12.dp),
+                                )
+                            }
+                            Text(
+                                text = "沉浸" + if (immersive) " · 使用中" else "",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(top = 10.dp),
+                            )
+                        }
+                        // 普通：竖版海报网格
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                                .posterFxSelectedBorder(
+                                    !immersive,
+                                    MaterialTheme.colorScheme.primary,
+                                )
+                                .clickable {
+                                    HomeSettings.layout =
+                                        HomeSettings.HomeLayout.Vertical
+                                }
+                                .padding(10.dp),
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                for (index in 0 until 3) {
+                                    PreviewPosterImage(
+                                        pool = posterPool,
+                                        slot = index + 1,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .aspectRatio(2f / 3f)
+                                            .clip(RoundedCornerShape(10.dp)),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "普通" + if (!immersive) " · 使用中" else "",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(top = 10.dp),
+                            )
+                        }
+                    }
+                }
+                PosterFxGroupCard(
+                    title = "海报排列数",
+                    subtitle = "首页每行海报列数，自动适配按屏幕宽度",
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        listOf(0, 3, 4, 5).forEach { columns ->
+                            val selected = posterColumns == columns
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(
+                                        if (selected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainer
+                                        },
+                                    )
+                                    .clickable {
+                                        HomeSettings.homePosterColumns = columns
+                                    }
+                                    .padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (columns == 0) "自动适配" else "${columns}列",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    // 排列预览：按所选列数摆真实海报（自动按 3 列示意）
+                    val previewColumns = if (posterColumns == 0) 3 else posterColumns
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        for (index in 0 until previewColumns) {
+                            PreviewPosterImage(
+                                pool = posterPool,
+                                slot = index + 2,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .aspectRatio(2f / 3f)
+                                    .clip(RoundedCornerShape(12.dp)),
+                            )
+                        }
+                    }
+                }
+                PosterFxGroupCard(
+                    title = "海报入场特效",
+                    subtitle = "海报出现时的动画，点开预览选择",
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainer)
+                            .clickable { showEntrance = true }
+                            .padding(horizontal = 16.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = PosterEntranceEffect.fromId(entranceId).label,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "›",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(MaterialTheme.colorScheme.surfaceBright)
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                ) {
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.settings_art_title),
+                        subtitle = stringResource(R.string.settings_art_title_subtitle),
+                        checked = artTitle,
+                        onCheckedChange = { HomeSettings.artTitle = it },
+                    )
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.settings_dual_ambience),
+                        subtitle = stringResource(R.string.settings_dual_ambience_subtitle),
+                        checked = dualAmbience,
+                        onCheckedChange = { HomeSettings.dualAmbience = it },
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
+}
 
 /**
  * 「评分图标」一节（仿参考图）：图标大小滑杆（60%–160%，右侧百分比），
@@ -704,15 +1446,9 @@ private fun CardPreviewSection() {
             area = "大陆"
         }
     }
-    // 真实海报池：首页已加载影片优先；为空时展开后异步查 TMDB 热门片兜底，不阻塞页面
-    val homeSamples by CardPreviewSamples.flow.collectAsStateWithLifecycle()
-    var tmdbSamples by remember { mutableStateOf<List<Movie.Video>>(emptyList()) }
-    LaunchedEffect(expanded, homeSamples.isEmpty()) {
-        if (expanded && homeSamples.isEmpty() && tmdbSamples.isEmpty()) {
-            tmdbSamples = loadTmdbPreviewSamples()
-        }
-    }
-    val posterPool = homeSamples.ifEmpty { tmdbSamples }.ifEmpty { listOf(sampleVideo) }
+    // 真实海报池：首页已加载影片优先，TMDB 热门片作替换样本（展开后才查）
+    val posterPool = rememberPreviewPosterPool(enabled = expanded)
+        .ifEmpty { listOf(sampleVideo) }
     val scope = rememberCoroutineScope()
     val groupRequesters = remember {
         CardViewStyleOptions.map { BringIntoViewRequester() }
@@ -913,6 +1649,7 @@ internal fun CardStyleGroupCard(
     videos: List<Movie.Video>,
     cardSize: HomeSettings.CardSize,
     requester: BringIntoViewRequester?,
+    previewScale: Float = 1f,
     onSelect: () -> Unit,
 ) {
     Column(
@@ -1001,7 +1738,7 @@ internal fun CardStyleGroupCard(
                     video = video,
                     onClick = onSelect,
                     onLongClick = {},
-                    modifier = Modifier.width(previewCardWidth(option.style, cardSize)),
+                    modifier = Modifier.width(previewCardWidth(option.style, cardSize) * previewScale),
                     style = VodCardStyle.Stacked,
                     forceCustom = true,
                     previewViewStyle = option.style,
@@ -1664,13 +2401,6 @@ private fun HomeSectionsSettingsSection() {
 @Composable
 private fun SectionSizesSettingsSection() {
     val sizes by HomeSettings.sectionCardSizesFlow.collectAsStateWithLifecycle()
-    val homeSamples by CardPreviewSamples.flow.collectAsStateWithLifecycle()
-    var tmdbSamples by remember { mutableStateOf<List<Movie.Video>>(emptyList()) }
-    LaunchedEffect(homeSamples.isEmpty()) {
-        if (homeSamples.isEmpty() && tmdbSamples.isEmpty()) {
-            tmdbSamples = loadTmdbPreviewSamples()
-        }
-    }
     val sampleVideo = remember {
         Movie.Video().apply {
             name = "示例影片"
@@ -1679,7 +2409,7 @@ private fun SectionSizesSettingsSection() {
             area = "大陆"
         }
     }
-    val posterPool = homeSamples.ifEmpty { tmdbSamples }.ifEmpty { listOf(sampleVideo) }
+    val posterPool = rememberPreviewPosterPool().ifEmpty { listOf(sampleVideo) }
 
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         HomeSettings.SectionSizeTarget.entries.forEachIndexed { index, target ->

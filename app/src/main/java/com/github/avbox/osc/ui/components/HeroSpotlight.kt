@@ -61,8 +61,6 @@ import com.github.avbox.osc.bean.Movie
 import com.github.avbox.osc.bean.TMDB_SOURCE_KEY
 import com.github.avbox.osc.util.AppLog
 import com.github.avbox.osc.util.HomeSettings
-import com.github.avbox.osc.util.KV
-import com.github.avbox.osc.util.KVKeys
 import com.github.avbox.osc.util.TmdbImages
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -78,12 +76,6 @@ import kotlin.math.abs
 private const val HERO_SPOTLIGHT_PAGES_PER_SET = 100_000
 
 private const val HERO_SPOTLIGHT_HEIGHT_RATIO = 0.62f
-
-// 轮播停稳多久后才查评分/logo/简介，快速滑过的不发请求
-private const val HERO_RATINGS_SETTLE_DELAY_MS = 350L
-
-// 首页评分缓存新鲜期：与 MDBList/豆瓣新鲜缓存对齐，过期重查不永久陈旧
-private const val HERO_RATINGS_CACHE_TTL_MS = 7L * 24 * 60 * 60 * 1000 // 完整评分缓存 7 天零请求
 
 internal val HeroSpotlightFadeStops = arrayOf(
     0.45f to 0f,
@@ -101,15 +93,15 @@ private val HeroSpotlightMaxHeight = 600.dp
 
 // 信息区固定槽位高度：异步数据（logo/徽章/简介）到没到都占同样高度，
 // 加载完成只淡入、不改布局尺寸，海报区不跳（仿参考视频）。
-private val HeroTitleSlotHeight = 58.dp
-private val HeroOverviewSlotHeight = 46.dp // 顶部间距 6 + 两行简介 40
-private val HeroDotsSlotHeight = 24.dp // 顶部间距 8 + 点高 6 + 底部留白 10
+private val HeroTitleSlotHeight = 48.dp
+private val HeroOverviewSlotHeight = 42.dp // 顶部间距 4 + 两行简介 38，照模板紧凑
+private val HeroDotsSlotHeight = 20.dp // 顶部间距 6 + 点高 6 + 底部留白 8
 
 /** 徽章槽位高度：顶部间距 6 + 预留行数（分级单独一行 + 徽章行，放大档徽章可能换到 3 行）。 */
 private fun heroBadgesSlotHeight(scalePercent: Int): Dp {
     val scale = scalePercent / 100f
     val rows = if (scale > 1.2f) 4 else 3
-    return (6f + rows * 18f * scale + (rows - 1) * 4f * scale).dp
+    return (4f + rows * 18f * scale + (rows - 1) * 4f * scale).dp
 }
 
 internal fun heroSpotlightHeight(screenHeightDp: Int): Dp =
@@ -176,64 +168,60 @@ fun HeroSpotlight(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // 沉浸海报评分徽章：只查轮播停稳的那一条，滑动中不发请求；
-    // 结果带片名键，标题已切到下一条时不显示上一条的徽章，避免串片。
-    // 缓存带时间戳（6 小时过期）、不完整结果不入缓存、缓存键含 MDBList key 哈希：
-    // 填 key 前查到的空/不完整结果不会粘住，填完 key 回来立刻能补全。
-    val heroRatingsCache =
-        remember { mutableStateMapOf<String, Pair<RatingLookup.Result, Long>>() }
-    var settledRatings by remember { mutableStateOf<Pair<String, RatingLookup.Result>?>(null) }
-    val settledRatingsBaseKey = listOf(
-        settledVideo.name.orEmpty(),
-        settledVideo.en.orEmpty(),
-        settledVideo.year.toString(),
+    // 沉浸海报评分徽章：按片缓存整轮播（滑走再滑回零请求、第一帧就显示，
+    // 不再每滑一下先空/先显 note 再刷新出徽章跳一下）。
+    // 根因：旧版只有一份 settledRatings，滑到下一张即被覆盖，滑回要等 effect
+    // 重跑才从缓存填回；不完整结果又不入 hero 缓存、每次停稳都重新 lookup。
+    val heroRatingsByKey =
+        remember { mutableStateMapOf<String, RatingLookup.Result>() }
+    // 本会话已查过的片：不完整也只查一次，不随轮播反复刷新烧额度/跳徽章；
+    // 查到空结果的允许回首页（resume）后重试一次。
+    val heroRatingsAttempted = remember { mutableStateMapOf<String, Boolean>() }
+    fun heroBaseKey(video: Movie.Video): String = listOf(
+        video.name.orEmpty(),
+        video.en.orEmpty(),
+        video.year.toString(),
     ).joinToString("|")
-    LaunchedEffect(settledRatingsBaseKey, resumeTick, skipRatingsLookup) {
-        val name = settledVideo.name
-        if (name.isNullOrBlank() || skipRatingsLookup) {
-            settledRatings = null
-            return@LaunchedEffect
-        }
-        val apiKeyHash = try {
-            KV.get(KVKeys.MDBLIST_API_KEY, "").trim().hashCode()
-        } catch (e: Exception) {
-            AppLog.e("HeroSpotlight", e)
-            0
-        }
-        val cacheKey = settledRatingsBaseKey + "|" + apiKeyHash
-        val cachedEntry = heroRatingsCache[cacheKey]
-        if (cachedEntry != null &&
-            System.currentTimeMillis() - cachedEntry.second <= HERO_RATINGS_CACHE_TTL_MS
-        ) {
-            settledRatings = settledRatingsBaseKey to cachedEntry.first
-            return@LaunchedEffect
-        }
-        if (cachedEntry != null) heroRatingsCache.remove(cacheKey)
-        // RatingLookup 缓存命中直接显示；没缓存先等停稳再查，快速滑过的不发请求
-        RatingLookup.cachedForDisplay(name, settledVideo.en, settledVideo.year)?.let { cached ->
-            // 只增不减：与当前已显示的同片评分取并集，刷新不闪没
-            val shown = settledRatings?.takeIf { it.first == settledRatingsBaseKey }?.second
-            settledRatings = settledRatingsBaseKey to RatingLookup.mergeResults(shown, cached)
-            if (RatingLookup.isCompleteForCache(cached)) {
-                heroRatingsCache[cacheKey] = cached to System.currentTimeMillis()
-            }
-            // 够用且在有效期内直接用缓存零请求；缺来源才继续往下补查
-            if (RatingLookup.hasFreshRating(name, settledVideo.en, settledVideo.year)) {
-                return@LaunchedEffect
-            }
-        }
-        delay(HERO_RATINGS_SETTLE_DELAY_MS)
-        val result = RatingLookup.lookup(name, settledVideo.en, settledVideo.year)
-        val shownAfter = settledRatings?.takeIf { it.first == settledRatingsBaseKey }?.second
-        settledRatings = settledRatingsBaseKey to RatingLookup.mergeResults(shownAfter, result)
-        // 不完整（缺豆瓣/MDBList/分级/logo/简介）不入缓存，下次停稳还能补
-        if (RatingLookup.isCompleteForCache(result)) {
-            heroRatingsCache[cacheKey] = result to System.currentTimeMillis()
+    val settledRatingsBaseKey = heroBaseKey(settledVideo)
+    // 同步种子：组合第一帧就读缓存（内存/落盘/完整索引），徽章直接在位不闪
+    val settledSeed = remember(settledRatingsBaseKey, skipRatingsLookup) {
+        if (skipRatingsLookup) null
+        else RatingLookup.cachedForDisplay(settledVideo.name, settledVideo.en, settledVideo.year)
+    }
+    val settledRatingsResult = if (skipRatingsLookup) {
+        null
+    } else {
+        val shown = heroRatingsByKey[settledRatingsBaseKey]
+        when {
+            shown == null -> settledSeed
+            settledSeed == null -> shown
+            else -> RatingLookup.mergeResults(settledSeed, shown)
         }
     }
-    // 显示用结果：键对不上当前片（已切走）就不显示，避免串片
-    val settledRatingsResult = settledRatings
-        ?.takeIf { it.first == settledRatingsBaseKey }?.second
+    // 整轮播预取：进首页后逐张查（缓存优先、够用零请求），
+    // 自动翻页/手动滑到时评分已在位，不现场刷新跳动。顺序查不并发烧额度。
+    LaunchedEffect(videos, skipRatingsLookup, resumeTick) {
+        if (skipRatingsLookup) return@LaunchedEffect
+        delay(600)
+        for (video in videos) {
+            val name = video.name
+            if (name.isNullOrBlank()) continue
+            val key = heroBaseKey(video)
+            RatingLookup.cachedForDisplay(name, video.en, video.year)?.let { cached ->
+                heroRatingsByKey[key] = RatingLookup.mergeResults(heroRatingsByKey[key], cached)
+            }
+            if (RatingLookup.hasFreshRating(name, video.en, video.year)) continue
+            val attempted = heroRatingsAttempted[key] == true
+            val hasResult = heroRatingsByKey[key]?.let { !it.isEmpty } == true
+            if (attempted && hasResult) continue
+            heroRatingsAttempted[key] = true
+            val result = RatingLookup.lookup(name, video.en, video.year)
+            if (!result.isEmpty) {
+                heroRatingsByKey[key] =
+                    RatingLookup.mergeResults(heroRatingsByKey[key], result)
+            }
+        }
+    }
     val settledPic = settledVideo.pic
     val heroSize = rememberHeroImageSizes().poster
     val settledTmdbPath = if (settledVideo.sourceKey == TMDB_SOURCE_KEY) {
@@ -366,19 +354,27 @@ fun HeroSpotlight(
                 .fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // 入场/换片停稳后信息区错峰淡入上浮（标题→徽章→简介），槽位高度恒定不跳版
-            val entrance = remember(settledPage) { Animatable(0f) }
-            LaunchedEffect(settledPage) {
-                entrance.snapTo(0f)
-                entrance.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(700, easing = FastOutSlowInEasing),
-                )
+            // 信息区错峰淡入只在每部片第一次出现时播：旧版按绝对页码 remember，
+            // 每滑一下（含滑回同一张）都从 0 重播，评分徽章跟着淡出淡入跳一下。
+            val entranceSeen = remember { mutableStateMapOf<String, Boolean>() }
+            val entrance = remember(settledRatingsBaseKey) {
+                Animatable(if (entranceSeen[settledRatingsBaseKey] == true) 1f else 0f)
             }
+            LaunchedEffect(settledRatingsBaseKey) {
+                if (entrance.value < 1f) {
+                    entrance.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(700, easing = FastOutSlowInEasing),
+                    )
+                }
+                entranceSeen[settledRatingsBaseKey] = true
+            }
+            val loadedLogos = remember { mutableStateMapOf<String, Boolean>() }
             HeroSpotlightCaption(
                 video = settledVideo,
                 ratings = settledRatingsResult,
                 entrance = { entrance.value },
+                loadedLogos = loadedLogos,
             )
             Box(
                 modifier = Modifier
@@ -407,6 +403,8 @@ private fun HeroSpotlightCaption(
     video: Movie.Video,
     ratings: RatingLookup.Result?,
     entrance: () -> Float = { 1f },
+    // 已加载过的艺术字 logo：滑回同一张直接显示，不再文字→logo 闪换跳动
+    loadedLogos: MutableMap<String, Boolean> = mutableMapOf(),
 ) {
     // 错峰窗口：标题 0–0.45、徽章 0.25–0.7、简介 0.45–1，只动 alpha/位移不改槽位高度
     fun stagger(start: Float, end: Float): Modifier = Modifier.graphicsLayer {
@@ -432,7 +430,9 @@ private fun HeroSpotlightCaption(
         ) {
             // 艺术字开关关时忽略 logo 结果，只显示普通文字标题，槽位高度不变
             val logoPath = if (artTitle) ratings?.logoPath else null
-            var logoLoaded by remember(logoPath) { mutableStateOf(false) }
+            var logoLoaded by remember(logoPath) {
+                mutableStateOf(logoPath != null && loadedLogos[logoPath] == true)
+            }
             var logoFailed by remember(logoPath) { mutableStateOf(false) }
             val logoAlpha by animateFloatAsState(
                 targetValue = if (logoLoaded && !logoFailed) 1f else 0f,
@@ -464,7 +464,7 @@ private fun HeroSpotlightCaption(
                 HeroSpotlightLogoTitle(
                     title = video.name ?: "",
                     logoPath = logoPath,
-                    onSuccess = { logoLoaded = true },
+                    onSuccess = { logoLoaded = true; logoPath?.let { loadedLogos[it] = true } },
                     onError = { logoFailed = true },
                     modifier = Modifier.alpha(logoAlpha),
                 )
@@ -476,9 +476,10 @@ private fun HeroSpotlightCaption(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(heroBadgesSlotHeight(scalePercent))
-                .padding(top = 6.dp)
+                .padding(top = 4.dp)
                 .then(stagger(0.25f, 0.7f)),
-            contentAlignment = Alignment.TopCenter,
+            // 垂直居中：note 一行与分级+徽章两行同中心，替换时不上下跳
+            contentAlignment = Alignment.Center,
         ) {
             val hasBadges = ratings != null &&
                 (ratings.badges.isNotEmpty() ||
@@ -526,7 +527,7 @@ private fun HeroSpotlightCaption(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(HeroOverviewSlotHeight)
-                .padding(top = 6.dp, start = 24.dp, end = 24.dp)
+                .padding(top = 4.dp, start = 24.dp, end = 24.dp)
                 .then(stagger(0.45f, 1f)),
             contentAlignment = Alignment.TopStart,
         ) {
@@ -612,7 +613,7 @@ private fun HeroSpotlightDots(count: Int, selected: Int) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 8.dp),
+            .padding(top = 6.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {

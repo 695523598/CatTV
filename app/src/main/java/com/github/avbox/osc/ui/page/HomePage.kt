@@ -14,6 +14,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.zIndex
@@ -72,6 +73,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -90,12 +92,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.compose.AsyncImage
 import com.github.avbox.osc.R
 import com.github.avbox.osc.bean.Movie
 import com.github.avbox.osc.bean.MovieSort
 import com.github.avbox.osc.bean.TMDB_SOURCE_KEY
 import com.github.avbox.osc.api.AppBootstrap
 import com.github.avbox.osc.data.AppGraph
+import com.github.avbox.osc.api.ApiConfig
+import com.github.avbox.osc.data.EpisodeTotals
+import com.github.avbox.osc.data.PlaybackProgress
 import com.github.avbox.osc.util.HistoryHelper
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flatMapLatest
@@ -118,8 +124,6 @@ import com.github.avbox.osc.ui.components.LocalSheetDismiss
 import com.github.avbox.osc.ui.components.CapsuleSegmentedButton
 import com.github.avbox.osc.ui.components.PosterEntranceEffect
 import com.github.avbox.osc.ui.components.posterEntrance
-import androidx.compose.material3.Slider
-import androidx.compose.ui.graphics.Brush
 import com.github.avbox.osc.ui.components.SearchField
 import com.github.avbox.osc.ui.components.SearchSitesSection
 import com.github.avbox.osc.ui.components.SegmentOption
@@ -151,13 +155,12 @@ import kotlin.math.roundToInt
 
 /** … 小浮窗多级子页（照模板浮窗内展开，← 回上一级）。 */
 private enum class HomeMenuPage {
-    Main, Display, PosterFx, Carousel, EditLayout,
-    CardSelect, Category, Rating,
-    PosterStyle, PosterColumns, Entrance,
+    Main, Display, Carousel, EditLayout,
+    Rating,
     HeroSource, HeroCount, HeroInterval,
 }
 
-private val HomeSourceCapsuleMaxWidth = 240.dp
+private val HomeSourceCapsuleMaxWidth = 216.dp
 
 private const val CapsuleLogoZoom = 1.5f
 
@@ -373,7 +376,7 @@ fun HomePage(
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+                        modifier = Modifier.weight(1f, fill = false).widthIn(max = 150.dp),
                     )
                     Spacer(modifier = Modifier.width(2.dp))
                     Icon(
@@ -402,8 +405,12 @@ fun HomePage(
                     contentAlignment = Alignment.Center,
                 ) {
                     var menuExpanded by remember { mutableStateOf(false) }
+                    var showCardStyleSheet by remember { mutableStateOf(false) }
+                    var showCategoryStyleSheet by remember { mutableStateOf(false) }
+                    var showPosterFxSheet by remember { mutableStateOf(false) }
+                    var posterFxEntranceOnly by remember { mutableStateOf(false) }
+                    var posterFxReturnEdit by remember { mutableStateOf(false) }
                     var menuPage by remember { mutableStateOf(HomeMenuPage.Main) }
-                    var menuBackPage by remember { mutableStateOf(HomeMenuPage.Main) }
                     // 编辑布局浮窗内状态：进子页时载入，保存才落盘
                     var editSections by remember {
                         mutableStateOf<List<HomeSettings.HomeLayoutSection>>(emptyList())
@@ -423,9 +430,9 @@ fun HomePage(
                             .padding(4.dp)
                             .size(22.dp),
                     )
-                    // … 小浮窗多级子菜单（照模板）：主菜单/首页显示/海报与动效/
-                    // 轮播设置/编辑布局及三级选择页全在浮窗内展开，← 回上一级，
-                    // 不跳首页与展示整页（整页仍在设置主页里）、不用底部大弹层。
+                    // … 小浮窗多级子菜单（照模板）：主菜单/首页显示/轮播设置/
+                    // 编辑布局在浮窗内展开，← 回上一级；卡片选择/全部分类/
+                    // 海报与动效改底部大弹层大图（照截图），不跳整页设置。
                     DropdownMenu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
@@ -445,14 +452,6 @@ fun HomePage(
                             .collectAsStateWithLifecycle()
                         val customCardNow by HomeSettings.customCardFlow
                             .collectAsStateWithLifecycle()
-                        val posterColumnsNow by HomeSettings.homePosterColumnsFlow
-                            .collectAsStateWithLifecycle()
-                        val entranceIdNow by HomeSettings.posterEntranceEffectFlow
-                            .collectAsStateWithLifecycle()
-                        val artTitleNow by HomeSettings.artTitleFlow
-                            .collectAsStateWithLifecycle()
-                        val dualAmbienceNow by HomeSettings.dualAmbienceFlow
-                            .collectAsStateWithLifecycle()
                         val immersiveNow by HomeSettings.immersiveHeroFlow
                             .collectAsStateWithLifecycle()
                         val heroSourceNow by HomeSettings.heroSourceFlow
@@ -460,8 +459,6 @@ fun HomePage(
                         val heroCountNow by HomeSettings.heroCountFlow
                             .collectAsStateWithLifecycle()
                         val heroIntervalNow by HomeSettings.heroIntervalSecFlow
-                            .collectAsStateWithLifecycle()
-                        val layoutNow by HomeSettings.layoutFlow
                             .collectAsStateWithLifecycle()
                         // 评分展示计数口径：7 个评分来源（分级单独一项不计入），
                         // 默认全开显示「7项」，与模板一致
@@ -516,7 +513,12 @@ fun HomePage(
                                         iconRes = R.drawable.ic_config_poster_style,
                                         label = "海报与动效",
                                         showArrow = true,
-                                    ) { menuPage = HomeMenuPage.PosterFx }
+                                    ) {
+                                        menuExpanded = false
+                                        posterFxEntranceOnly = false
+                                        posterFxReturnEdit = false
+                                        showPosterFxSheet = true
+                                    }
                                     if (homeLayout ==
                                         HomeSettings.HomeLayout.Horizontal
                                     ) {
@@ -539,13 +541,13 @@ fun HomePage(
                                         } else {
                                             "默认"
                                         },
-                                    ) { menuPage = HomeMenuPage.CardSelect }
+                                    ) { menuExpanded = false; showCardStyleSheet = true }
                                     HomeMenuValueRow(
                                         label = "分类设置",
                                         value = homeCategoryStyleLabel(
                                             categoryStyleNow,
                                         ),
-                                    ) { menuPage = HomeMenuPage.Category }
+                                    ) { menuExpanded = false; showCategoryStyleSheet = true }
                                     HomeMenuValueRow(
                                         label = "评分展示",
                                         value = "${ratingEnabledCount}项",
@@ -558,39 +560,6 @@ fun HomePage(
                                         label = "显示筛选按钮",
                                         checked = showFilter,
                                     ) { HomeSettings.showFilterButton = it }
-                                }
-                                HomeMenuPage.CardSelect -> {
-                                    HomeMenuHeader("卡片选择") {
-                                        menuPage = HomeMenuPage.Display
-                                    }
-                                    HomeMenuRadioRow(
-                                        label = "默认卡片",
-                                        selected = !customCardNow,
-                                    ) { HomeSettings.customCard = false }
-                                    CardViewStyleOptions.forEach { option ->
-                                        HomeMenuRadioRow(
-                                            label = stringResource(option.nameRes),
-                                            selected = customCardNow &&
-                                                cardStyleNow == option.style,
-                                        ) {
-                                            HomeSettings.cardViewStyle = option.style
-                                            HomeSettings.customCard = true
-                                        }
-                                    }
-                                }
-                                HomeMenuPage.Category -> {
-                                    HomeMenuHeader("分类设置") {
-                                        menuPage = HomeMenuPage.Display
-                                    }
-                                    HomeSettings.CategoryStyle.entries
-                                        .forEach { style ->
-                                            HomeMenuRadioRow(
-                                                label = homeCategoryStyleLabel(style),
-                                                selected = categoryStyleNow == style,
-                                            ) {
-                                                HomeSettings.categoryStyle = style
-                                            }
-                                        }
                                 }
                                 HomeMenuPage.Rating -> {
                                     HomeMenuHeader("评分展示") {
@@ -615,89 +584,6 @@ fun HomePage(
                                             vertical = 8.dp,
                                         ),
                                     )
-                                }
-                                HomeMenuPage.PosterFx -> {
-                                    HomeMenuHeader("海报与动效") {
-                                        menuPage = HomeMenuPage.Main
-                                    }
-                                    HomeMenuValueRow(
-                                        label = "海报样式",
-                                        value = if (layoutNow ==
-                                            HomeSettings.HomeLayout.Horizontal
-                                        ) {
-                                            "沉浸"
-                                        } else {
-                                            "普通"
-                                        },
-                                    ) { menuPage = HomeMenuPage.PosterStyle }
-                                    HomeMenuValueRow(
-                                        label = "海报排列数",
-                                        value = if (posterColumnsNow == 0) {
-                                            "自动适配"
-                                        } else {
-                                            "${posterColumnsNow}列"
-                                        },
-                                    ) { menuPage = HomeMenuPage.PosterColumns }
-                                    HomeMenuValueRow(
-                                        label = "海报入场特效",
-                                        value = PosterEntranceEffect
-                                            .fromId(entranceIdNow).label,
-                                    ) {
-                                        menuBackPage = HomeMenuPage.PosterFx
-                                        menuPage = HomeMenuPage.Entrance
-                                    }
-                                    HomeMenuSwitchRow(
-                                        label = "影片艺术字标题",
-                                        checked = artTitleNow,
-                                    ) { HomeSettings.artTitle = it }
-                                    HomeMenuSwitchRow(
-                                        label = "双层氛围背景",
-                                        checked = dualAmbienceNow,
-                                    ) { HomeSettings.dualAmbience = it }
-                                }
-                                HomeMenuPage.PosterStyle -> {
-                                    HomeMenuHeader("海报样式") {
-                                        menuPage = HomeMenuPage.PosterFx
-                                    }
-                                    HomeMenuRadioRow(
-                                        label = "沉浸",
-                                        selected = layoutNow ==
-                                            HomeSettings.HomeLayout.Horizontal,
-                                    ) {
-                                        HomeSettings.layout =
-                                            HomeSettings.HomeLayout.Horizontal
-                                    }
-                                    HomeMenuRadioRow(
-                                        label = "普通",
-                                        selected = layoutNow ==
-                                            HomeSettings.HomeLayout.Vertical,
-                                    ) {
-                                        HomeSettings.layout =
-                                            HomeSettings.HomeLayout.Vertical
-                                    }
-                                }
-                                HomeMenuPage.PosterColumns -> {
-                                    HomeMenuHeader("海报排列数") {
-                                        menuPage = HomeMenuPage.PosterFx
-                                    }
-                                    listOf(0, 3, 4, 5).forEach { columns ->
-                                        HomeMenuRadioRow(
-                                            label = if (columns == 0) {
-                                                "自动适配"
-                                            } else {
-                                                "${columns}列"
-                                            },
-                                            selected = posterColumnsNow == columns,
-                                        ) {
-                                            HomeSettings.homePosterColumns = columns
-                                        }
-                                    }
-                                }
-                                HomeMenuPage.Entrance -> {
-                                    HomeMenuHeader("海报入场特效") {
-                                        menuPage = menuBackPage
-                                    }
-                                    HomeEntranceMenuContent()
                                 }
                                 HomeMenuPage.Carousel -> {
                                     HomeMenuHeader("轮播设置") {
@@ -807,8 +693,10 @@ fun HomePage(
                                             renameText = section.name
                                         },
                                         onEntrance = {
-                                            menuBackPage = HomeMenuPage.EditLayout
-                                            menuPage = HomeMenuPage.Entrance
+                                            menuExpanded = false
+                                            posterFxEntranceOnly = true
+                                            posterFxReturnEdit = true
+                                            showPosterFxSheet = true
                                         },
                                     )
                                     Row(
@@ -891,6 +779,31 @@ fun HomePage(
                                 },
                             )
                         }
+                    }
+                    // 卡片选择/全部分类：底部大弹层上拉（照截图大图预览），
+                    // 不再用小浮窗三级单选页
+                    if (showCardStyleSheet) {
+                        CardViewStylePickerSheet(onDismiss = { showCardStyleSheet = false })
+                    }
+                    if (showCategoryStyleSheet) {
+                        CategoryStylePickerSheet(
+                            onDismiss = { showCategoryStyleSheet = false },
+                        )
+                    }
+                    // 海报与动效：底部大弹层大图（入场特效照模板内页，
+                    // 编辑布局「动效」直达入场页，关弹层回编辑布局浮窗）
+                    if (showPosterFxSheet) {
+                        PosterFxSheet(
+                            entranceOnly = posterFxEntranceOnly,
+                            onDismiss = {
+                                showPosterFxSheet = false
+                                if (posterFxReturnEdit) {
+                                    posterFxReturnEdit = false
+                                    menuPage = HomeMenuPage.EditLayout
+                                    menuExpanded = true
+                                }
+                            },
+                        )
                     }
                 }
             }
@@ -1043,7 +956,22 @@ fun HomePage(
                 }
                 // 编辑布局：全部分区按保存的顺序/改名/显隐渲染
                 items(
-                    layoutSections.filter { !it.hidden },
+                    // 全部分类自动模式：已有导航大卡栏目（播出平台/榜单/厂牌等）
+                    // 显示时隐藏全部分类，避免入口重复（照模板说明真生效）
+                    layoutSections.filter { section ->
+                        !section.hidden && !(
+                            section.id == "cats" &&
+                                categoryStyle == HomeSettings.CategoryStyle.Auto &&
+                                layoutSections.any {
+                                    !it.hidden && it.id in setOf(
+                                        HomeSettings.HomeExtraSection.Platform.key,
+                                        HomeSettings.HomeExtraSection.Hot.key,
+                                        HomeSettings.HomeExtraSection.Studio.key,
+                                        HomeSettings.HomeExtraSection.PlatformHot.key,
+                                    )
+                                }
+                            )
+                    },
                     key = { it.id },
                 ) { section ->
                     when (section.id) {
@@ -1081,6 +1009,7 @@ fun HomePage(
                                     PartitionSection(
                                         title = section.name,
                                         sectionId = section.id,
+                                        entranceEffect = true,
                                         viewStyle = section.viewStyle,
                                         showTitle = section.showTitle,
                                         showYear = section.showYear,
@@ -1544,111 +1473,14 @@ private fun HomeMenuRadioRow(
 private fun homeCategoryStyleLabel(style: HomeSettings.CategoryStyle): String =
     when (style) {
         HomeSettings.CategoryStyle.Auto -> "自动"
-        HomeSettings.CategoryStyle.SlantGallery -> "斜切画廊"
-        HomeSettings.CategoryStyle.MidnightLibrary -> "午夜书库"
+        HomeSettings.CategoryStyle.SlantGallery -> "斜影画廊"
+        HomeSettings.CategoryStyle.MidnightLibrary -> "午夜片库"
         HomeSettings.CategoryStyle.SlantDuo -> "斜切双封"
-        HomeSettings.CategoryStyle.StepAlbum -> "阶梯相册"
+        HomeSettings.CategoryStyle.StepAlbum -> "阶梯画册"
         HomeSettings.CategoryStyle.GlassCapsule -> "玻璃胶囊"
         HomeSettings.CategoryStyle.BigPoster -> "大海报"
         HomeSettings.CategoryStyle.RoundGrid -> "圆形网格"
     }
-
-/**
- * 「海报入场特效」浮窗子页：6 张小海报预览点按重播 + 特效单选 + 时长滑杆，
- * 点选立即保存（与海报与动效/编辑布局动效共用同一份 HomeSettings 状态）。
- */
-@Composable
-private fun HomeEntranceMenuContent() {
-    val entranceId by HomeSettings.posterEntranceEffectFlow
-        .collectAsStateWithLifecycle()
-    val durationMs by HomeSettings.posterEntranceDurationMsFlow
-        .collectAsStateWithLifecycle()
-    val effect = PosterEntranceEffect.fromId(entranceId)
-    val previewSession = remember { System.currentTimeMillis() }
-    var replayKey by remember { mutableStateOf(0) }
-    val previewGradients = listOf(
-        listOf(Color(0xFF3B4CC0), Color(0xFF7B2CBF)),
-        listOf(Color(0xFF0F766E), Color(0xFF65A30D)),
-        listOf(Color(0xFFB45309), Color(0xFFDC2626)),
-        listOf(Color(0xFF1E3A8A), Color(0xFF0EA5E9)),
-        listOf(Color(0xFF9D174D), Color(0xFFF59E0B)),
-        listOf(Color(0xFF065F46), Color(0xFF2563EB)),
-    )
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surfaceBright)
-            .clickable { replayKey++ }
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        previewGradients.chunked(3).forEachIndexed { rowIndex, rowGradients ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                rowGradients.forEachIndexed { colIndex, gradient ->
-                    val index = rowIndex * 3 + colIndex
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .aspectRatio(2f / 3f)
-                            .posterEntrance(
-                                index = index,
-                                columns = 3,
-                                effect = effect,
-                                durationMs = durationMs,
-                                playKey = previewSession to replayKey,
-                            )
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Brush.verticalGradient(gradient)),
-                    )
-                }
-            }
-        }
-    }
-    Text(
-        text = "点预览重播",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-    )
-    PosterEntranceEffect.entries.forEach { item ->
-        HomeMenuRadioRow(label = item.label, selected = effect == item) {
-            HomeSettings.posterEntranceEffect = item.id
-            replayKey++
-        }
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = "动画时长",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f),
-        )
-        Text(
-            text = "$durationMs ms",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.primary,
-        )
-    }
-    Slider(
-        value = durationMs.toFloat(),
-        onValueChange = { value ->
-            HomeSettings.posterEntranceDurationMs =
-                ((value / 50f).roundToInt() * 50).coerceIn(300, 2000)
-        },
-        onValueChangeFinished = { replayKey++ },
-        valueRange = 300f..2000f,
-        steps = 33,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp),
-    )
-}
 
 /**
  * 「编辑布局」浮窗子页栏目行：栏目名（点改名）+ 动效 + 隐藏/显示 + 拖动手柄。
@@ -1836,8 +1668,11 @@ private fun HomeEditLayoutMenuContent(
 
 
 /**
- * 首页观看历史栏目：与记录页同一数据源（historyRepository 按订阅 cid 观察，
- * 条数上限与历史记录上限设置一致），无痕或无历史时整栏不渲染。
+ * 首页历史观看栏目（照模板）：横版 16:9 小卡横滑，卡上左上源名、右上集数
+ * （当前/总集数）、右下进度百分比、底部细进度条，片名在卡下方一行。
+ * 与记录页同一数据源；进度百分比取 PlaybackProgress 真字段、总集数取
+ * EpisodeTotals/note 解析，查不到不造假（无百分比不显示、进度条退集数比例）。
+ * 开关与…浮窗/设置同源，关掉/无痕/无历史整栏不渲染。
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @Composable
@@ -1859,44 +1694,151 @@ private fun HomeWatchHistorySection(modifier: Modifier = Modifier) {
     }
     val items by historyFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     if (items.isEmpty()) return
+    val percents by PlaybackProgress.percents.collectAsStateWithLifecycle()
+    val episodeTotals = remember(items) { EpisodeTotals.snapshot() }
+    // 卡宽约屏宽 42%（缩小一点，照模板布局）
+    val cardWidth = (LocalConfiguration.current.screenWidthDp * 0.42f).dp
     Column(modifier = modifier.padding(vertical = 6.dp)) {
         Text(
-            text = "观看历史",
+            text = "历史观看",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
         )
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             items(items.take(20), key = { (it.sourceKey ?: "") + "|" + (it.id ?: "") }) { item ->
-                val video = remember(item) {
-                    Movie.Video().apply {
-                        id = item.id
-                        name = item.name
-                        en = item.en
-                        pic = item.pic
-                        note = item.note
-                        year = item.year
-                        sourceKey = item.sourceKey
-                    }
+                val key = (item.sourceKey ?: "") + "|" + (item.id ?: "")
+                val percent = percents[key]?.takeIf { it in 0..100 }
+                val numbered = item.playNote.isEmpty() ||
+                    EpisodeTotals.isNumberedEpisode(item.playNote)
+                val total = if (numbered) {
+                    episodeTotals[key]
+                        ?: Regex("(\\d+)\\s*[集期]").find(item.note.orEmpty())
+                            ?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 2..1000 }
+                        ?: Regex("(\\d+)\\s*[集期]").find(item.state.orEmpty())
+                            ?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 2..1000 }
+                } else {
+                    null
                 }
-                VodCard(
-                    video = video,
-                    onClick = {
-                        context.jumpToDetail(
-                            item.id,
-                            item.sourceKey,
-                            item.name,
-                            item.pic,
+                val current = (item.playIndex + 1).coerceAtLeast(1)
+                val episodeText = when {
+                    total != null -> "${current.coerceIn(1, total)}/$total"
+                    numbered && current > 1 -> "第${current}集"
+                    item.playNote.isNotEmpty() -> item.playNote
+                    else -> ""
+                }
+                val sourceText = item.sourceName.ifEmpty {
+                    item.sourceKey?.let { ApiConfig.get().getSource(it)?.name }.orEmpty()
+                }
+                val barFraction = percent?.let { it / 100f }
+                    ?: total?.let { current.coerceIn(1, it).toFloat() / it }
+                Column(
+                    modifier = Modifier
+                        .width(cardWidth)
+                        .clickable {
+                            context.jumpToDetail(
+                                item.id,
+                                item.sourceKey,
+                                item.name,
+                                item.pic,
+                            )
+                        },
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainer),
+                    ) {
+                        if (!item.pic.isNullOrBlank()) {
+                            AsyncImage(
+                                model = item.pic,
+                                contentDescription = item.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        // 上下轻渐变保证角标小字可读
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            Color.Black.copy(alpha = 0.45f),
+                                            Color.Transparent,
+                                            Color.Transparent,
+                                            Color.Black.copy(alpha = 0.45f),
+                                        ),
+                                    ),
+                                ),
                         )
-                    },
-                    onLongClick = {},
-                    modifier = Modifier.width(110.dp),
-                    style = VodCardStyle.Stacked,
-                )
+                        if (sourceText.isNotEmpty()) {
+                            Text(
+                                text = "◎ $sourceText",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(start = 8.dp, top = 6.dp, end = 44.dp),
+                            )
+                        }
+                        if (episodeText.isNotEmpty()) {
+                            Text(
+                                text = episodeText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(end = 8.dp, top = 6.dp),
+                            )
+                        }
+                        if (percent != null) {
+                            Text(
+                                text = "$percent%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(end = 8.dp, bottom = 8.dp),
+                            )
+                        }
+                        if (barFraction != null) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                                    .height(2.5.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(Color.White.copy(alpha = 0.35f)),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(barFraction.coerceIn(0f, 1f))
+                                        .fillMaxSize()
+                                        .background(Color.White),
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = item.name.orEmpty(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
             }
         }
     }
@@ -1981,6 +1923,8 @@ private fun PartitionSection(
     title: String,
     // 分区稳定 id（编辑布局 section.id），海报入场特效 playKey 用；缺省用标题
     sectionId: String = "",
+    // 入场特效范围：只给我们添加的栏目（推荐），源站接口的分类分区不加
+    entranceEffect: Boolean = false,
     // 栏目独立风格：viewStyle null 跟随全局；showTitle/showYear 控标题/年份；
     // sizeScale 相对全局卡宽缩放（小 0.85/中 1/大 1.2）
     viewStyle: HomeSettings.CardViewStyle? = null,
@@ -2096,12 +2040,20 @@ private fun PartitionSection(
                 itemsIndexed(visibleVideos) { index, video ->
                     val cardModifier = Modifier
                         .width(effectiveCardWidth)
-                        // 海报入场特效：只首屏前若干张动画（index>30 内部直接落位），
-                        // playKey=分区id+首片标识，同批 AUTO 同一种、数据换批才重播；
-                        // 点击行为不动
+                        // 海报入场特效只应用我们添加的栏目（推荐）；
+                        // 源站接口的分类分区传 OFF 无入场动画，不动人家栏目。
+                        // playKey=分区id+首片标识，同批 AUTO 同一种、数据换批才重播
                         .posterEntrance(
                             index = index,
                             columns = 4,
+                            effect = if (entranceEffect) {
+                                PosterEntranceEffect.fromId(
+                                    HomeSettings.posterEntranceEffect,
+                                )
+                            } else {
+                                PosterEntranceEffect.OFF
+                            },
+                            durationMs = HomeSettings.posterEntranceDurationMs,
                             playKey = sectionId.ifEmpty { title } + "|" +
                                 (visibleVideos.firstOrNull()?.name.orEmpty()) +
                                 "|" +
@@ -2184,7 +2136,7 @@ private fun HomeCategoryChips(
     sizeScale: Float = 1f,
 ) {
     if (sorts.isEmpty()) return
-    Column(modifier = modifier.padding(top = 16.dp, bottom = 10.dp)) {
+    Column(modifier = modifier.padding(top = 12.dp, bottom = 18.dp)) {
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium,
@@ -2195,7 +2147,7 @@ private fun HomeCategoryChips(
         when (style) {
             // 自动：保持原来的文字胶囊按钮
             HomeSettings.CategoryStyle.Auto -> LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(sorts) { sort ->
@@ -2212,7 +2164,7 @@ private fun HomeCategoryChips(
                 }
             }
             HomeSettings.CategoryStyle.GlassCapsule -> LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(sorts) { sort ->
@@ -2227,7 +2179,7 @@ private fun HomeCategoryChips(
             }
             // 其余样式：一排海报拼贴卡，点卡进对应分类
             else -> LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(sorts) { sort ->

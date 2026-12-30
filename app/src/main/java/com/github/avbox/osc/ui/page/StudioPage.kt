@@ -719,7 +719,9 @@ fun StudioPage(
                                 HotCard(
                                     title = stringResource(R.string.studio_hot_movies),
                                     hits = hotMovies,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .posterEntrance(0, 2, "studio_hot"),
                                     onOpenList = {
                                         rankRequest = TmdbHomeListRequest(
                                             title = "热门电影",
@@ -733,7 +735,9 @@ fun StudioPage(
                                 HotCard(
                                     title = stringResource(R.string.studio_hot_tv),
                                     hits = hotTv,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .posterEntrance(1, 2, "studio_hot"),
                                     onOpenList = {
                                         rankRequest = TmdbHomeListRequest(
                                             title = "热门剧集",
@@ -747,14 +751,20 @@ fun StudioPage(
                     }
                 }
                 // 两列网格（LazyColumn 内手动分行，避免嵌套滚动）
-                items(filtered.chunked(2), key = { row ->
+                itemsIndexed(filtered.chunked(2), key = { _, row ->
                     row.joinToString("|") { it.companyId.toString() + "_" + it.companyQuery }
-                }) { row ->
+                }) { rowIndex, row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        row.forEach { studio ->
+                        row.forEachIndexed { colIndex, studio ->
                             StudioCard(
                                 studio = studio,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .posterEntrance(
+                                        rowIndex * 2 + colIndex,
+                                        2,
+                                        "studio_grid_" + category,
+                                    ),
                                 onClick = { selected = studio },
                             )
                         }
@@ -1964,7 +1974,17 @@ internal fun StudioHomeSections(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                items(platforms, key = { it.provider.id.toString() + it.region }) { platform ->
+                itemsIndexed(
+                    platforms,
+                    key = { _, it -> it.provider.id.toString() + it.region },
+                ) { index, platform ->
+                    Box(
+                        modifier = Modifier.posterEntrance(
+                            index,
+                            2,
+                            "home_platform",
+                        ),
+                    ) {
                     HomePlatformCard(
                         platform = platform,
                         widthScale = sizeScale(
@@ -1981,6 +2001,7 @@ internal fun StudioHomeSections(
                             )
                         },
                     )
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(14.dp))
@@ -1997,6 +2018,9 @@ internal fun StudioHomeSections(
             ) {
                 if (hotMovies.isNotEmpty()) {
                     item(key = "hot_movie") {
+                        Box(
+                            modifier = Modifier.posterEntrance(0, 2, "home_hot"),
+                        ) {
                         HomeRankCard(
                             title = stringResource(R.string.home_hot_movie_card),
                             hits = hotMovies.take(3),
@@ -2013,10 +2037,14 @@ internal fun StudioHomeSections(
                             },
                             onFilmClick = onFilmClick,
                         )
+                        }
                     }
                 }
                 if (hotAll.isNotEmpty()) {
                     item(key = "hot_all") {
+                        Box(
+                            modifier = Modifier.posterEntrance(1, 2, "home_hot"),
+                        ) {
                         HomeRankCard(
                             title = stringResource(R.string.home_hot_tmdb_card),
                             hits = hotAll.take(3),
@@ -2033,6 +2061,7 @@ internal fun StudioHomeSections(
                             },
                             onFilmClick = onFilmClick,
                         )
+                        }
                     }
                 }
             }
@@ -2050,7 +2079,10 @@ internal fun StudioHomeSections(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(STUDIOS, key = { it.companyQuery }) { studio ->
+            itemsIndexed(STUDIOS, key = { _, it -> it.companyQuery }) { index, studio ->
+                Box(
+                    modifier = Modifier.posterEntrance(index, 2, "home_studio"),
+                ) {
                 HomeStudioCard(
                     studio = studio,
                     ready = ready,
@@ -2059,6 +2091,7 @@ internal fun StudioHomeSections(
                     ),
                     onClick = { onStudioClick(studio) },
                 )
+                }
             }
         }
         Spacer(modifier = Modifier.height(14.dp))
@@ -2072,7 +2105,17 @@ internal fun StudioHomeSections(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                items(platforms, key = { "hot_" + it.provider.id + it.region }) { platform ->
+                itemsIndexed(
+                    platforms,
+                    key = { _, it -> "hot_" + it.provider.id + it.region },
+                ) { index, platform ->
+                    Box(
+                        modifier = Modifier.posterEntrance(
+                            index,
+                            2,
+                            "home_platform_hot",
+                        ),
+                    ) {
                     HomeRankCard(
                         title = stringResource(
                             R.string.home_platform_hot_card,
@@ -2094,6 +2137,7 @@ internal fun StudioHomeSections(
                         },
                         onFilmClick = onFilmClick,
                     )
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(14.dp))

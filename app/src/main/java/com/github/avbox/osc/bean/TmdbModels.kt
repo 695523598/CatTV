@@ -36,6 +36,9 @@ data class TmdbDetail(
     // 详情页元信息用：时长（分钟，剧集取单集时长）与完整上映/首播日期（yyyy-MM-dd），没有为 0/空
     val runtimeMinutes: Int = 0,
     val releaseDate: String = "",
+    // TMDB 分级（content_ratings/release_dates 的 certification，如 "12+"/"TV-14"）；
+    // MDBList parental 缺失时兜底大海报/详情分级标。可空兼容旧缓存 JSON 缺字段
+    val certification: String? = null,
 )
 
 data class TmdbSeason(

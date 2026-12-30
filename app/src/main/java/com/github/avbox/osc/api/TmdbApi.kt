@@ -622,7 +622,42 @@ object TmdbApi {
             releaseDate = root.stringOrNull("release_date")
                 ?: root.stringOrNull("first_air_date")
                 ?: "",
+            certification = parseCertification(root),
         )
+    }
+
+    /**
+     * TMDB 分级兜底：剧集 content_ratings.results[].rating、
+     * 电影 release_dates.results[].release_dates[].certification。
+     * 优先台/港/韩/日/美（与模板 12+ 辅12级口径接近），都没有取第一个非空。
+     */
+    private fun parseCertification(root: com.google.gson.JsonObject): String? {
+        val found = mutableListOf<Pair<String, String>>()
+        root.getAsJsonObject("content_ratings")?.arrayOrNull(RESULTS_KEY)?.forEach { element ->
+            if (!element.isJsonObject) return@forEach
+            val item = element.asJsonObject
+            val rating = item.stringOrNull("rating")?.trim().orEmpty()
+            if (rating.isNotEmpty()) {
+                found += (item.stringOrNull("iso_3166_1").orEmpty() to rating)
+            }
+        }
+        root.getAsJsonObject("release_dates")?.arrayOrNull(RESULTS_KEY)?.forEach { element ->
+            if (!element.isJsonObject) return@forEach
+            val item = element.asJsonObject
+            val country = item.stringOrNull("iso_3166_1").orEmpty()
+            item.arrayOrNull("release_dates")?.forEach { dateElement ->
+                if (!dateElement.isJsonObject) return@forEach
+                val cert = dateElement.asJsonObject
+                    .stringOrNull("certification")?.trim().orEmpty()
+                if (cert.isNotEmpty()) found += (country to cert)
+            }
+        }
+        if (found.isEmpty()) return null
+        for (country in listOf("TW", "HK", "KR", "JP", "US", "GB", "CN")) {
+            found.firstOrNull { it.first.equals(country, ignoreCase = true) }
+                ?.let { return it.second }
+        }
+        return found.first().second
     }
 
     fun parseSeasonEpisodes(json: String): List<TmdbEpisode> {
@@ -1209,7 +1244,7 @@ object TmdbApi {
             val url = apiBaseUrl(apiBaseUrl) + "/" + API_PATH + "/" + mediaType + "/" + id
             val response = RatingHttp.getRaw(url, fallbackUrl(url, apiBaseUrl), init = authInit(apiKey) {
                 params("language", searchLanguage())
-                params("append_to_response", CREDITS_KEY)
+                params("append_to_response", CREDITS_KEY + ",content_ratings,release_dates")
             })
             val text = String(response.body, Charsets.UTF_8)
             if (response.code !in HTTP_SUCCESS_MIN..HTTP_SUCCESS_MAX) {
