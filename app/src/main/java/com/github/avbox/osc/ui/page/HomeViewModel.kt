@@ -297,6 +297,13 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
             // 冷启动多次后台 Ready 到这里直接返回，等在飞那次出结果；
             // 这是恢复昨天正常版「只发一次 homeContent」的关键。
             AppLog.i("echo--sort-loadHome-coalesce: key=$newKey bg=$background")
+            // 合并等待也不能丢看门狗：若此前看门狗被空源分支取消，
+            // 这里按转圈锚点剩余时间补上，保证转圈有硬期限。
+            if (_pageLoading.value && watchdogJob?.isActive != true) {
+                val elapsed = if (pageLoadingSinceMs == 0L) 0L
+                    else System.currentTimeMillis() - pageLoadingSinceMs
+                armWatchdog((PAGE_LOADING_HARD_MS - elapsed).coerceAtLeast(0L))
+            }
             return
         }
         if (background && sameKey && _sources.value.isNotEmpty()) {
@@ -387,6 +394,8 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
             watchdogJob?.cancel()
             watchdogJob = scope.launch {
                 delay(15_000)
+                // 代次变了说明有新一轮加载接管，它自带看门狗；
+                // 代次没变则必须落失败态，绝不无限 Loading。
                 if (gen == loadGeneration) onHomeLoadTimeout(graceExpired = true)
             }
             return
@@ -485,6 +494,11 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
         scope.launch {
             delay(delayMs)
             if (loadingSourceKey == key && loadGeneration == gen) {
+                if (_pageLoading.value && watchdogJob?.isActive != true) {
+                    val elapsed = if (pageLoadingSinceMs == 0L) 0L
+                        else System.currentTimeMillis() - pageLoadingSinceMs
+                    armWatchdog((PAGE_LOADING_HARD_MS - elapsed).coerceAtLeast(0L))
+                }
                 launchGetSort(key)
             }
         }
