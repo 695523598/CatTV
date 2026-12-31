@@ -135,7 +135,8 @@ class PlaybackFetch(private val controller: PlaybackController) {
                 val iso = MediaSources.isIsoFormat(info.optString("format", "")) || MediaSources.isIsoUri(url)
                 if (iso) AppLog.i("echo-iso-play: format=" + info.optString("format", ""))
                 controller.setUserPickedLine(false)
-                val danmaku = info.optString("danmaku", "").trim { it <= ' ' }
+                // 片源自带弹幕优先：认 danmaku 及常见别名字段，值可为字符串地址或 {url:...} 对象
+                val danmaku = extractDanmakuField(info)
                 val danmuProgressKey = controller.progressKey()
                 controller.setWebUserAgent(null)
                 controller.setWebHeaderMap(null)
@@ -209,10 +210,30 @@ class PlaybackFetch(private val controller: PlaybackController) {
         val key = controller.progressKey()
         danmuJob?.cancel()
         danmuJob = scope.launch {
-            val url = DanmakuApi.search(vod.name, if (series == null) "" else series.name, vod.en ?: "")
+            var url = DanmakuApi.search(vod.name, if (series == null) "" else series.name, vod.en ?: "")
+            if (url.isNullOrEmpty()) {
+                // 自动匹配失败隔 4 秒再试一次（API 偶发超时/抖动），仍失败静默无弹幕不打扰播放
+                kotlinx.coroutines.delay(4000L)
+                if (!TextUtils.equals(key, controller.progressKey())) return@launch
+                url = DanmakuApi.search(vod.name, if (series == null) "" else series.name, vod.en ?: "")
+            }
             if (!TextUtils.equals(key, controller.progressKey())) return@launch
             checkDanmu(url ?: "", null)
         }
+    }
+
+    /** playerContent 自带弹幕字段：danmaku/danmu/danmakuUrl/danmuUrl/dmUrl，字符串或对象 url。 */
+    private fun extractDanmakuField(info: JSONObject): String {
+        for (key in arrayOf("danmaku", "danmu", "danmakuUrl", "danmuUrl", "dmUrl")) {
+            val value = info.opt(key) ?: continue
+            val text = when (value) {
+                is JSONObject -> value.optString("url", "")
+                is JSONArray -> if (value.length() > 0) value.optString(0, "") else ""
+                else -> value.toString()
+            }.trim { it <= ' ' }
+            if (text.isNotEmpty() && text != "null") return text
+        }
+        return ""
     }
 
     private fun checkDanmu(danmaku: String, onFailed: Runnable?) {

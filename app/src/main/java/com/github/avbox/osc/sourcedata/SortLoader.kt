@@ -13,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import java.io.IOException
 import java.net.URLEncoder
@@ -64,6 +65,16 @@ class SortLoader(
         val sortXml = AbsSortXml()
         sortXml.loadFailed = true
         sortResult.postValue(attachSortSource(sourceKey, sortXml))
+    }
+
+    // 推荐列表只是沉浸海报的料，不能堵住已拿到的分类：
+    // homeRecList 慢/挂时 12 秒放弃推荐、先把分类发出去出内容，
+    // 沉浸海报可由分区首批视频补（fillRecFromPartition）。
+    private suspend fun homeRecListBounded(
+        sourceBean: SourceBean,
+        ids: ArrayList<String?>?,
+    ): MutableList<Movie.Video>? = withTimeoutOrNull(12_000) {
+        listLoader.homeRecList(sourceBean, ids)
     }
 
     private fun hasActionSort(sortXml: AbsSortXml?): Boolean {
@@ -149,7 +160,7 @@ class SortLoader(
                 val sp = ApiConfig.get().getCSP(sourceBean)
                 val json = SpiderReaper.track(sp) { sp.homeContent(true) }
                 json
-            }, sourceBean.playTimeoutSeconds() * 1000L, "echo--getSort--" + sourceBean.key)
+            }, maxOf(sourceBean.playTimeoutSeconds(), 30) * 1000L, "echo--getSort--" + sourceBean.key)
         }
         if (sortJson == null) {
             AppLog.i("echo--getSort-spider-null:$sourceKey")
@@ -174,7 +185,7 @@ class SortLoader(
             postSortResult(sourceKey, sortXml)
             cacheSort(sourceKey, sortXml)
         } else {
-            sortXml.videoList = listLoader.homeRecList(sourceBean, null)
+            sortXml.videoList = homeRecListBounded(sourceBean, null)
             postSortResult(sourceKey, sortXml)
             cacheSort(sourceKey, sortXml)
         }
@@ -211,7 +222,7 @@ class SortLoader(
                 for (vod in recVideoList) {
                     ids.add(vod.id)
                 }
-                sortXml.videoList = listLoader.homeRecList(sourceBean, ids)
+                sortXml.videoList = homeRecListBounded(sourceBean, ids)
                 postSortResult(sourceKey, sortXml)
                 cacheSort(sourceKey, sortXml)
             } else if (sortXml.classes != null) {
@@ -254,7 +265,7 @@ class SortLoader(
                     postSortResult(sourceKey, sortXml)
                     cacheSort(sourceKey, sortXml)
                 } else {
-                    sortXml.videoList = listLoader.homeRecList(sourceBean, null)
+                    sortXml.videoList = homeRecListBounded(sourceBean, null)
                     postSortResult(sourceKey, sortXml)
                     cacheSort(sourceKey, sortXml)
                 }

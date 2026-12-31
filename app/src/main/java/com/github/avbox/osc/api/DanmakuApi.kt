@@ -131,7 +131,7 @@ class DanmakuApi {
             val seq = nextSearch()
             setStatus(DanmuMatchState.SEARCHING, show = name ?: "")
             val result = withContext(Dispatchers.IO) {
-                try {
+                val primary = try {
                     if (!hasPlaceholder(apiUrl) && !isDanmakuSearchApi(apiUrl)) {
                         searchBuiltin(apiUrl, name, episode, altName, seq, force)
                     } else {
@@ -145,6 +145,20 @@ class DanmakuApi {
                     ensureCurrent(seq)
                     AppLog.e("echo-danmaku search start error: " + th.message)
                     null
+                }
+                // 自定义/订阅配置的弹幕 API 挂了或没匹配上时，回退内置 API 再自动匹配一次
+                if ((primary == null || primary.xml.isEmpty()) && apiUrl != BUILTIN_API) {
+                    try {
+                        searchBuiltin(BUILTIN_API, name, episode, altName, seq, force) ?: primary
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (th: Throwable) {
+                        ensureCurrent(seq)
+                        AppLog.e("echo-danmaku builtin fallback error: " + th.message)
+                        primary
+                    }
+                } else {
+                    primary
                 }
             }
             if (result != null && result.xml.isNotEmpty()) {
@@ -575,7 +589,7 @@ class DanmakuApi {
                 val title = firstString(item, "animeTitle", "title", "name")
                 val id = firstString(item, "animeId", "id")
                 val score = scoreTitle(keyword, title, season)
-                if (score < 40 && candidates.isNotEmpty()) return
+                if (score < 40) return // 阈值严格执行：分太低宁可没弹幕，不串片
                 candidates.add(
                     AnimeCandidate(id, title, item.optJSONArray("episodes"), isMovieType(item), score),
                 )

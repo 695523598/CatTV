@@ -172,9 +172,11 @@ object AppBootstrap {
                 // 首页源是蜘蛛源时，配置应用那次 loadHome 往往赶在 jar
                 // 下好之前跑、分类先失败；jar 到位后必须再发 Ready 触发
                 // loadHome 自动补齐，否则只能退出重进才出内容。
-                if (bootGeneration.isLatest(generation) &&
-                    ApiConfig.get().homeSourceBean().type == 3
-                ) {
+                // 不能看代次：冷启动配置刷新/迟到应用会推进代次，
+                // jar 慢一步就绪时 Ready 被吞，分类失败后没人重试，
+                // 内容永远出不来。发 Ready 只触发后台 loadHome，
+                // 已有内容时首页会跳过，不会闪转圈或打扰用户。
+                if (ApiConfig.get().homeSourceBean().type == 3) {
                     _state.value = Boot.Ready(bootGeneration.next())
                 }
             } else {
