@@ -22,6 +22,8 @@ import com.github.avbox.osc.ui.theme.NavCustomState
 import android.widget.Toast
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -335,13 +337,32 @@ fun HomePage(
         label = "homeBackdrop",
     )
 
+    // 顶部悬浮胶囊+…按钮跟底部导航同一套上下滑信号：上滑滑出隐藏、
+    // 下滑/回顶部滑回；只做 offset+淡出，不改顶部间距与内容布局，不跳动。
+    val barsVisible = LocalBarsVisible.current
+    val topBarHideOffset by animateDpAsState(
+        targetValue = if (barsVisible) 0.dp else (-90).dp,
+        animationSpec = tween(280),
+        label = "topBarHideOffset",
+    )
+    val topBarHideAlpha by animateFloatAsState(
+        targetValue = if (barsVisible) 1f else 0f,
+        animationSpec = tween(220),
+        label = "topBarHideAlpha",
+    )
+
     AppTopBarScaffold(
         collapseEnabled = false,
         topBarStartInset = navStart,
         topScrimEnabled = homeLayout != HomeSettings.HomeLayout.Horizontal,
         containerColor = backdropContainer,
         titleContent = {
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .offset(y = topBarHideOffset)
+                    .graphicsLayer { alpha = topBarHideAlpha },
+            ) {
                 Row(
                     modifier = Modifier
                         .widthIn(
@@ -352,7 +373,7 @@ fun HomePage(
                         )
                         .glassTopBarSurface(ContinuousCapsule, MaterialTheme.colorScheme.cardContainer)
                         .heightIn(min = 40.dp)
-                        .clickable {
+                        .clickable(enabled = barsVisible) {
                             vm.refreshSubscribes()
                             showSourceSheet = true
                         }
@@ -405,6 +426,8 @@ fun HomePage(
             // 搜索站点已迁到左边源胶囊弹层，此处不再重复搜索设置入口。
             Row(
                 modifier = Modifier
+                    .offset(y = topBarHideOffset)
+                    .graphicsLayer { alpha = topBarHideAlpha }
                     .height(topButtonDp)
                     .glassTopBarSurface(ContinuousCapsule, MaterialTheme.colorScheme.surfaceBright),
                 verticalAlignment = Alignment.CenterVertically,
@@ -432,7 +455,7 @@ fun HomePage(
                         tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .clickable {
+                            .clickable(enabled = barsVisible) {
                                 menuPage = HomeMenuPage.Main
                                 menuExpanded = true
                             }

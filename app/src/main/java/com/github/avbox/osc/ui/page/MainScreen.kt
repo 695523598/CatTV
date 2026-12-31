@@ -54,6 +54,7 @@ import androidx.compose.material3.ShortNavigationBarItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -113,6 +114,9 @@ import com.github.avbox.osc.util.HomeSettings
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.launch
+
+/** 上下滑显隐信号：与底部导航同一套，上滑隐藏、下滑/回顶部显示。首页顶部悬浮胶囊与…按钮跟随。 */
+internal val LocalBarsVisible = compositionLocalOf { true }
 
 private enum class AppTab(@StringRes val labelRes: Int, @DrawableRes val icon: Int) {
     HOME(R.string.tab_home, R.drawable.ic_tab_home),
@@ -417,6 +421,7 @@ private fun MainContent() {
         LocalSheetHost provides sheetHost,
         LocalTopBarGlassPauseRecording provides pauseTopBarRecording,
         LocalWallpaperActive provides wallpaper.active,
+        LocalBarsVisible provides (navVisible || railMode),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             // 壁纸垫最底层，各页容器色半透明罩在上面（见 AppTopBarScaffold）
