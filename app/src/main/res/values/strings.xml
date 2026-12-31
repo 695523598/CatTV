@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">AVBox</string>
+    <string name="app_name">星影</string>
 
     <string name="settings_language">语言</string>
     <string name="settings_group_language_layout">语言与布局</string>
@@ -177,7 +177,7 @@
     <string name="search_fail_generic">这个源搜索失败</string>
 
     <string name="cast_title">投屏到设备</string>
-    <string name="cast_hint">确认电视/盒子已安装AVBox或已打开DLNA投屏\n电视/盒子与手机连接在同一Wi-Fi下</string>
+    <string name="cast_hint">确认电视/盒子已安装星影或已打开DLNA投屏\n电视/盒子与手机连接在同一Wi-Fi下</string>
     <string name="cast_permission_hint">需要允许「附近的设备」权限才能搜索投屏设备\n开启后点「刷新」重试</string>
     <string name="cast_searching">正在搜索设备...</string>
     <string name="cast_no_device">未找到可用设备</string>
@@ -839,7 +839,7 @@
     <string name="toast_local_missing_files_all_files">还有 %1$d 个同目录文件没搬过来,请选择该配置所在的文件夹(开启「所有文件访问」后可直接引用原目录,不必搬文件)</string>
     <string name="toast_storage_asked_by_spider">权限由爬虫模块申请</string>
     <string name="toast_local_tree_denied">没拿到该配置所在文件夹的授权,已取消导入(可再点一次重试)</string>
-    <string name="toast_local_tree_forbidden">该配置在系统不允许授权的目录里(存储根/下载/Android),请把它放进自建文件夹(如 手机存储/AVBox/)后再导入</string>
+    <string name="toast_local_tree_forbidden">该配置在系统不允许授权的目录里(存储根/下载/Android),请把它放进自建文件夹(如 手机存储/星影/)后再导入</string>
     <string name="toast_local_refs_missing">还有 %1$d 个同目录引用的文件没搬过来,该源可能不可用(可重新导入)</string>
     <string name="player_channel_mono">单声道</string>
     <string name="player_channel_stereo">立体声</string>
@@ -941,7 +941,7 @@
     <string name="settings_entry_advanced">高级设置</string>
     <string name="settings_entry_feedback">联系与反馈</string>
     <string name="settings_entry_update">应用更新</string>
-    <string name="settings_entry_about_cattv">关于 CatTV</string>
+    <string name="settings_entry_about_cattv">关于星影</string>
     <string name="settings_group_history_privacy">历史与隐私</string>
     <string name="settings_button_layout">按钮布局</string>
     <string name="settings_button_layout_value">上排 / 下排</string>
@@ -973,7 +973,7 @@
     <string name="app_icon_pin_shortcut">添加到桌面</string>
     <string name="app_icon_pin_requested">已请求添加到桌面，按桌面弹出的提示确认</string>
     <string name="app_icon_pin_unsupported">这个桌面不支持添加快捷方式，换预置图标吧</string>
-    <string name="app_icon_note">安卓桌面图标只能在上面六个预置图标里换；自己的图片通过「添加到桌面」做成快捷方式放桌面，点开一样进 CatTV。</string>
+    <string name="app_icon_note">安卓桌面图标只能在上面六个预置图标里换；自己的图片通过「添加到桌面」做成快捷方式放桌面，点开一样进星影。</string>
     <string name="settings_entry_runtime_components">运行组件管理</string>
     <string name="runtime_component_builtin">内置</string>
     <string name="runtime_component_not_builtin">未内置</string>

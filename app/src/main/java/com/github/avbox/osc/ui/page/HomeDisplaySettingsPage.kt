@@ -3245,16 +3245,16 @@ private fun HomeSectionsSettingsSection() {
         buildList {
             // 与首页默认顺序一致：添加的四分区拆开间隔放、不连着排，
             // 中间穿插 TMDB 栏目（设置页拿不到源站分区，源站分区回首页按默认位置补入）；
-            // 四分区默认关闭，在这里打开才显示
+            // 播出平台/热门榜单/平台热榜默认关闭、厂牌默认开启，在这里可开关
             add("cats" to "全部分类")
             add("rec" to "推荐")
             add(HomeSettings.SECTION_TMDB_TV_HOT to "热播剧集")
-            add(HomeSettings.SECTION_TMDB_MOVIE_HOT to "热门电影")
             add(HomeSettings.HomeExtraSection.Platform.key to "播出平台")
             add(HomeSettings.SECTION_TMDB_ANIME to "热门动漫")
             add(HomeSettings.HomeExtraSection.Hot.key to "热门榜单")
-            add(HomeSettings.HomeExtraSection.Studio.key to "影视与动画厂牌")
             add(HomeSettings.SECTION_TMDB_VARIETY to "热播综艺")
+            add(HomeSettings.HomeExtraSection.Studio.key to "影视与动画厂牌")
+            add(HomeSettings.SECTION_TMDB_MOVIE_HOT to "热门电影")
             add(HomeSettings.HomeExtraSection.PlatformHot.key to "平台热榜")
             add(HomeSettings.SECTION_TMDB_MOVIE_FILTER to "电影筛选")
             add(HomeSettings.SECTION_TMDB_TV_FILTER to "电视筛选")

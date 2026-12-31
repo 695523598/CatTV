@@ -95,6 +95,9 @@ object KVKeys {
     const val HOME_EXTRA_SECTION_HIDDEN = "home_extra_section_hidden"
     // 首页编辑布局按片源保存：键为此前缀 + 片源 key 的 hash，值为分区顺序/改名/显隐编码
     const val HOME_LAYOUT_SECTIONS_PREFIX = "home_layout_sections_"
+    // 首页编辑布局连排迁移标记（按片源，值 "1"=已检查）：旧默认把添加的
+    // 四分区连着排，升级时一次性拆开间隔；手动保存过布局后不再迁移
+    const val HOME_LAYOUT_DISPERSED_PREFIX = "home_layout_dispersed_"
     // 首页大海报来源：rec 推荐 / hot 热门榜单 / platform 播出平台 / studio 厂牌 /
     // platform_hot 平台热榜 / sort:<分区id> 源站分区，默认 rec（与此前一致）
     const val HOME_HERO_SOURCE = "home_hero_source"

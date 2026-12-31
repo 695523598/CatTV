@@ -42,7 +42,7 @@ import kotlin.math.PI
 import kotlin.math.sin
 
 /**
- * 开屏动画覆盖层：深色氛围背景 + 发光播放三角汇聚成我们自己的应用图标（猫）+ CatTV 字样。
+ * 开屏动画覆盖层：深色氛围背景 + 发光播放三角汇聚成我们自己的应用图标（猫）+ 星影字样。
  * 只盖在首页上面播约 1.5 秒，首页在底下照常组合加载，不堵配置/首页数据时序。
  * 冷启动只播一次（进程内标记，旋转/重组不重播）。
  */
@@ -229,7 +229,7 @@ fun SplashOverlay(onFinished: () -> Unit) {
             }
             Spacer(modifier = Modifier.height(18.dp))
             Text(
-                text = "CatTV",
+                text = "星影",
                 color = Color.White.copy(alpha = textIn),
                 fontSize = 30.sp,
                 fontWeight = FontWeight.Bold,

@@ -2150,9 +2150,11 @@ internal fun StudioHomeSections(
                 HomeSettings.HomeExtraSection.Studio -> {
         // 影视与动画厂牌（无 key 也显示渐变卡，点进列表按厂牌页无 key 提示）
         Spacer(modifier = Modifier.height(16.dp))
+        // 厂牌标题不带箭头，点标题进厂牌页（用户定版）
         HomeSectionHeader(
             title = titleOverride ?: stringResource(R.string.home_studio_section),
             onMore = onOpenStudioPage,
+            showArrow = false,
         )
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
@@ -2274,7 +2276,11 @@ private fun HomeExtraSkeletonSection(title: String, widthScale: Float = 1f) {
 }
 
 @Composable
-private fun HomeSectionHeader(title: String, onMore: (() -> Unit)? = null) {
+private fun HomeSectionHeader(
+    title: String,
+    onMore: (() -> Unit)? = null,
+    showArrow: Boolean = true,
+) {
     // 显示筛选按钮开关（…菜单→首页显示）：关掉藏栏目 › 入口，内容不变
     val showFilterButton by HomeSettings.showFilterButtonFlow
         .collectAsStateWithLifecycle()
@@ -2299,7 +2305,7 @@ private fun HomeSectionHeader(title: String, onMore: (() -> Unit)? = null) {
                     },
                 ),
         )
-        if (onMore != null && showFilterButton) {
+        if (onMore != null && showArrow && showFilterButton) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = title,

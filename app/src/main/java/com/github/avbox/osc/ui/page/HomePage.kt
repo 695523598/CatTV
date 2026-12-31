@@ -166,8 +166,6 @@ private const val CapsuleLogoZoom = 1.5f
 
 private val HomeTopBarControlSpacing = 8.dp
 
-private val HomeCapsuleArrowInset = 5.dp
-
 @Composable
 fun HomePage(
     vm: HomeViewModel,
@@ -245,27 +243,24 @@ fun HomePage(
         buildList {
             // 我们添加的四分区（播出平台/热门榜单/厂牌/平台热榜）拆开间隔放，
             // 不四个凑在一起连着排：中间穿插 TMDB 栏目与源站分区；
-            // 四分区默认关闭（见 HomeSettings），在编辑布局/首页与展示里打开才显示。
-            // 这只是默认顺序，用户编辑布局存档的顺序不冲掉。
+            // 播出平台/热门榜单/平台热榜默认关闭、厂牌默认开启（见 HomeSettings），
+            // 关闭的在编辑布局/首页与展示里打开才显示；已有存档显隐不冲掉。
+            // 旧默认连排存档升级时一次性拆开（HomeSettings 迁移），手动排过的不动。
+            // 四个添加栏目两两之间都隔着默认显示的 TMDB 栏目，
+            // 源站分区还没加载/没有分区时也不会相邻连排，和人家一样分散
             add("cats" to catsTitle)
             add("rec" to recTitle)
             add(HomeSettings.SECTION_TMDB_TV_HOT to "热播剧集")
-            add(HomeSettings.SECTION_TMDB_MOVIE_HOT to "热门电影")
             add(HomeSettings.HomeExtraSection.Platform.key to platformTitle)
-            add(
-                HomeSettings.SECTION_TMDB_ANIME to
-                    "热门动漫",
-            )
+            add(HomeSettings.SECTION_TMDB_ANIME to "热门动漫")
             add(HomeSettings.HomeExtraSection.Hot.key to hotTitle)
-            // 源站第一个分区隔在热门榜单与厂牌之间（无分区时靠 TMDB 栏目间隔）
+            // 源站第一个分区隔在热门榜单与厂牌之间（无分区时靠热播综艺间隔）
             partitions.firstOrNull()?.let { partition ->
                 add(homeSortSectionId(partition.sort) to (partition.sort.name ?: ""))
             }
+            add(HomeSettings.SECTION_TMDB_VARIETY to "热播综艺")
             add(HomeSettings.HomeExtraSection.Studio.key to studioTitle)
-            add(
-                HomeSettings.SECTION_TMDB_VARIETY to
-                    "热播综艺",
-            )
+            add(HomeSettings.SECTION_TMDB_MOVIE_HOT to "热门电影")
             add(HomeSettings.HomeExtraSection.PlatformHot.key to platformHotTitle)
             // 其余源站分区排在平台热榜之后
             partitions.drop(1).forEach { partition ->
@@ -725,13 +720,13 @@ fun HomePage(
                                         menuPage = HomeMenuPage.Main
                                     }
                                     Text(
-                                        text = "点栏目名改名，拖动右侧手柄排序",
+                                        text = "点栏目名改名，拖动右侧手柄排序。恢复默认后添加栏目拆开间隔排",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme
                                             .onSurfaceVariant,
                                         modifier = Modifier.padding(
                                             horizontal = 12.dp,
-                                            vertical = 4.dp,
+                                            vertical = 10.dp,
                                         ),
                                     )
                                     HomeEditLayoutMenuContent(
@@ -751,7 +746,7 @@ fun HomePage(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                            .padding(horizontal = 8.dp, vertical = 12.dp),
                                         horizontalArrangement =
                                             Arrangement.SpaceBetween,
                                         verticalAlignment =
@@ -1585,8 +1580,9 @@ private fun HomeEditLayoutMenuContent(
     val currentSections by rememberUpdatedState(sections)
     var draggingId by remember { mutableStateOf<String?>(null) }
     var dragOffsetY by remember { mutableStateOf(0f) }
-    val rowHeight = 52.dp
-    val spacing = 6.dp
+    // 编辑布局宽松一点：行高与行距加大，呼吸感强，不挤
+    val rowHeight = 64.dp
+    val spacing = 12.dp
     val density = androidx.compose.ui.platform.LocalDensity.current
     val rowStepPx = with(density) { (rowHeight + spacing).toPx() }
     val currentRowStepPx by rememberUpdatedState(rowStepPx)
@@ -1615,7 +1611,7 @@ private fun HomeEditLayoutMenuContent(
                     }
                     .clip(RoundedCornerShape(16.dp))
                     .background(MaterialTheme.colorScheme.surfaceBright)
-                    .padding(start = 12.dp, end = 2.dp),
+                    .padding(start = 16.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(
@@ -1623,7 +1619,7 @@ private fun HomeEditLayoutMenuContent(
                         .weight(1f)
                         .alpha(if (section.hidden) 0.5f else 1f)
                         .clickable { onRename(section) }
-                        .padding(vertical = 6.dp),
+                        .padding(vertical = 10.dp),
                 ) {
                     Text(
                         text = section.name.ifBlank { "未命名" } + " ✎",
@@ -1651,7 +1647,7 @@ private fun HomeEditLayoutMenuContent(
                         .clip(RoundedCornerShape(999.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainer)
                         .clickable { onEntrance() }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -1676,7 +1672,7 @@ private fun HomeEditLayoutMenuContent(
                                 },
                             )
                         }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -2090,15 +2086,9 @@ private fun PartitionSection(
                         },
                     ),
             )
-            val showFilterButton by HomeSettings.showFilterButtonFlow
-                .collectAsStateWithLifecycle()
-            if (onOpenAll != null && showFilterButton) {
-                HomeCapsule(
-                    text = stringResource(R.string.common_all),
-                    onClick = onOpenAll,
-                    trailingArrow = true,
-                )
-            } else if (onOpenAll != null) {
+            // 栏目标题右侧统一简单 › 箭头（与全部分类/历史/TMDB 栏目一致，
+            // 不再用「全部 ›」胶囊）；点标题/箭头行为不变。
+            if (onOpenAll != null) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = title,
@@ -2505,7 +2495,6 @@ private fun HomeCapsule(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-    trailingArrow: Boolean = false,
     fontWeight: FontWeight = FontWeight.Medium,
 ) {
     Row(
@@ -2523,16 +2512,6 @@ private fun HomeCapsule(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
         )
-        if (trailingArrow) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .size(18.dp)
-                    .offset(x = HomeCapsuleArrowInset),
-            )
-        }
     }
 }
 
