@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -25,16 +26,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -42,15 +44,17 @@ import kotlin.math.PI
 import kotlin.math.sin
 
 /**
- * 开屏动画覆盖层：深色氛围背景 + 发光播放三角汇聚成我们自己的应用图标（猫）+ 星影字样。
- * 只盖在首页上面播约 1.5 秒，首页在底下照常组合加载，不堵配置/首页数据时序。
+ * 开屏动画覆盖层：只留一个图——我们自己的应用图标（猫）。
+ * 深色氛围背景 + 星光 + 图标光晕呼吸放大落位 + 星影渐变字样。
+ * 系统开屏图标也是同一个应用图标，前后是同一张图，不再先三角后猫两个图。
+ * 只盖在首页上面播约 1.4 秒，首页在底下照常组合加载，不堵配置/首页数据时序。
  * 冷启动只播一次（进程内标记，旋转/重组不重播）。
  */
 object SplashGate {
     var played: Boolean = false
 }
 
-private const val SPLASH_TOTAL_MS = 1500
+private const val SPLASH_TOTAL_MS = 1400
 
 /** 阶段进度：把总进度 p 映射到 [start,end] 区间内的 0..1。 */
 private fun phase(p: Float, start: Float, end: Float): Float =
@@ -66,7 +70,7 @@ private fun easeOutBack(t: Float): Float {
     return 1f + (c + 1f) * u * u * u + c * u * u
 }
 
-/** 取当前桌面应用图标（用户在主题设置里换的猫图标也跟随），转成位图显示。 */
+/** 取当前桌面应用图标（用户在主题设置里换的图标也跟随），转成位图显示。 */
 @Composable
 private fun rememberAppIconBitmap(): ImageBitmap? {
     val context = LocalContext.current
@@ -97,17 +101,16 @@ fun SplashOverlay(onFinished: () -> Unit) {
     val p = progress.value
     // 全屏淡出：最后 18% 整层透明度降到 0，露出底下已在加载的首页。
     val layerAlpha = 1f - phase(p, 0.82f, 1f)
-    // 三角：0~30% 汇聚放大发光，38~55% 淡出让位给猫图标。
-    val triIn = easeOutBack(phase(p, 0f, 0.30f))
-    val triOut = phase(p, 0.38f, 0.55f)
-    val triAlpha = (phase(p, 0f, 0.12f) * (1f - triOut)).coerceIn(0f, 1f)
-    val triScale = (0.55f + 0.45f * triIn) * (1f + 0.25f * triOut)
-    // 猫图标：40~68% 放大过冲落位。
-    val catIn = phase(p, 0.40f, 0.68f)
-    val catAlpha = phase(p, 0.40f, 0.52f)
-    val catScale = 0.6f + 0.4f * easeOutBack(catIn)
-    // 字样：58~82% 淡入上浮。
-    val textIn = easeOut(phase(p, 0.58f, 0.82f))
+    // 唯一的图标：0~55% 淡入放大过冲落位，之后光晕轻轻呼吸。
+    val iconIn = phase(p, 0f, 0.55f)
+    val iconAlpha = phase(p, 0f, 0.25f)
+    val breathe = 1f + 0.02f * sin(phase(p, 0.55f, 1f) * PI.toFloat())
+    val iconScale = (0.72f + 0.28f * easeOutBack(iconIn)) * breathe
+    // 光环：随图标落位扩散淡出。
+    val ringIn = easeOut(phase(p, 0.10f, 0.70f))
+    val ringAlpha = (1f - ringIn) * 0.55f
+    // 字样：45~78% 淡入上浮。
+    val textIn = easeOut(phase(p, 0.45f, 0.78f))
     val icon = rememberAppIconBitmap()
 
     Box(
@@ -141,7 +144,6 @@ fun SplashOverlay(onFinished: () -> Unit) {
                     center = Offset(fx * w, fy * h),
                 )
                 if (i % 9 == 0) {
-                    // 大星加十字光芒。
                     val cx = fx * w
                     val cy = fy * h
                     val len = 14f * twinkle
@@ -152,91 +154,60 @@ fun SplashOverlay(onFinished: () -> Unit) {
         }
 
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(168.dp)) {
-                // 发光播放三角（我们自己的画法：粉红渐变+多层光晕+光环）。
-                Canvas(
-                    modifier = Modifier
-                        .size(150.dp)
-                        .graphicsLayer {
-                            alpha = triAlpha
-                            scaleX = triScale
-                            scaleY = triScale
-                        }
-                ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(190.dp)) {
+                // 图标背后的粉紫光晕和扩散光环（衬托唯一的图标，不是第二个图）。
+                Canvas(modifier = Modifier.fillMaxSize()) {
                     val cx = size.width / 2f
                     val cy = size.height / 2f
-                    // 中心光晕。
                     drawCircle(
                         brush = Brush.radialGradient(
-                            colors = listOf(Color(0xFFFF4D7E).copy(alpha = 0.55f), Color.Transparent),
+                            colors = listOf(Color(0xFFFF4D7E).copy(alpha = 0.45f * iconAlpha), Color.Transparent),
                             center = Offset(cx, cy),
                             radius = size.minDimension * 0.52f,
                         ),
                         radius = size.minDimension * 0.52f,
                         center = Offset(cx, cy),
                     )
-                    // 汇聚光环：随三角汇聚收拢。
-                    val ringR = size.minDimension * (0.62f - 0.20f * triIn)
-                    drawCircle(
-                        color = Color(0xFFFF8FB3).copy(alpha = 0.5f * (1f - triOut)),
-                        radius = ringR,
-                        center = Offset(cx, cy),
-                        style = Stroke(width = 2.5f),
-                    )
-                    // 圆角播放三角。
-                    val tw = size.width * 0.34f
-                    val th = size.height * 0.40f
-                    val path = Path().apply {
-                        moveTo(cx - tw * 0.62f, cy - th / 2f)
-                        lineTo(cx + tw * 0.78f, cy)
-                        lineTo(cx - tw * 0.62f, cy + th / 2f)
-                        close()
+                    if (ringAlpha > 0.01f) {
+                        drawCircle(
+                            color = Color(0xFFFF8FB3).copy(alpha = ringAlpha),
+                            radius = size.minDimension * (0.34f + 0.18f * ringIn),
+                            center = Offset(cx, cy),
+                            style = Stroke(width = 2.5f),
+                        )
                     }
-                    // 光晕层：放大半透明叠两层。
-                    for ((scale, a) in listOf(1.35f to 0.20f, 1.18f to 0.30f)) {
-                        drawContext.canvas.save()
-                        drawContext.canvas.translate(cx, cy)
-                        drawContext.canvas.scale(scale, scale)
-                        drawContext.canvas.translate(-cx, -cy)
-                        drawPath(path, color = Color(0xFFFF4D7E).copy(alpha = a))
-                        drawContext.canvas.restore()
-                    }
-                    drawPath(
-                        path = path,
-                        brush = Brush.linearGradient(
-                            colors = listOf(Color(0xFFFF7A59), Color(0xFFFF2E63), Color(0xFFB537F2)),
-                            start = Offset(cx - tw, cy - th),
-                            end = Offset(cx + tw, cy + th),
-                        ),
-                    )
-                    // 高光描边。
-                    drawPath(path, color = Color.White.copy(alpha = 0.35f), style = Stroke(width = 2f))
                 }
-                // 我们自己的猫图标：三角淡出后放大落位。
-                if (icon != null && catAlpha > 0f) {
+                if (icon != null && iconAlpha > 0f) {
                     Image(
                         bitmap = icon,
                         contentDescription = null,
                         modifier = Modifier
-                            .size(132.dp)
+                            .size(128.dp)
                             .graphicsLayer {
-                                alpha = catAlpha
-                                scaleX = catScale
-                                scaleY = catScale
-                            },
+                                alpha = iconAlpha
+                                scaleX = iconScale
+                                scaleY = iconScale
+                            }
+                            .clip(RoundedCornerShape(30.dp)),
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(14.dp))
             Text(
                 text = "星影",
-                color = Color.White.copy(alpha = textIn),
-                fontSize = 30.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 4.sp,
-                modifier = Modifier.offset(y = ((1f - textIn) * 14f).dp),
+                style = TextStyle(
+                    brush = Brush.linearGradient(
+                        colors = listOf(Color(0xFFFF7A59), Color(0xFFFF2E63), Color(0xFFB537F2)),
+                    ),
+                    fontSize = 34.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 6.sp,
+                ),
+                modifier = Modifier
+                    .graphicsLayer { alpha = textIn }
+                    .offset(y = ((1f - textIn) * 14f).dp),
             )
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = "好 片 随 心 看",
                 color = Color(0xFFFFC7DA).copy(alpha = textIn * 0.85f),
