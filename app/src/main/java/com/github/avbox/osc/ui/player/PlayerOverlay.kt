@@ -100,7 +100,8 @@ fun PlayerOverlay(
             PlayerTopBar(state, actions)
         }
         // 影视徽章独立层：跟随播放控件关时常驻左上角（控制栏隐藏徽章仍在），
-        // 位置固定在顶栏标题行下方不跳；跟随开时本层不渲染、走顶栏内那份。
+        // 位置与顶栏内那份一致（右边图标落在徽章两行中间）不跳；
+        // 跟随开时本层不渲染、走顶栏内那份。
         if (!state.previewMode) {
             PlayerTopMediaBadges(
                 state = state,
@@ -108,7 +109,7 @@ fun PlayerOverlay(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .windowInsetsPadding(WindowInsets.safeDrawing)
-                    .padding(start = playerEdgePadding(), end = playerEdgePadding(), top = 76.dp),
+                    .padding(start = playerEdgePadding() + 46.dp, end = playerEdgePadding(), top = 30.dp),
             )
         }
         // 播放时常显时间：控制栏收起后右上角仍显示时钟（顶栏那份随控制栏走）
@@ -368,21 +369,33 @@ private fun SkipCountdownCapsule(
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(50)
-    Text(
-        text = text,
-        color = Color.White,
-        fontSize = 13.sp,
-        maxLines = 1,
-        fontWeight = FontWeight.Medium,
+    // 照截图：右侧半胶囊深色半透明底，白字「跳过片头」+ 右边 ×，整颗点=取消
+    val shape = RoundedCornerShape(topStart = 50, bottomStart = 50, topEnd = 12.dp, bottomEnd = 12.dp)
+    androidx.compose.foundation.layout.Row(
         modifier = modifier
             .pointerInput(onCancel) {
                 detectTapGestures(onTap = { onCancel() })
             }
-            .background(Color.Black.copy(alpha = 0.55f), shape)
-            .border(1.dp, Color.White.copy(alpha = 0.35f), shape)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-    )
+            .background(Color.Black.copy(alpha = 0.45f), shape)
+            .border(1.dp, Color.White.copy(alpha = 0.25f), shape)
+            .padding(start = 18.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = text,
+            color = Color.White,
+            fontSize = 14.sp,
+            maxLines = 1,
+            fontWeight = FontWeight.Medium,
+        )
+        Text(
+            text = "  ✕",
+            color = Color.White.copy(alpha = 0.85f),
+            fontSize = 14.sp,
+            maxLines = 1,
+            fontWeight = FontWeight.Bold,
+        )
+    }
 }
 
 @Composable

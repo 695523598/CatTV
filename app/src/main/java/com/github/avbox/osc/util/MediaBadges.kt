@@ -22,6 +22,8 @@ data class MediaBadgeRule(
     val label: String = "",
     val subLabel: String = "",
     val color: String = "",
+    /** 渐变第二色（自家多彩徽章 color→color2 双色渐变）。 */
+    val color2: String = "",
 )
 
 /** 徽章包里的一个分组（groups 里的 id/name）。 */
@@ -72,16 +74,26 @@ data class MediaBadgeSettings(
     val followControls: Boolean = true,
     val multiPack: Boolean = false,
     val showAdultRelease: Boolean = true,
-    val badgeSizeDp: Int = 28,
+    val badgeSizeDp: Int = 26,
     val studioPercent: Int = 80,
     val doubleRow: Boolean = true,
-    val perRowMax: Int = 10,
+    val perRowMax: Int = 6,
     val autoCarousel: Boolean = true,
     val carouselSec: Int = 2,
     val perPageMax: Int = 12,
     val onDemand: Boolean = true,
     val autoUpdate: Boolean = true,
     val currentPackUrl: String = "",
+    /** 大小统一：开=统一槽位整齐排；关=按原图比例宽槽、少缩小。 */
+    val uniformSize: Boolean = true,
+    /** 徽章圆角 dp（图片裁切与自家原生徽章形状）。 */
+    val cornerRadiusDp: Int = 6,
+    /** 不透明度百分比 30–100。 */
+    val opacityPercent: Int = 100,
+    /** 字体大小百分比 70–130（自家原生徽章与加载失败文字标）。 */
+    val fontPercent: Int = 100,
+    /** 排列顺序：0 置顶优先 / 1 类型顺序 / 2 包内顺序。 */
+    val orderMode: Int = 0,
 )
 
 /** 匹配命中的排序中间结果（置顶组优先，其次包顺序、包内顺序）。 */
@@ -125,8 +137,10 @@ object MediaBadges {
     data class BuiltinSpec(val url: String, val name: String, val asset: String, val description: String)
 
     val OWN_PACKS: List<BuiltinSpec> = listOf(
+        BuiltinSpec("builtin://own-colorful", "星影多彩（自家）", "badges/own-colorful.json",
+            "自家整合包：透明字标样式，彩色字加小字副标，默认就用这套"),
         BuiltinSpec("builtin://own-clear", "透明字标（自家）", "badges/own-clear.json",
-            "自家做的：透明底纯字标，大字加彩色小字，默认就用这套"),
+            "自家做的：透明底字标，白字主标加彩色小字副标"),
         BuiltinSpec("builtin://own-rainbow", "彩虹胶囊（自家）", "badges/own-rainbow.json",
             "自家做的：彩色渐变胶囊，白字大标"),
         BuiltinSpec("builtin://own-neon", "霓虹描边（自家）", "badges/own-neon.json",
@@ -139,7 +153,7 @@ object MediaBadges {
             "自家做的：马卡龙浅底贴纸，深色字"),
     )
 
-    const val OWN_DEFAULT_URL = "builtin://own-clear"
+    const val OWN_DEFAULT_URL = "builtin://own-colorful"
 
     /** Obsidian 黑金订阅（自家仓库 jsDelivr，放商店里想用再装）。 */
     const val OBSIDIAN_URL =
@@ -235,6 +249,10 @@ object MediaBadges {
                 perRowMax = it.perRowMax.coerceIn(3, 16),
                 carouselSec = it.carouselSec.coerceIn(1, 10),
                 perPageMax = it.perPageMax.coerceIn(4, 24),
+                cornerRadiusDp = it.cornerRadiusDp.coerceIn(0, 16),
+                opacityPercent = it.opacityPercent.coerceIn(30, 100),
+                fontPercent = it.fontPercent.coerceIn(70, 130),
+                orderMode = it.orderMode.coerceIn(0, 2),
             )
         }
         mutableSettings.value = next
@@ -243,22 +261,37 @@ object MediaBadges {
     }
 
     private fun loadSettings(): MediaBadgeSettings = try {
+        // 一次性迁移（双排徽章）：升级后默认双排、每排6、每页12
+        // （一行十个太长，用户定每排六个）；迁移后用户再改不再覆盖，
+        // 设置里每排/每页滑杆仍可调。
+        val migrated = KV.get(KVKeys.MEDIA_BADGES_DOUBLE_ROW_V2, false)
+        if (!migrated) {
+            KV.put(KVKeys.MEDIA_BADGES_DOUBLE_ROW_V2, true)
+            KV.put(KVKeys.MEDIA_BADGES_DOUBLE_ROW, true)
+            KV.put(KVKeys.MEDIA_BADGES_PER_ROW_MAX, 6)
+            KV.put(KVKeys.MEDIA_BADGES_PER_PAGE_MAX, 12)
+        }
         MediaBadgeSettings(
             enabled = KV.get(KVKeys.MEDIA_BADGES_ENABLED, true),
             playerShow = KV.get(KVKeys.MEDIA_BADGES_PLAYER_SHOW, true),
             followControls = KV.get(KVKeys.MEDIA_BADGES_FOLLOW_CONTROLS, true),
             multiPack = KV.get(KVKeys.MEDIA_BADGES_MULTI_PACK, false),
             showAdultRelease = KV.get(KVKeys.MEDIA_BADGES_SHOW_ADULT_RELEASE, true),
-            badgeSizeDp = KV.get(KVKeys.MEDIA_BADGES_SIZE_DP, 24),
+            badgeSizeDp = KV.get(KVKeys.MEDIA_BADGES_SIZE_DP, 26),
             studioPercent = KV.get(KVKeys.MEDIA_BADGES_STUDIO_PERCENT, 80),
             doubleRow = KV.get(KVKeys.MEDIA_BADGES_DOUBLE_ROW, true),
-            perRowMax = KV.get(KVKeys.MEDIA_BADGES_PER_ROW_MAX, 10),
+            perRowMax = KV.get(KVKeys.MEDIA_BADGES_PER_ROW_MAX, 6),
             autoCarousel = KV.get(KVKeys.MEDIA_BADGES_AUTO_CAROUSEL, true),
             carouselSec = KV.get(KVKeys.MEDIA_BADGES_CAROUSEL_SEC, 2),
             perPageMax = KV.get(KVKeys.MEDIA_BADGES_PER_PAGE_MAX, 12),
             onDemand = KV.get(KVKeys.MEDIA_BADGES_ON_DEMAND, true),
             autoUpdate = KV.get(KVKeys.MEDIA_BADGES_AUTO_UPDATE, true),
             currentPackUrl = KV.get(KVKeys.MEDIA_BADGES_CURRENT_PACK, ""),
+            uniformSize = KV.get(KVKeys.MEDIA_BADGES_UNIFORM_SIZE, true),
+            cornerRadiusDp = KV.get(KVKeys.MEDIA_BADGES_CORNER_RADIUS_DP, 6),
+            opacityPercent = KV.get(KVKeys.MEDIA_BADGES_OPACITY_PERCENT, 100),
+            fontPercent = KV.get(KVKeys.MEDIA_BADGES_FONT_PERCENT, 100),
+            orderMode = KV.get(KVKeys.MEDIA_BADGES_ORDER_MODE, 0),
         )
     } catch (e: Exception) {
         MediaBadgeSettings()
@@ -281,6 +314,11 @@ object MediaBadges {
             KV.put(KVKeys.MEDIA_BADGES_ON_DEMAND, value.onDemand)
             KV.put(KVKeys.MEDIA_BADGES_AUTO_UPDATE, value.autoUpdate)
             KV.put(KVKeys.MEDIA_BADGES_CURRENT_PACK, value.currentPackUrl)
+            KV.put(KVKeys.MEDIA_BADGES_UNIFORM_SIZE, value.uniformSize)
+            KV.put(KVKeys.MEDIA_BADGES_CORNER_RADIUS_DP, value.cornerRadiusDp)
+            KV.put(KVKeys.MEDIA_BADGES_OPACITY_PERCENT, value.opacityPercent)
+            KV.put(KVKeys.MEDIA_BADGES_FONT_PERCENT, value.fontPercent)
+            KV.put(KVKeys.MEDIA_BADGES_ORDER_MODE, value.orderMode)
         } catch (e: Exception) {
             // KV 未就绪时只保留内存状态，不崩
         }
@@ -353,10 +391,11 @@ object MediaBadges {
             } catch (e: Exception) {
                 // 忽略
             }
-            // 自家六套：缺哪套补哪套（用户删过的记在 removed 名单里，不再塞回）
+            // 自家套装：缺哪套补哪套（用户删过的记在 removed 名单里，不再塞回）；
+            // 已装的自家包用 assets 新版刷新规则（多彩配色升级，保留启用状态），
+            // 不然老用户缓存的旧配色永远不变
             for (spec in OWN_PACKS) {
                 if (spec.url in removedOwn) continue
-                if (packs.any { it.url == spec.url }) continue
                 val body = readAsset(spec.asset) ?: return
                 val pack = try {
                     parsePack(spec.url, spec.name, body).copy(builtin = true)
@@ -364,16 +403,31 @@ object MediaBadges {
                     null
                 } ?: continue
                 if (pack.rules.isEmpty()) continue
-                packs = listOf(pack) + packs
-                rawByUrl[spec.url] = body
-                if (spec.url == OWN_DEFAULT_URL) addedOwnDefault = true
+                val existingIndex = packs.indexOfFirst { it.url == spec.url }
+                if (existingIndex >= 0) {
+                    val existing = packs[existingIndex]
+                    val refreshed = pack.copy(enabled = existing.enabled)
+                    if (existing.rules != refreshed.rules ||
+                        existing.name != refreshed.name
+                    ) {
+                        packs = packs.toMutableList().also {
+                            it[existingIndex] = refreshed
+                        }
+                        rawByUrl[spec.url] = body
+                    }
+                } else {
+                    packs = listOf(pack) + packs
+                    rawByUrl[spec.url] = body
+                    if (spec.url == OWN_DEFAULT_URL) addedOwnDefault = true
+                }
             }
             if (rawByUrl.isNotEmpty()) savePacks(packs, rawJsonByUrl = rawByUrl)
-            // 自家透明字标首次装上时：当前是空的/黑金/Glass 深色包就切到透明字标，
-            // 不再默认又小又黑；用户自己选过别的包则不动
+            // 星影多彩整合包首次装上时：当前是空的/黑金/Glass/旧默认透明字标
+            // 就切到多彩包，颜色鲜艳不单调；用户自己选过别的包则不动
             val currentUrl = mutableSettings.value.currentPackUrl
             if (addedOwnDefault &&
-                (currentUrl.isBlank() || currentUrl == OBSIDIAN_URL || currentUrl == BUILTIN_URL)
+                (currentUrl.isBlank() || currentUrl == OBSIDIAN_URL ||
+                    currentUrl == BUILTIN_URL || currentUrl == "builtin://own-clear")
             ) {
                 updateSettings { it.copy(currentPackUrl = OWN_DEFAULT_URL) }
             } else if (currentUrl.isBlank() && packs.isNotEmpty()) {
@@ -738,10 +792,16 @@ object MediaBadges {
             hits
         }
         val seen = HashSet<String>()
-        return effectiveHits
-            .sortedWith(
-                compareBy({ it.pinned }, { it.packIndex }, { it.ruleIndex }),
+        // 排列顺序设置：0 置顶优先（默认）/ 1 类型顺序（同类型归拢）/ 2 包内顺序
+        val orderComparator = when (currentSettings.orderMode) {
+            1 -> compareBy<MatchHit>(
+                { it.pinned }, { it.groupRank }, { it.packIndex }, { it.ruleIndex },
             )
+            2 -> compareBy<MatchHit>({ it.packIndex }, { it.ruleIndex })
+            else -> compareBy<MatchHit>({ it.pinned }, { it.packIndex }, { it.ruleIndex })
+        }
+        return effectiveHits
+            .sortedWith(orderComparator)
             .map { it.rule }
             .filter { seen.add(it.name.trim().lowercase()) }
             .take(limit)
@@ -823,14 +883,62 @@ object MediaBadges {
     )
 
     /**
-     * 徽章预览搜索：在已安装包里按名称/分组名找徽章（空查询=全部）。
+     * 分包预览的效果匹配：只拿指定包的规则匹配示例文件名，
+     * 不看它是不是当前包/多包匹配选没选中、启没启用——预览就是看
+     * 这个包长什么样。分组/单枚关掉的、18+及发行组过滤口径与正式
+     * 匹配一致，置顶分组排前面，同名去重。
+     */
+    fun previewMatchInPack(
+        packUrl: String,
+        text: String = PREVIEW_SAMPLE,
+        limit: Int = 12,
+    ): List<MediaBadgeRule> {
+        ensureBuiltin()
+        if (text.isBlank() || limit <= 0) return emptyList()
+        val pack = mutablePacks.value.firstOrNull { it.url == packUrl }
+            ?: return emptyList()
+        val currentSettings = mutableSettings.value
+        val toggles = mutableToggles.value
+        val pinnedRank = toggles.pinnedGroups.withIndex()
+            .associate { (index, key) -> key to index }
+        val target = text.take(MAX_TEXT_LENGTH)
+        val seen = HashSet<String>()
+        return pack.rules.withIndex()
+            .filter { (_, rule) ->
+                (currentSettings.showAdultRelease || !isAdultOrRelease(rule)) &&
+                    groupKey(pack.url, rule.groupId) !in toggles.disabledGroups &&
+                    ruleKey(pack.url, rule.groupId, rule.id) !in toggles.disabledRules &&
+                    (regexOf(rule.pattern)?.let { regex ->
+                        try {
+                            regex.containsMatchIn(target)
+                        } catch (e: Exception) {
+                            false
+                        }
+                    } ?: false)
+            }
+            .sortedWith(
+                compareBy(
+                    { pinnedRank[groupKey(pack.url, it.value.groupId)] ?: Int.MAX_VALUE },
+                    { it.index },
+                ),
+            )
+            .map { it.value }
+            .filter { seen.add(it.name.trim().lowercase()) }
+            .take(limit)
+    }
+
+    /**
+     * 徽章预览搜索：按名称/分组名找徽章（空查询=全部）。
+     * [packUrl] 非空时只搜这一个包（分包预览，学人家按包分开看，
+     * 不再所有包混在一起整个预览）；为空时搜全部已安装包。
      * 结果按类型分组顺序归拢（同类型相邻），预览页可直接按组展示。
      */
-    fun searchRules(query: String): List<MediaBadgeRuleHit> {
+    fun searchRules(query: String, packUrl: String? = null): List<MediaBadgeRuleHit> {
         ensureBuiltin()
         val keyword = query.trim().lowercase()
         val result = ArrayList<SearchHit>()
         mutablePacks.value.forEachIndexed { packIndex, pack ->
+            if (packUrl != null && pack.url != packUrl) return@forEachIndexed
             val groupIndexById = pack.groups.withIndex()
                 .associate { (index, group) -> group.id to index }
             pack.rules.forEachIndexed { ruleIndex, rule ->
@@ -1041,6 +1149,7 @@ object MediaBadges {
                     label = item.optString("label"),
                     subLabel = item.optString("subLabel"),
                     color = item.optString("color"),
+                    color2 = item.optString("color2"),
                 ),
             )
         }
@@ -1176,6 +1285,7 @@ object MediaBadges {
                     .put("label", rule.label)
                     .put("subLabel", rule.subLabel)
                     .put("color", rule.color)
+                    .put("color2", rule.color2)
                     .put("isEnabled", true),
             )
         }

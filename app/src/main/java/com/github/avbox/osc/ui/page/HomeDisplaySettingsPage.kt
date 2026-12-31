@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -128,6 +130,8 @@ fun HomeDisplaySettingsScreen(onNavigateBack: () -> Unit) {
         mutableStateOf(TmdbPosterStyle.of(KV.get(KVKeys.TMDB_POSTER_STYLE, 0)))
     }
     val scrollState = rememberScrollState()
+    // 全部分类样式：点行进第二个界面「选择视图」大弹层，不在设置页直接展开往下拉
+    var showCategoryStylePicker by remember { mutableStateOf(false) }
 
     AppTopBarScaffold(
         titleContent = {
@@ -181,7 +185,7 @@ fun HomeDisplaySettingsScreen(onNavigateBack: () -> Unit) {
                     )
                 }
                 SettingsCard(SettingsCardPosition.MIDDLE) {
-                    SettingsOptionMenuRow(
+                    HomeDisplayOptionRow(
                         title = stringResource(R.string.tmdb_poster_style),
                         valueText = stringResource(posterStyle.labelRes()),
                         options = TmdbPosterStyle.entries.map { stringResource(it.labelRes()) },
@@ -211,11 +215,24 @@ fun HomeDisplaySettingsScreen(onNavigateBack: () -> Unit) {
             // 评分图标大小/显隐/排序：与「分级与徽章」页同一份状态，
             // 本页也放一份好找（用户反馈在首页与展示里找不到调节大小）
             SettingsGroup(title = "评分图标") {
-                RatingIconsSection()
+                RatingIconsSection(collapsible = true)
             }
 
             SettingsGroup(title = "全部分类样式") {
-                CategoryStyleSection(selectedStyle = categoryStyle)
+                SettingsCard(SettingsCardPosition.SINGLE) {
+                    SettingsRow(
+                        title = "全部分类",
+                        subtitle = "点开选择分类卡片样式",
+                        valueText = CategoryStyleOptions
+                            .firstOrNull { it.style == categoryStyle }?.name ?: "自动",
+                        onClick = { showCategoryStylePicker = true },
+                    )
+                }
+            }
+            if (showCategoryStylePicker) {
+                CategoryStylePickerSheet(
+                    onDismiss = { showCategoryStylePicker = false },
+                )
             }
 
             // 首页栏目（照模板栏目行：栏目名+第N栏+开关+›进选择视图），
@@ -248,7 +265,7 @@ fun HomeDisplaySettingsScreen(onNavigateBack: () -> Unit) {
                     val posterColumns by HomeSettings.homePosterColumnsFlow
                         .collectAsStateWithLifecycle()
                     val columnOptions = listOf(0, 3, 4, 5)
-                    SettingsOptionMenuRow(
+                    HomeDisplayOptionRow(
                         title = stringResource(R.string.settings_home_poster_columns),
                         subtitle = if (posterColumns == 0) {
                             stringResource(R.string.settings_home_poster_columns_auto)
@@ -281,7 +298,7 @@ fun HomeDisplaySettingsScreen(onNavigateBack: () -> Unit) {
                         HomeSettings.DefaultStartPage.Collect to R.string.common_collect,
                         HomeSettings.DefaultStartPage.Mine to R.string.tab_mine,
                     )
-                    SettingsOptionMenuRow(
+                    HomeDisplayOptionRow(
                         title = stringResource(R.string.settings_default_page),
                         subtitle = stringResource(R.string.settings_default_page_subtitle),
                         valueText = stringResource(
@@ -301,7 +318,7 @@ fun HomeDisplaySettingsScreen(onNavigateBack: () -> Unit) {
                 SettingsCard(SettingsCardPosition.LAST) {
                     // 显示顺序 10/30/50/100 条，对应存储 index 3/0/1/2
                     val historyOrder = listOf(3, 0, 1, 2)
-                    SettingsOptionMenuRow(
+                    HomeDisplayOptionRow(
                         title = stringResource(R.string.settings_history_limit),
                         subtitle = stringResource(R.string.settings_history_limit_subtitle),
                         valueText = stringResource(
@@ -333,7 +350,7 @@ fun HomeDisplaySettingsScreen(onNavigateBack: () -> Unit) {
                         1 to R.string.settings_collect_columns_list,
                     )
                     val collectColumns = UiSettingsState.config.collectColumns
-                    SettingsOptionMenuRow(
+                    HomeDisplayOptionRow(
                         title = stringResource(R.string.settings_collect_columns),
                         valueText = stringResource(
                             collectOptions.firstOrNull { it.first == collectColumns }?.second
@@ -360,13 +377,96 @@ fun HomeDisplaySettingsScreen(onNavigateBack: () -> Unit) {
 }
 
 /**
- * 「全部分类样式」一节（照参考图布置）：说明文字 + 8 种样式每种一个
+ * 「全部分类样式」选择视图内容（大弹层内）：说明文字 + 8 种样式每种一个
  * 大圆角分组卡（样式名 + 右侧单选圈 + 横滑一排真实海报预览卡，
  * 卡下示例分类名）；「自动」只有一行、无预览。点分组即应用并持久化
  * （HomeSettings.categoryStyle，沿用原逻辑），选中态主色描边 + 单选填充。
  * 海报用 CardPreviewSamples 样本池（当前源首页真实海报），为空时走
  * TMDB 热门片兜底，再不行组件内渐变占位，不阻塞页面。
  */
+/**
+ * 首页与展示专用选择行：一行入口 + 点开大弹层分组选，
+ * 不用下拉菜单、不在设置页摊开（用户 2026-12-31 定版，只本页）。
+ */
+@Composable
+private fun HomeDisplayOptionRow(
+    title: String,
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    subtitle: String? = null,
+    valueText: String? = null,
+) {
+    var showSheet by remember { mutableStateOf(false) }
+    SettingsRow(
+        title = title,
+        subtitle = subtitle,
+        valueText = valueText ?: options.getOrNull(selectedIndex),
+        onClick = { showSheet = true },
+    )
+    if (showSheet) {
+        AVBoxBottomSheet(
+            onDismissRequest = { showSheet = false },
+            modifier = Modifier.heightIn(max = 720.dp),
+            title = title,
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            isScrollable = false,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                options.forEachIndexed { index, option ->
+                    val selected = index == selectedIndex
+                    Surface(
+                        onClick = {
+                            onSelect(index)
+                            showSheet = false
+                        },
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceBright,
+                        border = if (selected) {
+                            androidx.compose.foundation.BorderStroke(
+                                2.dp,
+                                MaterialTheme.colorScheme.primary,
+                            )
+                        } else {
+                            null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(
+                                horizontal = 16.dp,
+                                vertical = 14.dp,
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = option,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (selected) {
+                                Text(
+                                    text = "使用中",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+}
+
 /**
  * 「分级与徽章」独立设置页：影视分级标识 / 点播分级角标 / 角标显示时长 /
  * 评分图标 / 影视徽章。设置主页入口直达本页，不再跳首页与展示页
@@ -384,7 +484,25 @@ private enum class BadgeSubPage(val title: String) {
 @Composable
 fun RatingBadgesSettingsScreen(onNavigateBack: () -> Unit) {
     var badgeSubPage by remember { mutableStateOf<BadgeSubPage?>(null) }
-    BackHandler(enabled = badgeSubPage != null) { badgeSubPage = null }
+    // 分包预览当前打开的包（null=包列表）；状态放本层，
+    // 这样顶栏标题能显示包名、返回键先回包列表再回徽章主页
+    var badgePreviewPackUrl by remember { mutableStateOf<String?>(null) }
+    // 分组与单枚开关：当前打开的包 + 分组详情（学人家按包分行、点组进详情）
+    var badgeGroupsPackUrl by remember { mutableStateOf<String?>(null) }
+    var badgeGroupDetailId by remember { mutableStateOf<String?>(null) }
+    val badgePacks by MediaBadges.packsFlow.collectAsStateWithLifecycle()
+    fun badgeBack() {
+        when {
+            badgeSubPage == BadgeSubPage.PREVIEW && badgePreviewPackUrl != null ->
+                badgePreviewPackUrl = null
+            badgeSubPage == BadgeSubPage.GROUPS && badgeGroupDetailId != null ->
+                badgeGroupDetailId = null
+            badgeSubPage == BadgeSubPage.GROUPS && badgeGroupsPackUrl != null ->
+                badgeGroupsPackUrl = null
+            else -> badgeSubPage = null
+        }
+    }
+    BackHandler(enabled = badgeSubPage != null) { badgeBack() }
     // 进徽章设置页：确保内置 Glass 已装；自动更新开且超 24 小时后台刷新订阅包
     LaunchedEffect(Unit) {
         MediaBadges.ensureBuiltin()
@@ -393,8 +511,18 @@ fun RatingBadgesSettingsScreen(onNavigateBack: () -> Unit) {
     AppTopBarScaffold(
         titleContent = {
             Text(
-                text = badgeSubPage?.title
-                    ?: stringResource(R.string.settings_entry_badges),
+                text = when {
+                    badgeSubPage == BadgeSubPage.PREVIEW &&
+                        badgePreviewPackUrl != null ->
+                        badgePacks.firstOrNull { it.url == badgePreviewPackUrl }?.name
+                            ?: "徽章预览"
+                    badgeSubPage == BadgeSubPage.GROUPS &&
+                        badgeGroupDetailId != null -> "分组详情"
+                    badgeSubPage == BadgeSubPage.GROUPS &&
+                        badgeGroupsPackUrl != null -> "徽章分组"
+                    else -> badgeSubPage?.title
+                        ?: stringResource(R.string.settings_entry_badges)
+                },
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.onSurface,
             )
@@ -404,7 +532,7 @@ fun RatingBadgesSettingsScreen(onNavigateBack: () -> Unit) {
                 R.drawable.ic_arrow_left,
                 stringResource(R.string.common_back),
                 onClick = {
-                    if (badgeSubPage != null) badgeSubPage = null else onNavigateBack()
+                    if (badgeSubPage != null) badgeBack() else onNavigateBack()
                 },
             )
         },
@@ -427,12 +555,30 @@ fun RatingBadgesSettingsScreen(onNavigateBack: () -> Unit) {
                     RatingIconsSection()
                 }
                 SettingsGroup(title = "影视徽章") {
-                    MediaBadgesSection(onOpenSubPage = { badgeSubPage = it })
+                    MediaBadgesSection(
+                        onOpenSubPage = {
+                            badgePreviewPackUrl = null
+                            badgeGroupsPackUrl = null
+                            badgeGroupDetailId = null
+                            badgeSubPage = it
+                        },
+                        onOpenGroupsPack = { packUrl ->
+                            badgeGroupsPackUrl = packUrl
+                            badgeGroupDetailId = null
+                            badgeSubPage = BadgeSubPage.GROUPS
+                        },
+                    )
                 }
             } else {
                 MediaBadgeSubPageContent(
                     page = subPage,
                     onOpenSubPage = { badgeSubPage = it },
+                    previewPackUrl = badgePreviewPackUrl,
+                    onPreviewPackChange = { badgePreviewPackUrl = it },
+                    groupsPackUrl = badgeGroupsPackUrl,
+                    onGroupsPackChange = { badgeGroupsPackUrl = it },
+                    groupDetailId = badgeGroupDetailId,
+                    onGroupDetailChange = { badgeGroupDetailId = it },
                 )
             }
         }
@@ -440,10 +586,12 @@ fun RatingBadgesSettingsScreen(onNavigateBack: () -> Unit) {
 }
 
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CategoryStyleSection(
     selectedStyle: HomeSettings.CategoryStyle,
     previewScale: Float = 1f,
+    groupRequesters: List<BringIntoViewRequester>? = null,
 ) {
     val homeSamples by CardPreviewSamples.flow.collectAsStateWithLifecycle()
     var tmdbSamples by remember { mutableStateOf<List<Movie.Video>>(emptyList()) }
@@ -468,13 +616,29 @@ private fun CategoryStyleSection(
                 posterPool = posterPool,
                 styleIndex = index,
                 previewScale = previewScale,
+                requester = groupRequesters?.getOrNull(index),
+                // 点选即生效并持久化；取消只是关弹层，不另设保存步骤
                 onClick = { HomeSettings.categoryStyle = option.style },
             )
         }
     }
 }
 
-/** 全部分类单个样式分组卡：样式名 + 单选圈 + 横滑真实海报预览排。 */
+/** 全部分类样式说明（选择视图分组卡副标题）。 */
+private fun categoryStyleDescription(style: HomeSettings.CategoryStyle): String =
+    when (style) {
+        HomeSettings.CategoryStyle.Auto -> "跟随首页布局，已有导航卡片时自动隐藏"
+        HomeSettings.CategoryStyle.SlantGallery -> "斜切拼贴海报，分类名压在左下"
+        HomeSettings.CategoryStyle.MidnightLibrary -> "深色片库感，竖版海报配金色短线"
+        HomeSettings.CategoryStyle.SlantDuo -> "两张海报斜切拼接，利落醒目"
+        HomeSettings.CategoryStyle.StepAlbum -> "海报阶梯叠放，像翻画册"
+        HomeSettings.CategoryStyle.GlassCapsule -> "玻璃胶囊，轻盈通透"
+        HomeSettings.CategoryStyle.BigPoster -> "大图横幅，分类名更醒目"
+        HomeSettings.CategoryStyle.RoundGrid -> "圆形海报网格，圆润紧凑"
+    }
+
+/** 全部分类单个样式分组卡：样式名 + 说明 + 单选圈 + 横滑真实海报预览排。 */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CategoryStyleGroupCard(
     option: CategoryStyleOption,
@@ -482,6 +646,7 @@ private fun CategoryStyleGroupCard(
     posterPool: List<Movie.Video>,
     styleIndex: Int,
     previewScale: Float = 1f,
+    requester: BringIntoViewRequester? = null,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -490,6 +655,13 @@ private fun CategoryStyleGroupCard(
         color = MaterialTheme.colorScheme.surfaceBright,
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (requester != null) {
+                    Modifier.bringIntoViewRequester(requester)
+                } else {
+                    Modifier
+                },
+            )
             .then(
                 if (selected) {
                     Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(28.dp))
@@ -500,13 +672,37 @@ private fun CategoryStyleGroupCard(
     ) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = option.name,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = option.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        if (selected) {
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.primary)
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = "使用中",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = categoryStyleDescription(option.style),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .size(22.dp)
@@ -655,18 +851,22 @@ internal fun CardViewStylePickerSheet(onDismiss: () -> Unit) {
 }
 
 /**
- * 首页 … 菜单「分类设置」大弹层（照截图「全部分类」）：底部大弹层上拉，
- * 返回+标题、说明、自动单选行、8 种样式分组卡（单选圈+热门电影/
- * 热播剧集/热门动漫真实海报拼大图预览横滑），点选应用到所有接口，
- * 与设置页全部分类样式同一份状态。
+ * 全部分类样式「选择视图」大弹层（照人家第二个界面）：
+ * 取消 + 选择视图标题、样式胶囊横滑锚点、8 种样式分组卡
+ * （分组标题 + 说明 + 真实海报预览卡横滑），选中态描边 + 使用中，
+ * 点选即生效；取消只是关弹层、不另设保存。设置页「全部分类」行与
+ * 首页 … 菜单「分类设置」共用本弹层，同一份状态。不用下拉菜单、
+ * 不在设置页直接展开往下拉。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun CategoryStylePickerSheet(onDismiss: () -> Unit) {
     val categoryStyle by HomeSettings.categoryStyleFlow.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val groupRequesters = remember { CategoryStyleOptions.map { BringIntoViewRequester() } }
     AVBoxBottomSheet(
         onDismissRequest = onDismiss,
         modifier = Modifier.heightIn(max = 820.dp),
-        title = "全部分类",
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
         isScrollable = false,
     ) {
@@ -676,7 +876,77 @@ internal fun CategoryStylePickerSheet(onDismiss: () -> Unit) {
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
-            CategoryStyleSection(selectedStyle = categoryStyle, previewScale = 1.35f)
+            // 顶部：取消 / 选择视图（照人家第二个界面）
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "取消",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onDismiss() }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+                Text(
+                    text = "选择视图",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+                // 右侧留与「取消」等宽的空位，让标题真正居中
+                Spacer(Modifier.width(56.dp))
+            }
+            Spacer(Modifier.height(12.dp))
+            // 样式胶囊横滑：点按滚动到对应分组（不直接切换样式）
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CategoryStyleOptions.forEachIndexed { index, option ->
+                    val selected = categoryStyle == option.style
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(
+                                if (selected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceContainer,
+                            )
+                            .then(
+                                if (selected) Modifier else Modifier.border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                                    RoundedCornerShape(18.dp),
+                                ),
+                            )
+                            .clickable {
+                                scope.launch { groupRequesters[index].bringIntoView() }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = option.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            CategoryStyleSection(
+                selectedStyle = categoryStyle,
+                previewScale = 1.35f,
+                groupRequesters = groupRequesters,
+            )
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -1295,10 +1565,52 @@ internal fun PosterFxSheet(
  * 大小、隐藏、顺序都即时保存，首页海报与详情页评分标同步生效。
  */
 @Composable
-private fun RatingIconsSection() {
+private fun RatingIconsSection(collapsible: Boolean = false) {
     val scalePercent by HomeSettings.ratingBadgeScalePercentFlow.collectAsStateWithLifecycle()
     val order by HomeSettings.ratingBadgeOrderFlow.collectAsStateWithLifecycle()
     val hidden by HomeSettings.ratingBadgeHiddenFlow.collectAsStateWithLifecycle()
+    // 首页与展示里收成一行入口 + 大弹层，不摊开；
+    // 分级与徽章页保持原样展开（用户只要求首页与展示）
+    var showSheet by remember { mutableStateOf(false) }
+    if (collapsible) {
+        SettingsCard(SettingsCardPosition.SINGLE) {
+            SettingsRow(
+                title = "评分图标",
+                subtitle = "点开调节大小、显示隐藏与排序",
+                valueText = "$scalePercent%",
+                onClick = { showSheet = true },
+            )
+        }
+        if (showSheet) {
+            AVBoxBottomSheet(
+                onDismissRequest = { showSheet = false },
+                modifier = Modifier.heightIn(max = 720.dp),
+                title = "评分图标",
+                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                isScrollable = false,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                ) {
+                    RatingIconsContent(scalePercent, order, hidden)
+                    Spacer(Modifier.height(24.dp))
+                }
+            }
+        }
+        return
+    }
+    RatingIconsContent(scalePercent, order, hidden)
+}
+
+@Composable
+private fun RatingIconsContent(
+    scalePercent: Int,
+    order: List<HomeSettings.RatingBadgeKind>,
+    hidden: Set<HomeSettings.RatingBadgeKind>,
+) {
 
     Column(
         modifier = Modifier
@@ -1466,16 +1778,12 @@ private fun RatingIconGrid(
 }
 
 /**
- * 「卡片预览」一节（照参考图「选择视图」布置）：
- * 自定义首页卡片开关、卡片预览（展开为选择视图）、恢复默认卡片。
- * 选择视图：顶部「取消 / 选择视图」，样式胶囊横滑点按滚动到对应分组；
- * 下面 30 种样式每种一个大圆角分组卡（样式名大标题 + 一行说明 +
- * 横滑一排真实海报卡），点分组卡或海报即应用该样式并自动开自定义开关。
- * 海报优先用当前源首页已加载的影片（CardPreviewSamples），
- * 拿不到时用 TMDB 热门片海报兜底，再不行渐变占位。
- * 圆角/标题行数/评分角标/卡片大小设置保留在分组下方，调整即时保存。
+ * 「卡片预览」一节：一行入口 + 点开第二个界面大弹层，
+ * 不在设置页展开摊下来（用户 2026-12-31 定版）。
+ * 卡片预览行开 CardViewStylePickerSheet（30 种样式分组预览，
+ * 与首页 …「卡片选择」共用同一份状态）；卡片细节行开大弹层
+ * 放圆角/标题行数/评分角标/卡片大小，调整即时保存。
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CardPreviewSection() {
     val customCard by HomeSettings.customCardFlow.collectAsStateWithLifecycle()
@@ -1484,23 +1792,11 @@ private fun CardPreviewSection() {
     val showBadge by HomeSettings.cardShowBadgeFlow.collectAsStateWithLifecycle()
     val cardSize by HomeSettings.cardSizeFlow.collectAsStateWithLifecycle()
     val cardViewStyle by HomeSettings.cardViewStyleFlow.collectAsStateWithLifecycle()
-    var expanded by remember { mutableStateOf(false) }
-    val sampleTitle = stringResource(R.string.settings_card_sample_title)
-    val sampleVideo = remember(sampleTitle) {
-        Movie.Video().apply {
-            name = sampleTitle
-            note = "8.9"
-            year = 2026
-            area = "大陆"
-        }
-    }
-    // 真实海报池：首页已加载影片优先，TMDB 热门片作替换样本（展开后才查）
-    val posterPool = rememberPreviewPosterPool(enabled = expanded)
-        .ifEmpty { listOf(sampleVideo) }
-    val scope = rememberCoroutineScope()
-    val groupRequesters = remember {
-        CardViewStyleOptions.map { BringIntoViewRequester() }
-    }
+    var showStyleSheet by remember { mutableStateOf(false) }
+    var showDetailSheet by remember { mutableStateOf(false) }
+    val currentStyleName = CardViewStyleOptions
+        .firstOrNull { it.style == cardViewStyle }
+        ?.let { stringResource(it.nameRes) }
 
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         SettingsCard(SettingsCardPosition.FIRST) {
@@ -1515,168 +1811,16 @@ private fun CardPreviewSection() {
             SettingsRow(
                 title = stringResource(R.string.settings_card_preview),
                 subtitle = stringResource(R.string.settings_card_preview_subtitle),
-                onClick = { expanded = !expanded },
+                valueText = currentStyleName,
+                onClick = { showStyleSheet = true },
             )
         }
-        if (expanded) {
-            Spacer(Modifier.height(10.dp))
-            // 顶部：取消 / 选择视图（照参考图）
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "取消",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { expanded = false }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                )
-                Text(
-                    text = stringResource(R.string.settings_card_choose_view),
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                )
-                // 右侧留与「取消」等宽的空位，让标题真正居中
-                Spacer(Modifier.width(56.dp))
-            }
-            Spacer(Modifier.height(10.dp))
-            // 样式胶囊横滑：点按滚动到对应分组（不直接切换样式）
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                CardViewStyleOptions.forEachIndexed { index, option ->
-                    val selected = cardViewStyle == option.style
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(
-                                if (selected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainer
-                                },
-                            )
-                            .then(
-                                if (selected) {
-                                    Modifier
-                                } else {
-                                    Modifier.border(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                            .copy(alpha = 0.4f),
-                                        RoundedCornerShape(18.dp),
-                                    )
-                                },
-                            )
-                            .clickable {
-                                scope.launch {
-                                    groupRequesters[index].bringIntoView()
-                                }
-                            }
-                            .padding(horizontal = 16.dp, vertical = 9.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = stringResource(option.nameRes),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-            // 30 种样式：每种一个大圆角分组卡，横滑真实海报排
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                CardViewStyleOptions.forEachIndexed { index, option ->
-                    CardStyleGroupCard(
-                        option = option,
-                        selected = cardViewStyle == option.style,
-                        // 每组从海报池不同位置起排，避免 30 组长得一模一样
-                        videos = posterPool.rotated(index * 3)
-                            .take(if (option.style.isWidePreview()) 4 else 6),
-                        cardSize = cardSize,
-                        requester = groupRequesters[index],
-                        onSelect = {
-                            HomeSettings.cardViewStyle = option.style
-                            HomeSettings.customCard = true
-                        },
-                    )
-                }
-            }
-            Spacer(Modifier.height(18.dp))
-            // 圆角 / 标题行数 / 评分角标 / 卡片大小（原有设置保留）
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(MaterialTheme.colorScheme.surfaceBright)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(R.string.settings_card_corner),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = "${cornerDp}dp",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                        modifier = Modifier.width(64.dp),
-                    )
-                }
-                Slider(
-                    value = cornerDp.toFloat(),
-                    onValueChange = { HomeSettings.cardCornerDp = it.roundToInt() },
-                    valueRange = 0f..28f,
-                    steps = 6,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                CardOptionChipsRow(
-                    title = stringResource(R.string.settings_card_title_lines),
-                    options = listOf("1", "2"),
-                    selectedIndex = titleLines - 1,
-                    onSelect = { HomeSettings.cardTitleLines = it + 1 },
-                )
-                SettingsSwitchRow(
-                    title = stringResource(R.string.settings_card_show_badge),
-                    checked = showBadge,
-                    onCheckedChange = { HomeSettings.cardShowBadge = it },
-                )
-                CardOptionChipsRow(
-                    title = stringResource(R.string.settings_card_size),
-                    options = listOf(
-                        stringResource(R.string.settings_card_size_small),
-                        stringResource(R.string.settings_card_size_standard),
-                        stringResource(R.string.settings_card_size_large),
-                    ),
-                    selectedIndex = cardSize.ordinal,
-                    onSelect = {
-                        HomeSettings.cardSize = HomeSettings.CardSize.entries[it]
-                    },
-                )
-            }
-            Spacer(Modifier.height(10.dp))
+        SettingsCard(SettingsCardPosition.MIDDLE) {
+            SettingsRow(
+                title = "卡片细节",
+                subtitle = "圆角、标题行数、评分角标、卡片大小",
+                onClick = { showDetailSheet = true },
+            )
         }
         SettingsCard(SettingsCardPosition.LAST) {
             SettingsRow(
@@ -1684,6 +1828,87 @@ private fun CardPreviewSection() {
                 subtitle = stringResource(R.string.settings_card_reset_subtitle),
                 onClick = { HomeSettings.resetCardCustomization() },
             )
+        }
+    }
+    if (showStyleSheet) {
+        CardViewStylePickerSheet(onDismiss = { showStyleSheet = false })
+    }
+    if (showDetailSheet) {
+        AVBoxBottomSheet(
+            onDismissRequest = { showDetailSheet = false },
+            modifier = Modifier.heightIn(max = 720.dp),
+            title = "卡片细节",
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            isScrollable = false,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(MaterialTheme.colorScheme.surfaceBright)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_card_corner),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "${cornerDp}dp",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                            modifier = Modifier.width(64.dp),
+                        )
+                    }
+                    Slider(
+                        value = cornerDp.toFloat(),
+                        onValueChange = {
+                            HomeSettings.cardCornerDp = it.roundToInt()
+                        },
+                        valueRange = 0f..28f,
+                        steps = 6,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    CardOptionChipsRow(
+                        title = stringResource(R.string.settings_card_title_lines),
+                        options = listOf("1", "2"),
+                        selectedIndex = titleLines - 1,
+                        onSelect = { HomeSettings.cardTitleLines = it + 1 },
+                    )
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.settings_card_show_badge),
+                        checked = showBadge,
+                        onCheckedChange = { HomeSettings.cardShowBadge = it },
+                    )
+                    CardOptionChipsRow(
+                        title = stringResource(R.string.settings_card_size),
+                        options = listOf(
+                            stringResource(R.string.settings_card_size_small),
+                            stringResource(R.string.settings_card_size_standard),
+                            stringResource(R.string.settings_card_size_large),
+                        ),
+                        selectedIndex = cardSize.ordinal,
+                        onSelect = {
+                            HomeSettings.cardSize =
+                                HomeSettings.CardSize.entries[it]
+                        },
+                    )
+                }
+                Spacer(Modifier.height(24.dp))
+            }
         }
     }
 }
@@ -2154,10 +2379,14 @@ private fun AgeRatingSettingsSection() {
  * 内置 Glass 装上就有；默认只用当前包，一排徽章同一种外观风格不混包。
  */
 @Composable
-private fun MediaBadgesSection(onOpenSubPage: (BadgeSubPage) -> Unit) {
+private fun MediaBadgesSection(
+    onOpenSubPage: (BadgeSubPage) -> Unit,
+    onOpenGroupsPack: (String) -> Unit,
+) {
     val settings by MediaBadges.settingsFlow.collectAsStateWithLifecycle()
     val packs by MediaBadges.packsFlow.collectAsStateWithLifecycle()
     val customShop by MediaBadges.customShopFlow.collectAsStateWithLifecycle()
+    val toggles by MediaBadges.togglesFlow.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showCurrentPackDialog by remember { mutableStateOf(false) }
@@ -2174,185 +2403,290 @@ private fun MediaBadgesSection(onOpenSubPage: (BadgeSubPage) -> Unit) {
     val currentPack = remember(packs, settings.currentPackUrl) {
         MediaBadges.currentPack()
     }
+    // 分组与单枚开关按包分行（学人家）：多包匹配开时每个参与匹配的包一行，
+    // 关时只有当前包一行；点行进该包的徽章分组
+    val groupPacks = remember(packs, settings.multiPack, currentPack?.url) {
+        if (settings.multiPack) {
+            listOfNotNull(currentPack) +
+                packs.filter { it.enabled && it.url != currentPack?.url }
+        } else {
+            listOfNotNull(currentPack)
+        }
+    }
+    val sampleRules = remember(packs, settings, toggles, currentPack?.url) {
+        currentPack?.let {
+            MediaBadges.previewMatchInPack(it.url, limit = settings.perPageMax)
+        }.orEmpty()
+    }
 
-    SettingsCard(SettingsCardPosition.SINGLE) {
-        SettingsSwitchRow(
-            title = "启用影视徽章",
-            subtitle = "按资源名匹配 4K、HDR、杜比等徽章图",
-            checked = settings.enabled,
-            onCheckedChange = { value ->
-                MediaBadges.updateSettings { it.copy(enabled = value) }
-            },
-        )
-        SettingsSwitchRow(
-            title = "播放器展示",
-            subtitle = "在播放页左上角显示匹配到的徽章",
-            checked = settings.playerShow,
-            onCheckedChange = { value ->
-                MediaBadges.updateSettings { it.copy(playerShow = value) }
-            },
-        )
-        SettingsSwitchRow(
-            title = "跟随播放控件",
-            subtitle = "开：与控制栏同显同隐；关：控制栏隐藏徽章仍显示",
-            checked = settings.followControls,
-            onCheckedChange = { value ->
-                MediaBadges.updateSettings { it.copy(followControls = value) }
-            },
-        )
-        SettingsRow(
-            title = "当前徽章包",
-            subtitle = currentPack?.let {
-                "${it.rules.size} 条规则 · ${it.groupCount} 组" +
-                    if (it.builtin) " · 内置" else ""
-            } ?: "还没安装徽章包，去商店装一个",
-            valueText = currentPack?.name ?: "无",
-            onClick = { showCurrentPackDialog = true },
-        )
-        SettingsRow(
-            title = "徽章商店",
-            subtitle = "Glass、Pixel、Vertigo、Monster、Retro、Obsidian 黑金",
-            valueText = "${MediaBadges.SHOP_PACKS.size + customShop.size} 个包",
-            onClick = { onOpenSubPage(BadgeSubPage.SHOP) },
-        )
-        SettingsRow(
-            title = "已安装徽章包",
-            subtitle = "启用、设为当前、置顶、删除",
-            valueText = "${packs.size} 个",
-            onClick = { onOpenSubPage(BadgeSubPage.INSTALLED) },
-        )
-        SettingsRow(
-            title = "自定义徽章源",
-            subtitle = "粘贴徽章包 JSON 地址，同步到商店或直接安装",
-            valueText = if (customShop.isEmpty()) null else "${customShop.size} 个",
-            onClick = { onOpenSubPage(BadgeSubPage.CUSTOM) },
-        )
-        SettingsRow(
-            title = "徽章预览",
-            subtitle = "搜索查看已安装包的徽章图",
-            onClick = { onOpenSubPage(BadgeSubPage.PREVIEW) },
-        )
-        SettingsSwitchRow(
-            title = "多包匹配",
-            subtitle = "默认关，只用当前包、一排风格一致；打开后其他包只补缺口，可能混风格",
-            checked = settings.multiPack,
-            onCheckedChange = { value ->
-                MediaBadges.updateSettings { it.copy(multiPack = value) }
-            },
-        )
-        SettingsRow(
-            title = "分组与单枚开关",
-            subtitle = "按包开关分组和单枚徽章，置顶分组排前面",
-            onClick = { onOpenSubPage(BadgeSubPage.GROUPS) },
-        )
-        SettingsSwitchRow(
-            title = "显示18+及发行组徽章",
-            subtitle = "关掉后 18+ 和发行组徽章不显示",
-            checked = settings.showAdultRelease,
-            onCheckedChange = { value ->
-                MediaBadges.updateSettings { it.copy(showAdultRelease = value) }
-            },
-        )
-        BadgeSliderRow(
-            title = "播放页徽章大小",
-            value = settings.badgeSizeDp,
-            valueText = "${settings.badgeSizeDp}dp",
-            valueRange = 14f..40f,
-            steps = 25,
-            onChange = { value ->
-                MediaBadges.updateSettings { it.copy(badgeSizeDp = value) }
-            },
-        )
-        BadgeSliderRow(
-            title = "电影公司图标大小",
-            value = settings.studioPercent,
-            valueText = "${settings.studioPercent}%",
-            valueRange = 40f..120f,
-            steps = 15,
-            onChange = { value ->
-                MediaBadges.updateSettings { it.copy(studioPercent = value) }
-            },
-        )
-        SettingsSwitchRow(
-            title = "双排显示",
-            subtitle = "关掉后单排显示，其余进下一页",
-            checked = settings.doubleRow,
-            onCheckedChange = { value ->
-                MediaBadges.updateSettings { it.copy(doubleRow = value) }
-            },
-        )
-        BadgeSliderRow(
-            title = "每排最多",
-            value = settings.perRowMax,
-            valueText = "${settings.perRowMax} 个",
-            valueRange = 3f..16f,
-            steps = 12,
-            onChange = { value ->
-                MediaBadges.updateSettings { it.copy(perRowMax = value) }
-            },
-        )
-        SettingsSwitchRow(
-            title = "自动轮播",
-            subtitle = "徽章多于一页时自动翻页",
-            checked = settings.autoCarousel,
-            onCheckedChange = { value ->
-                MediaBadges.updateSettings { it.copy(autoCarousel = value) }
-            },
-        )
-        BadgeSliderRow(
-            title = "轮播间隔",
-            value = settings.carouselSec,
-            valueText = "${settings.carouselSec} 秒",
-            valueRange = 1f..10f,
-            steps = 8,
-            onChange = { value ->
-                MediaBadges.updateSettings { it.copy(carouselSec = value) }
-            },
-        )
-        BadgeSliderRow(
-            title = "每页最多",
-            value = settings.perPageMax,
-            valueText = "${settings.perPageMax} 个",
-            valueRange = 4f..24f,
-            steps = 19,
-            onChange = { value ->
-                MediaBadges.updateSettings { it.copy(perPageMax = value) }
-            },
-        )
-        SettingsSwitchRow(
-            title = "按需下载",
-            subtitle = "开：徽章图用到才下；关：装包后预下载徽章图",
-            checked = settings.onDemand,
-            onCheckedChange = { value ->
-                MediaBadges.updateSettings { it.copy(onDemand = value) }
-            },
-        )
-        SettingsSwitchRow(
-            title = "自动更新",
-            subtitle = "每天检查一次已装订阅包有没有新版（内置包不刷）",
-            checked = settings.autoUpdate,
-            onCheckedChange = { value ->
-                MediaBadges.updateSettings { it.copy(autoUpdate = value) }
-            },
-        )
-        SettingsRow(
-            title = "清空图片缓存",
-            subtitle = "清掉已下载的徽章图等图片缓存，下次用到重新下",
-            valueText = cacheSizeText,
-            onClick = {
-                scope.launch {
-                    withContext(Dispatchers.IO) { clearBadgeImageCache(context) }
-                    cacheSizeText = formatBadgeCacheSize(0L)
-                    statusText = "图片缓存已清空"
+    Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+        // ---- 基础设置 ----
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            BadgeGroupHeading("基础设置")
+            SettingsCard(SettingsCardPosition.SINGLE) {
+                SettingsSwitchRow(
+                    title = "启用影视徽章",
+                    checked = settings.enabled,
+                    onCheckedChange = { value ->
+                        MediaBadges.updateSettings { it.copy(enabled = value) }
+                    },
+                )
+                SettingsSwitchRow(
+                    title = "播放器展示",
+                    checked = settings.playerShow,
+                    onCheckedChange = { value ->
+                        MediaBadges.updateSettings { it.copy(playerShow = value) }
+                    },
+                )
+                SettingsSwitchRow(
+                    title = "跟随播放控件",
+                    subtitle = "开：随控制栏自动隐藏；关：常驻显示",
+                    checked = settings.followControls,
+                    onCheckedChange = { value ->
+                        MediaBadges.updateSettings { it.copy(followControls = value) }
+                    },
+                )
+            }
+        }
+
+        // ---- 徽章包管理 ----
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            BadgeGroupHeading("徽章包管理")
+            SettingsCard(SettingsCardPosition.SINGLE) {
+                SettingsRow(
+                    title = "当前徽章包",
+                    valueText = currentPack?.name ?: "无",
+                    onClick = { showCurrentPackDialog = true },
+                )
+                SettingsRow(
+                    title = "徽章商店",
+                    valueText = "${MediaBadges.SHOP_PACKS.size + customShop.size} 个包",
+                    onClick = { onOpenSubPage(BadgeSubPage.SHOP) },
+                )
+                SettingsRow(
+                    title = "已安装徽章包",
+                    valueText = "${packs.size} 个",
+                    onClick = { onOpenSubPage(BadgeSubPage.INSTALLED) },
+                )
+                SettingsRow(
+                    title = "自定义徽章源",
+                    valueText = if (customShop.isEmpty()) null else "${customShop.size} 个",
+                    onClick = { onOpenSubPage(BadgeSubPage.CUSTOM) },
+                )
+                SettingsRow(
+                    title = "徽章预览",
+                    subtitle = "按包分开预览，点包名进去只看这个包",
+                    valueText = "${packs.size} 个包",
+                    onClick = { onOpenSubPage(BadgeSubPage.PREVIEW) },
+                )
+                SettingsSwitchRow(
+                    title = "多包匹配",
+                    subtitle = "当前包优先，其他已安装包补充",
+                    checked = settings.multiPack,
+                    onCheckedChange = { value ->
+                        MediaBadges.updateSettings { it.copy(multiPack = value) }
+                    },
+                )
+            }
+        }
+
+        // ---- 识别与展示 ----
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            BadgeGroupHeading("识别与展示")
+            SettingsCard(SettingsCardPosition.SINGLE) {
+                if (groupPacks.isEmpty()) {
+                    SettingsRow(
+                        title = "分组与单枚开关",
+                        subtitle = "还没安装徽章包，去徽章商店装一个",
+                        onClick = { onOpenSubPage(BadgeSubPage.SHOP) },
+                    )
                 }
-            },
-        )
+                groupPacks.forEach { pack ->
+                    SettingsRow(
+                        title = "分组与单枚开关",
+                        valueText = pack.name,
+                        onClick = { onOpenGroupsPack(pack.url) },
+                    )
+                }
+                SettingsSwitchRow(
+                    title = "显示 18+ 及发行组徽章",
+                    checked = settings.showAdultRelease,
+                    onCheckedChange = { value ->
+                        MediaBadges.updateSettings { it.copy(showAdultRelease = value) }
+                    },
+                )
+                if (sampleRules.isNotEmpty()) {
+                    MediaBadgeRow(
+                        rules = sampleRules,
+                        badgeHeight = settings.badgeSizeDp.dp,
+                        doubleRow = settings.doubleRow,
+                        perRowMax = settings.perRowMax,
+                        perPageMax = settings.perPageMax,
+                        studioPercent = settings.studioPercent,
+                        uniformSize = settings.uniformSize,
+                        cornerRadius = settings.cornerRadiusDp.dp,
+                        opacityPercent = settings.opacityPercent,
+                        fontPercent = settings.fontPercent,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
+                BadgeSliderRow(
+                    title = "播放页徽章大小",
+                    value = settings.badgeSizeDp,
+                    valueText = "${settings.badgeSizeDp} dp",
+                    valueRange = 14f..40f,
+                    steps = 25,
+                    onChange = { value ->
+                        MediaBadges.updateSettings { it.copy(badgeSizeDp = value) }
+                    },
+                )
+                BadgeSliderRow(
+                    title = "电影公司图标",
+                    value = settings.studioPercent,
+                    valueText = "${settings.studioPercent}% · " +
+                        "${(settings.badgeSizeDp * settings.studioPercent / 100f).roundToInt()} dp",
+                    valueRange = 40f..120f,
+                    steps = 15,
+                    onChange = { value ->
+                        MediaBadges.updateSettings { it.copy(studioPercent = value) }
+                    },
+                )
+                SettingsSwitchRow(
+                    title = "大小统一",
+                    subtitle = "开：一排徽章大小整齐；关：按原图比例",
+                    checked = settings.uniformSize,
+                    onCheckedChange = { value ->
+                        MediaBadges.updateSettings { it.copy(uniformSize = value) }
+                    },
+                )
+                BadgeSliderRow(
+                    title = "圆角",
+                    value = settings.cornerRadiusDp,
+                    valueText = "${settings.cornerRadiusDp} dp",
+                    valueRange = 0f..16f,
+                    steps = 15,
+                    onChange = { value ->
+                        MediaBadges.updateSettings { it.copy(cornerRadiusDp = value) }
+                    },
+                )
+                BadgeSliderRow(
+                    title = "不透明度",
+                    value = settings.opacityPercent,
+                    valueText = "${settings.opacityPercent}%",
+                    valueRange = 30f..100f,
+                    steps = 13,
+                    onChange = { value ->
+                        MediaBadges.updateSettings { it.copy(opacityPercent = value) }
+                    },
+                )
+                BadgeSliderRow(
+                    title = "字体大小",
+                    value = settings.fontPercent,
+                    valueText = "${settings.fontPercent}%",
+                    valueRange = 70f..130f,
+                    steps = 11,
+                    onChange = { value ->
+                        MediaBadges.updateSettings { it.copy(fontPercent = value) }
+                    },
+                )
+                HomeDisplayOptionRow(
+                    title = "排列顺序",
+                    options = listOf("置顶优先", "类型顺序", "包内顺序"),
+                    selectedIndex = settings.orderMode,
+                    onSelect = { index ->
+                        MediaBadges.updateSettings { it.copy(orderMode = index) }
+                    },
+                )
+                SettingsSwitchRow(
+                    title = "双排显示",
+                    subtitle = "两行显示，每排最多 ${settings.perRowMax} 枚、每页最多 ${settings.perPageMax} 枚",
+                    checked = settings.doubleRow,
+                    onCheckedChange = { value ->
+                        MediaBadges.updateSettings { it.copy(doubleRow = value) }
+                    },
+                )
+                BadgeSliderRow(
+                    title = "每排最多",
+                    value = settings.perRowMax,
+                    valueText = "${settings.perRowMax} 枚",
+                    valueRange = 3f..16f,
+                    steps = 12,
+                    onChange = { value ->
+                        MediaBadges.updateSettings { it.copy(perRowMax = value) }
+                    },
+                )
+                SettingsSwitchRow(
+                    title = "自动轮播",
+                    subtitle = "多页时每 ${settings.carouselSec} 秒切换",
+                    checked = settings.autoCarousel,
+                    onCheckedChange = { value ->
+                        MediaBadges.updateSettings { it.copy(autoCarousel = value) }
+                    },
+                )
+                BadgeSliderRow(
+                    title = "轮播间隔",
+                    value = settings.carouselSec,
+                    valueText = "${settings.carouselSec} 秒",
+                    valueRange = 1f..10f,
+                    steps = 8,
+                    onChange = { value ->
+                        MediaBadges.updateSettings { it.copy(carouselSec = value) }
+                    },
+                )
+                BadgeSliderRow(
+                    title = "每页最多",
+                    value = settings.perPageMax,
+                    valueText = "${settings.perPageMax} 枚",
+                    valueRange = 4f..24f,
+                    steps = 19,
+                    onChange = { value ->
+                        MediaBadges.updateSettings { it.copy(perPageMax = value) }
+                    },
+                )
+            }
+        }
+
+        // ---- 下载与缓存 ----
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            BadgeGroupHeading("下载与缓存")
+            SettingsCard(SettingsCardPosition.SINGLE) {
+                SettingsSwitchRow(
+                    title = "按需下载",
+                    subtitle = "开：徽章图用到才下；关：装包后预下载徽章图",
+                    checked = settings.onDemand,
+                    onCheckedChange = { value ->
+                        MediaBadges.updateSettings { it.copy(onDemand = value) }
+                    },
+                )
+                SettingsSwitchRow(
+                    title = "自动更新",
+                    subtitle = "每天检查一次已装订阅包有没有新版（内置包不刷）",
+                    checked = settings.autoUpdate,
+                    onCheckedChange = { value ->
+                        MediaBadges.updateSettings { it.copy(autoUpdate = value) }
+                    },
+                )
+                SettingsRow(
+                    title = "清空图片缓存",
+                    subtitle = "清掉已下载的徽章图等图片缓存，下次用到重新下",
+                    valueText = cacheSizeText,
+                    onClick = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { clearBadgeImageCache(context) }
+                            cacheSizeText = formatBadgeCacheSize(0L)
+                            statusText = "图片缓存已清空"
+                        }
+                    },
+                )
+            }
+        }
+
         statusText?.let { status ->
             Text(
                 text = status,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
     }
@@ -2424,6 +2758,17 @@ private fun MediaBadgesSection(onOpenSubPage: (BadgeSubPage) -> Unit) {
     }
 }
 
+/** 徽章设置分组小标题（基础设置/徽章包管理/识别与展示/下载与缓存，照人家样式）。 */
+@Composable
+private fun BadgeGroupHeading(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 4.dp),
+    )
+}
+
 @Composable
 private fun BadgeSliderRow(
     title: String,
@@ -2480,9 +2825,10 @@ private fun launchBadgeInstall(
     builtin: Boolean,
     setBusy: (Boolean) -> Unit,
     setStatus: (String) -> Unit,
+    setCurrent: Boolean = true,
 ) {
     setBusy(true)
-    setStatus("正在安装徽章包…")
+    setStatus(if (setCurrent) "正在安装徽章包…" else "正在更新徽章包…")
     scope.launch {
         val result = if (builtin) {
             MediaBadges.installBuiltinPack(url)
@@ -2492,8 +2838,9 @@ private fun launchBadgeInstall(
         setBusy(false)
         result.fold(
             onSuccess = { pack ->
-                // 商店/自定义装包即设为当前包，装完直接就是这个风格
-                MediaBadges.setCurrentPack(pack.url)
+                // 商店/自定义装包即设为当前包，装完直接就是这个风格；
+                // 商店「更新」不切换当前包（setCurrent=false）
+                if (setCurrent) MediaBadges.setCurrentPack(pack.url)
                 if (!MediaBadges.settings.onDemand) {
                     val loader = SingletonImageLoader.get(context)
                     pack.rules.filter { it.imageURL.isNotBlank() }.take(600).forEach { rule ->
@@ -2502,9 +2849,9 @@ private fun launchBadgeInstall(
                             .build()
                         loader.enqueue(request)
                     }
-                    setStatus("已安装并设为当前「${pack.name}」，${pack.rules.size} 条规则，徽章图预下载中")
+                    setStatus(if (setCurrent) "已安装并设为当前「${pack.name}」，${pack.rules.size} 条规则，徽章图预下载中" else "已更新「${pack.name}」，${pack.rules.size} 条规则，徽章图预下载中")
                 } else {
-                    setStatus("已安装并设为当前「${pack.name}」，${pack.rules.size} 条规则")
+                    setStatus(if (setCurrent) "已安装并设为当前「${pack.name}」，${pack.rules.size} 条规则" else "已更新「${pack.name}」，${pack.rules.size} 条规则")
                 }
             },
             onFailure = { setStatus(it.message ?: "安装失败") },
@@ -2516,97 +2863,207 @@ private fun launchBadgeInstall(
 private fun MediaBadgeSubPageContent(
     page: BadgeSubPage,
     onOpenSubPage: (BadgeSubPage) -> Unit,
+    previewPackUrl: String?,
+    onPreviewPackChange: (String?) -> Unit,
+    groupsPackUrl: String?,
+    onGroupsPackChange: (String?) -> Unit,
+    groupDetailId: String?,
+    onGroupDetailChange: (String?) -> Unit,
 ) {
     when (page) {
-        BadgeSubPage.SHOP -> BadgeShopPage()
-        BadgeSubPage.INSTALLED -> BadgeInstalledPage(onOpenSubPage)
+        BadgeSubPage.SHOP -> BadgeShopPage(
+            onOpenSubPage = onOpenSubPage,
+            onPreviewPack = { packUrl ->
+                onPreviewPackChange(packUrl)
+                onOpenSubPage(BadgeSubPage.PREVIEW)
+            },
+        )
+        BadgeSubPage.INSTALLED -> BadgeInstalledPage(
+            onOpenSubPage = onOpenSubPage,
+            onPreviewPack = { packUrl ->
+                onPreviewPackChange(packUrl)
+                onOpenSubPage(BadgeSubPage.PREVIEW)
+            },
+        )
         BadgeSubPage.CUSTOM -> BadgeCustomPage()
-        BadgeSubPage.PREVIEW -> BadgePreviewPage()
-        BadgeSubPage.GROUPS -> BadgeGroupsPage()
+        BadgeSubPage.PREVIEW -> BadgePreviewPage(
+            selectedPackUrl = previewPackUrl,
+            onSelectPack = onPreviewPackChange,
+            onOpenSubPage = onOpenSubPage,
+        )
+        BadgeSubPage.GROUPS -> BadgeGroupsPage(
+            selectedPackUrl = groupsPackUrl,
+            onSelectPack = onGroupsPackChange,
+            detailGroupId = groupDetailId,
+            onDetailGroupChange = onGroupDetailChange,
+            onOpenSubPage = onOpenSubPage,
+        )
     }
 }
 
-/** 徽章商店：预置包 + 自定义同步过来的包，点安装真拉取缓存。 */
+/**
+ * 徽章商店（照人家样式）：顶部「添加仓库或 JSON 地址」，每包一张卡
+ * （包名 + 使用中/已安装/可安装 + 规则数 + 样例徽章一排），
+ * 未装「安装并使用」，已装「使用 / 预览 / 更新 / 卸载」。
+ * 样例只用已安装包的真实规则图，没装的包不编造样例。
+ */
 @Composable
-private fun BadgeShopPage() {
+private fun BadgeShopPage(
+    onOpenSubPage: (BadgeSubPage) -> Unit,
+    onPreviewPack: (String) -> Unit,
+) {
     val packs by MediaBadges.packsFlow.collectAsStateWithLifecycle()
+    val settings by MediaBadges.settingsFlow.collectAsStateWithLifecycle()
     val customShop by MediaBadges.customShopFlow.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busyUrl by remember { mutableStateOf<String?>(null) }
     var statusText by remember { mutableStateOf<String?>(null) }
+    var packToDelete by remember { mutableStateOf<MediaBadgePack?>(null) }
 
     LaunchedEffect(Unit) { MediaBadges.ensureBuiltin() }
+    val currentPack = remember(packs, settings.currentPackUrl) {
+        MediaBadges.currentPack()
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(
-            text = "装哪个用哪个，当前包决定一排徽章的风格。自家五套和 Glass 都已内置，离线可用，删掉后可在这里装回。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
+        TextButton(onClick = { onOpenSubPage(BadgeSubPage.CUSTOM) }) {
+            Text("添加仓库或 JSON 地址")
+        }
         (MediaBadges.SHOP_PACKS + customShop).forEach { entry ->
-            // packs 变化时重算已安装状态
-            val installed = remember(packs, entry.url) {
-                MediaBadges.isShopPackInstalled(entry)
+            val installedPack = remember(packs, entry.url) {
+                packs.firstOrNull { it.url == entry.url }
+                    ?: if (entry.url == MediaBadges.GLASS_URL) {
+                        packs.firstOrNull { it.url == MediaBadges.BUILTIN_URL }
+                    } else {
+                        null
+                    }
             }
-            val installedLabel = when {
-                !installed -> null
-                entry.builtin -> "已内置"
-                else -> "已安装"
+            val isCurrent = installedPack != null &&
+                installedPack.url == currentPack?.url
+            val statusLabel = when {
+                isCurrent -> "使用中"
+                installedPack != null -> "已安装"
+                else -> "可安装"
+            }
+            val sampleRules = remember(installedPack?.url, installedPack?.rules) {
+                val rules = installedPack?.rules.orEmpty()
+                val preferred = listOf("8K", "4K", "1080", "720", "480")
+                val picked = preferred.mapNotNull { key ->
+                    rules.firstOrNull { it.name.contains(key, ignoreCase = true) }
+                }.distinctBy { it.id }
+                (picked + rules).distinctBy { it.id }.take(5)
             }
             SettingsCard(SettingsCardPosition.SINGLE) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = entry.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                        )
-                        Text(
-                            text = entry.description,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                        Text(
-                            text = if (entry.ruleCount > 0) {
+                    Text(
+                        text = "${entry.name}  $statusLabel",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = entry.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                    Text(
+                        text = when {
+                            installedPack != null ->
+                                "${installedPack.rules.size} 条规则 · ${installedPack.groupCount} 组"
+                            entry.ruleCount > 0 ->
                                 "${entry.ruleCount} 条规则 · ${entry.groupCount} 组"
-                            } else {
-                                "自定义徽章源 · 安装后显示规则数"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
-                    TextButton(
-                        onClick = {
-                            launchBadgeInstall(
-                                scope = scope,
-                                context = context,
-                                url = entry.url,
-                                name = entry.name,
-                                builtin = entry.builtin,
-                                setBusy = { busy -> busyUrl = if (busy) entry.url else null },
-                                setStatus = { statusText = it },
-                            )
+                            else -> "自定义徽章源 · 安装后显示规则数"
                         },
-                        enabled = !installed && busyUrl == null,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                    if (sampleRules.isNotEmpty()) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(top = 10.dp),
+                        ) {
+                            sampleRules.forEach { rule ->
+                                MediaBadgeImage(
+                                    rule = rule,
+                                    height = 22.dp,
+                                    slotWidth = 64.dp,
+                                    cornerRadius = settings.cornerRadiusDp.dp,
+                                    opacityPercent = settings.opacityPercent,
+                                    fontPercent = settings.fontPercent,
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(top = 6.dp),
                     ) {
-                        Text(
-                            when {
-                                busyUrl == entry.url -> "安装中…"
-                                installedLabel != null -> installedLabel
-                                else -> "安装"
-                            },
-                        )
+                        if (installedPack == null) {
+                            TextButton(
+                                onClick = {
+                                    launchBadgeInstall(
+                                        scope = scope,
+                                        context = context,
+                                        url = entry.url,
+                                        name = entry.name,
+                                        builtin = entry.builtin,
+                                        setBusy = { busy ->
+                                            busyUrl = if (busy) entry.url else null
+                                        },
+                                        setStatus = { statusText = it },
+                                    )
+                                },
+                                enabled = busyUrl == null,
+                            ) {
+                                Text(if (busyUrl == entry.url) "安装中…" else "安装并使用")
+                            }
+                        } else {
+                            if (!isCurrent) {
+                                TextButton(
+                                    onClick = {
+                                        MediaBadges.setCurrentPack(installedPack.url)
+                                        statusText = "已切换到「${installedPack.name}」"
+                                    },
+                                ) { Text("使用") }
+                            }
+                            TextButton(onClick = { onPreviewPack(installedPack.url) }) {
+                                Text("预览")
+                            }
+                            TextButton(
+                                onClick = {
+                                    launchBadgeInstall(
+                                        scope = scope,
+                                        context = context,
+                                        url = entry.url,
+                                        name = entry.name,
+                                        builtin = entry.builtin,
+                                        setBusy = { busy ->
+                                            busyUrl = if (busy) entry.url else null
+                                        },
+                                        setStatus = { statusText = it },
+                                        setCurrent = false,
+                                    )
+                                },
+                                enabled = busyUrl == null,
+                            ) {
+                                Text(if (busyUrl == entry.url) "更新中…" else "更新")
+                            }
+                            TextButton(onClick = { packToDelete = installedPack }) {
+                                Text(
+                                    text = "卸载",
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -2620,11 +3077,40 @@ private fun BadgeShopPage() {
             )
         }
     }
+
+    packToDelete?.let { pack ->
+        AlertDialog(
+            onDismissRequest = { packToDelete = null },
+            title = { Text("卸载徽章包") },
+            text = {
+                Text(
+                    text = "卸载「${pack.name}」？之后可在徽章商店重新安装。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        MediaBadges.removePack(pack.url)
+                        statusText = "已卸载「${pack.name}」"
+                        packToDelete = null
+                    },
+                ) { Text("卸载", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { packToDelete = null }) { Text("取消") }
+            },
+        )
+    }
 }
 
 /** 已安装徽章包：当前标记、设为当前、置顶、启用开关、删除。 */
 @Composable
-private fun BadgeInstalledPage(onOpenSubPage: (BadgeSubPage) -> Unit) {
+private fun BadgeInstalledPage(
+    onOpenSubPage: (BadgeSubPage) -> Unit,
+    onPreviewPack: (String) -> Unit,
+) {
     val packs by MediaBadges.packsFlow.collectAsStateWithLifecycle()
     val settings by MediaBadges.settingsFlow.collectAsStateWithLifecycle()
     var packToDelete by remember { mutableStateOf<MediaBadgePack?>(null) }
@@ -2693,6 +3179,9 @@ private fun BadgeInstalledPage(onOpenSubPage: (BadgeSubPage) -> Unit) {
                                 statusText = "「${pack.name}」已置顶"
                             },
                         ) { Text("置顶") }
+                        TextButton(onClick = { onPreviewPack(pack.url) }) {
+                            Text("预览")
+                        }
                         TextButton(onClick = { packToDelete = pack }) {
                             Text(
                                 text = "删除",
@@ -2899,282 +3388,327 @@ private fun BadgeCustomPage() {
 }
 
 /**
- * 徽章预览：示例文件名匹配预览 + 按名称搜索已安装包的徽章。
- * 列表按类型分组展示，徽章图统一槽位尺寸，加载更多分页。
+ * 徽章预览（分包预览，学人家样式）：先按包分行列出已安装的包
+ * （包名 + 规则数/组数/使用状态 + › 箭头），点包名进去只看这个包：
+ * 该包效果预览 + 在这个包里搜索 + 按分组展示 + 加载更多。
+ * 当前使用中、多包匹配选中的包在行上标明状态，不再所有包混在一起
+ * 整个预览。返回键/顶栏返回先回包列表（状态在 RatingBadgesSettingsScreen）。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BadgePreviewPage() {
+private fun BadgePreviewPage(
+    selectedPackUrl: String?,
+    onSelectPack: (String?) -> Unit,
+    onOpenSubPage: (BadgeSubPage) -> Unit,
+) {
     val settings by MediaBadges.settingsFlow.collectAsStateWithLifecycle()
     val packs by MediaBadges.packsFlow.collectAsStateWithLifecycle()
-    val toggles by MediaBadges.togglesFlow.collectAsStateWithLifecycle()
     var query by remember { mutableStateOf("") }
     var visibleCount by remember { mutableIntStateOf(60) }
 
     LaunchedEffect(Unit) { MediaBadges.ensureBuiltin() }
+    // 换包/回包列表时搜索与分页重置，不串到下一个包
+    LaunchedEffect(selectedPackUrl) {
+        query = ""
+        visibleCount = 60
+    }
     LaunchedEffect(query) { visibleCount = 60 }
 
-    val sampleRules = remember(packs, settings, toggles) {
-        MediaBadges.match(MediaBadges.PREVIEW_SAMPLE, limit = settings.perPageMax)
-    }
-    val hits = remember(query, packs) { MediaBadges.searchRules(query) }
-    val visibleHits = hits.take(visibleCount)
-    // 按类型分组展示（searchRules 已按类型顺序排好，groupBy 保持顺序）
-    val groupedVisible = remember(visibleHits) {
-        visibleHits.groupBy { MediaBadges.groupTypeRank(it.rule) }
-    }
-    val groupTotals = remember(hits) {
-        hits.groupingBy { MediaBadges.groupTypeRank(it.rule) }.eachCount()
+    val selectedPack = packs.firstOrNull { it.url == selectedPackUrl }
+    val currentPack = remember(packs, settings.currentPackUrl) {
+        MediaBadges.currentPack()
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SettingsCard(SettingsCardPosition.SINGLE) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-            ) {
-                Text(
-                    text = "效果预览",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = MediaBadges.PREVIEW_SAMPLE,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-                if (sampleRules.isEmpty()) {
-                    Text(
-                        text = if (packs.isEmpty()) {
-                            "还没安装徽章包，装上后这里能看到效果"
-                        } else {
-                            "当前包没有匹配到示例文件名的徽章"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 10.dp),
-                    )
-                } else {
-                    MediaBadgeRow(
-                        rules = sampleRules,
-                        badgeHeight = settings.badgeSizeDp.dp,
-                        doubleRow = settings.doubleRow,
-                        perRowMax = settings.perRowMax,
-                        perPageMax = settings.perPageMax,
-                        autoCarousel = settings.autoCarousel,
-                        carouselSec = settings.carouselSec,
-                        studioPercent = settings.studioPercent,
-                        modifier = Modifier.padding(top = 10.dp),
-                    )
-                }
-            }
-        }
+    fun packStatus(pack: MediaBadgePack): String = when {
+        pack.url == currentPack?.url -> "当前使用中"
+        settings.multiPack && pack.enabled -> "多包匹配中"
+        pack.enabled -> "已启用"
+        else -> "已安装 · 未启用"
+    }
 
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            placeholder = { Text("搜索徽章名称，如 4K、HDR、杜比") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Text(
-            text = "共 ${hits.size} 枚，已显示 ${visibleHits.size} 枚",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
-
-        if (hits.isEmpty()) {
+    if (selectedPack == null) {
+        // 包列表：按包分行，包名 + 箭头，点进去预览这个包
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
-                text = if (packs.isEmpty()) {
-                    "还没安装徽章包，去徽章商店装一个再来预览"
-                } else {
-                    "没有搜到这个徽章，换个关键词试试"
-                },
+                text = "按包分开预览，点包名进去只看这个包的徽章。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
+            if (packs.isEmpty()) {
+                SettingsCard(SettingsCardPosition.SINGLE) {
+                    SettingsRow(
+                        title = "还没安装徽章包",
+                        subtitle = "去徽章商店装一个再来预览",
+                        onClick = { onOpenSubPage(BadgeSubPage.SHOP) },
+                    )
+                }
+            }
+            packs.forEach { pack ->
+                SettingsCard(SettingsCardPosition.SINGLE) {
+                    SettingsRow(
+                        title = pack.name,
+                        subtitle = "${pack.rules.size} 枚 · ${pack.groupCount} 组 · " +
+                            packStatus(pack) +
+                            if (pack.builtin) " · 内置" else "",
+                        valueText = "预览",
+                        onClick = { onSelectPack(pack.url) },
+                    )
+                }
+            }
         }
+        return
+    }
 
-        groupedVisible.forEach { (rank, groupHits) ->
+    // 单个包预览（照人家样式）：搜索名称或分组 + 包名·数量 + 徽章流式排布 + 加载更多
+    val hits = remember(query, packs, selectedPack.url) {
+        MediaBadges.searchRules(query, packUrl = selectedPack.url)
+    }
+    val visibleHits = hits.take(visibleCount)
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text("搜索名称或分组") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+            text = "${selectedPack.name} · ${hits.size}",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+        if (hits.isEmpty()) {
+            Text(
+                text = "这个包里没有搜到这个徽章，换个关键词试试",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        } else {
             SettingsCard(SettingsCardPosition.SINGLE) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(
-                        text = (groupHits.firstOrNull()?.rule?.groupName
-                            ?.takeIf { it.isNotBlank() } ?: "未分组") +
-                            " · ${groupTotals[rank] ?: groupHits.size} 枚",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    groupHits.forEach { hit ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            // 预览列表同样统一槽位尺寸，大小整齐
-                            MediaBadgeImage(rule = hit.rule, height = 26.dp)
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(start = 12.dp),
-                            ) {
-                                Text(
-                                    text = hit.rule.name,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = hit.packName,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        visibleHits.forEach { hit ->
+                            MediaBadgeImage(
+                                rule = hit.rule,
+                                height = 26.dp,
+                                slotWidth = if (settings.uniformSize) {
+                                    26.dp * 3.2f
+                                } else {
+                                    26.dp * 4.6f
+                                },
+                                cornerRadius = settings.cornerRadiusDp.dp,
+                                opacityPercent = settings.opacityPercent,
+                                fontPercent = settings.fontPercent,
+                            )
+                        }
+                    }
+                    if (visibleHits.size < hits.size) {
+                        Surface(
+                            onClick = { visibleCount += 60 },
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                        ) {
+                            Text(
+                                text = "加载更多",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(
+                                    horizontal = 18.dp,
+                                    vertical = 8.dp,
+                                ),
+                            )
                         }
                     }
                 }
             }
         }
-
-        if (visibleHits.size < hits.size) {
-            SettingsCard(SettingsCardPosition.SINGLE) {
-                SettingsRow(
-                    title = "加载更多",
-                    subtitle = "还有 ${hits.size - visibleHits.size} 枚",
-                    onClick = { visibleCount += 60 },
-                )
-            }
-        }
     }
 }
 
-/** 分组与单枚开关：选包→分组开关/置顶，点组展开单枚规则开关。 */
+
+/**
+ * 分组与单枚开关（学人家样式）：主页按包分行点进来是该包的「徽章分组」
+ * 列表（组名 · N枚 › + 置顶 + 开关），点组进「分组详情」
+ * （显示本组开关 + 每枚徽章图+名字+开关）。没指定包时先按包分行选包。
+ * 返回键先回分组列表、再回包列表/徽章主页（状态在 RatingBadgesSettingsScreen）。
+ */
 @Composable
-private fun BadgeGroupsPage() {
+private fun BadgeGroupsPage(
+    selectedPackUrl: String?,
+    onSelectPack: (String?) -> Unit,
+    detailGroupId: String?,
+    onDetailGroupChange: (String?) -> Unit,
+    onOpenSubPage: (BadgeSubPage) -> Unit,
+) {
     val packs by MediaBadges.packsFlow.collectAsStateWithLifecycle()
+    val settings by MediaBadges.settingsFlow.collectAsStateWithLifecycle()
     val toggles by MediaBadges.togglesFlow.collectAsStateWithLifecycle()
-    var selectedPackUrl by remember { mutableStateOf("") }
-    var expandedGroupId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) { MediaBadges.ensureBuiltin() }
-    LaunchedEffect(packs) {
-        if (packs.none { it.url == selectedPackUrl }) {
-            selectedPackUrl = MediaBadges.currentPack()?.url
-                ?: packs.firstOrNull()?.url.orEmpty()
-        }
-    }
 
     val pack = packs.firstOrNull { it.url == selectedPackUrl }
-        ?: packs.firstOrNull()
+    val currentPack = remember(packs, settings.currentPackUrl) {
+        MediaBadges.currentPack()
+    }
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (pack == null) {
+    if (pack == null) {
+        // 没指定包：按包分行，包名 + 箭头点进去
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
-                text = "还没安装徽章包，去徽章商店装一个再来设置分组开关。",
+                text = "按包分开设置，点包名进去开关它的分组和单枚徽章。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
-            return@Column
-        }
-
-        // 选包
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+            if (packs.isEmpty()) {
+                SettingsCard(SettingsCardPosition.SINGLE) {
+                    SettingsRow(
+                        title = "还没安装徽章包",
+                        subtitle = "去徽章商店装一个再来设置分组开关",
+                        onClick = { onOpenSubPage(BadgeSubPage.SHOP) },
+                    )
+                }
+            }
             packs.forEach { candidate ->
-                val selected = candidate.url == pack.url
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(
-                            if (selected) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            },
-                        )
-                        .clickable {
-                            selectedPackUrl = candidate.url
-                            expandedGroupId = null
-                        }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                ) {
-                    Text(
-                        text = candidate.name,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 1,
+                SettingsCard(SettingsCardPosition.SINGLE) {
+                    SettingsRow(
+                        title = "分组与单枚开关",
+                        subtitle = "${candidate.rules.size} 枚 · ${candidate.groupCount} 组",
+                        valueText = candidate.name,
+                        onClick = { onSelectPack(candidate.url) },
                     )
                 }
             }
         }
+        return
+    }
 
-        Text(
-            text = "关掉的分组/单枚徽章不再显示；置顶分组的徽章排在最前面。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
-
-        pack.groups.forEach { group ->
-            val groupRules = remember(pack.url, group.id) {
-                pack.rules.filter { it.groupId == group.id }
-            }
-            // toggles 变化时重读开关状态
-            val groupEnabled = remember(toggles, pack.url, group.id) {
-                MediaBadges.isGroupEnabled(pack.url, group.id)
-            }
-            val groupPinned = remember(toggles, pack.url, group.id) {
-                MediaBadges.isGroupPinned(pack.url, group.id)
-            }
-            val expanded = expandedGroupId == group.id
+    val detailGroup = pack.groups.firstOrNull { it.id == detailGroupId }
+    if (detailGroup != null) {
+        // 分组详情：显示本组 + 单枚开关
+        val groupRules = remember(pack.url, detailGroup.id) {
+            pack.rules.filter { it.groupId == detailGroup.id }
+        }
+        val groupEnabled = remember(toggles, pack.url, detailGroup.id) {
+            MediaBadges.isGroupEnabled(pack.url, detailGroup.id)
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            BadgeGroupHeading(detailGroup.name)
             SettingsCard(SettingsCardPosition.SINGLE) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(
+                SettingsSwitchRow(
+                    title = "显示本组",
+                    checked = groupEnabled,
+                    onCheckedChange = {
+                        MediaBadges.setGroupEnabled(pack.url, detailGroup.id, it)
+                    },
+                )
+                if (groupRules.isEmpty()) {
+                    Text(
+                        text = "这个分组里没有徽章",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    )
+                }
+                groupRules.forEach { rule ->
+                    val ruleEnabled = MediaBadges.isRuleEnabled(rule)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                    ) {
+                        MediaBadgeImage(
+                            rule = rule,
+                            height = 24.dp,
+                            cornerRadius = settings.cornerRadiusDp.dp,
+                            opacityPercent = settings.opacityPercent,
+                            fontPercent = settings.fontPercent,
+                        )
+                        Text(
+                            text = rule.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = 12.dp),
+                        )
+                        Switch(
+                            checked = ruleEnabled,
+                            onCheckedChange = {
+                                MediaBadges.setRuleEnabled(rule, it)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    // 徽章分组列表：组名 · N枚 › + 置顶 + 开关
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        BadgeGroupHeading(
+            pack.name + if (pack.url == currentPack?.url) " · 当前使用中" else "",
+        )
+        SettingsCard(SettingsCardPosition.SINGLE) {
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                pack.groups.forEach { group ->
+                    val groupCount = remember(pack.url, group.id) {
+                        pack.rules.count { it.groupId == group.id }
+                    }
+                    val groupEnabled = remember(toggles, pack.url, group.id) {
+                        MediaBadges.isGroupEnabled(pack.url, group.id)
+                    }
+                    val groupPinned = remember(toggles, pack.url, group.id) {
+                        MediaBadges.isGroupPinned(pack.url, group.id)
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                    ) {
+                        Text(
+                            text = "${group.name} · $groupCount 枚 ›",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    expandedGroupId = if (expanded) null else group.id
-                                }
-                                .padding(vertical = 4.dp),
-                        ) {
-                            Text(
-                                text = group.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                            )
-                            Text(
-                                text = "${groupRules.size} 枚 · 点按${if (expanded) "收起" else "展开"}单枚开关",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 2.dp),
-                            )
-                        }
+                                .clickable { onDetailGroupChange(group.id) }
+                                .padding(vertical = 8.dp),
+                        )
                         TextButton(
                             onClick = {
                                 MediaBadges.setGroupPinned(pack.url, group.id, !groupPinned)
                             },
-                        ) { Text(if (groupPinned) "已置顶" else "置顶") }
+                        ) {
+                            Text(
+                                text = if (groupPinned) "已置顶" else "置顶",
+                                color = if (groupPinned) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
                         Switch(
                             checked = groupEnabled,
                             onCheckedChange = {
@@ -3182,45 +3716,15 @@ private fun BadgeGroupsPage() {
                             },
                         )
                     }
-                    if (expanded) {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(top = 8.dp),
-                        ) {
-                            if (groupRules.isEmpty()) {
-                                Text(
-                                    text = "这个分组里没有徽章",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            groupRules.forEach { rule ->
-                                val ruleEnabled = MediaBadges.isRuleEnabled(rule)
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    MediaBadgeImage(rule = rule, height = 22.dp)
-                                    Text(
-                                        text = rule.name,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .padding(start = 12.dp),
-                                    )
-                                    Switch(
-                                        checked = ruleEnabled,
-                                        onCheckedChange = {
-                                            MediaBadges.setRuleEnabled(rule, it)
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }
+        Text(
+            text = "关掉的分组/单枚徽章不再显示；置顶分组的徽章排在最前面。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
     }
 }
 
@@ -3271,7 +3775,30 @@ private fun HomeSectionsSettingsSection() {
         )
     }
     var pickerSectionId by remember { mutableStateOf<String?>(null) }
-
+    // 首页与展示里收成一行入口 + 大弹层，不摊开长列
+    var showSheet by remember { mutableStateOf(false) }
+    SettingsCard(SettingsCardPosition.LAST) {
+        SettingsRow(
+            title = "首页栏目",
+            subtitle = "点开开关栏目、给单个栏目换视图风格",
+            valueText = "${sections.count { !it.hidden }} 个显示",
+            onClick = { showSheet = true },
+        )
+    }
+    if (showSheet && pickerSectionId == null) {
+        AVBoxBottomSheet(
+            onDismissRequest = { showSheet = false },
+            modifier = Modifier.heightIn(max = 820.dp),
+            title = "首页栏目",
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            isScrollable = false,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         sections.forEachIndexed { index, section ->
             SettingsCard(
@@ -3345,6 +3872,9 @@ private fun HomeSectionsSettingsSection() {
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
     }
+            }
+        }
+    }
 
     val pickerId = pickerSectionId
     if (pickerId != null) {
@@ -3376,7 +3906,29 @@ private fun SectionSizesSettingsSection() {
         }
     }
     val posterPool = rememberPreviewPosterPool().ifEmpty { listOf(sampleVideo) }
-
+    // 首页与展示里收成一行入口 + 大弹层，不摊开预览长列
+    var showSheet by remember { mutableStateOf(false) }
+    SettingsCard(SettingsCardPosition.SINGLE) {
+        SettingsRow(
+            title = "栏目大小",
+            subtitle = "点开调分类、平台与榜单卡片大小",
+            onClick = { showSheet = true },
+        )
+    }
+    if (showSheet) {
+        AVBoxBottomSheet(
+            onDismissRequest = { showSheet = false },
+            modifier = Modifier.heightIn(max = 820.dp),
+            title = "分类平台与榜单大小",
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            isScrollable = false,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         HomeSettings.SectionSizeTarget.entries.forEachIndexed { index, target ->
             val size = sizes[target] ?: HomeSettings.CardSize.Standard
@@ -3461,6 +4013,9 @@ private fun SectionSizesSettingsSection() {
                         }
                     }
                 }
+            }
+        }
+    }
             }
         }
     }

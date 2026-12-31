@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -299,7 +300,7 @@ fun PlayerTopBar(state: PlayerUiState, actions: PlayerActions) {
                     verticalAlignment = Alignment.Top,
                 ) {
                     if (state.topLeftVisible) {
-                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f), verticalAlignment = Alignment.Top) {
                         Box(
                             Modifier
                                 .size(TopBarLineHeight)
@@ -346,6 +347,20 @@ fun PlayerTopBar(state: PlayerUiState, actions: PlayerActions) {
                                     )
                                 }
                             }
+                            // 媒体徽章排：紧贴影片标题正下方再上移，
+                            // 使右边设置图标排（不动）正好落在徽章两行中间
+                            // （用户 2026-12-31 纠正：改徽章位置、不改图标）。
+                            // 跟随播放控件开时与控制栏
+                            // 同显同隐；关时改走 PlayerOverlay 独立层常驻（本处
+                            // 不渲染，避免两份）。预览模式不显示；无匹配不占位。
+                            if (state.controlsVisible && !state.previewMode) {
+                                PlayerTopMediaBadges(
+                                    state = state,
+                                    modifier = Modifier
+                                        .offset(y = (-14).dp)
+                                        .padding(end = edge),
+                                )
+                            }
                             if (!state.previewMode) {
                                 PlayerTopGenres(state)
                             }
@@ -389,15 +404,6 @@ fun PlayerTopBar(state: PlayerUiState, actions: PlayerActions) {
                         }
                     }
                 }
-                }
-                // 媒体徽章排：播放页左上角整行左对齐（顶栏下方、贴左边距）。
-                // 跟随播放控件开时与控制栏同显同隐；关时改走 PlayerOverlay 的
-                // 独立层常驻（本处不渲染，避免两份）。预览模式不显示；无匹配不占位。
-                if (state.controlsVisible && !state.previewMode) {
-                    PlayerTopMediaBadges(
-                        state = state,
-                        modifier = Modifier.padding(start = edge, end = edge, top = 2.dp, bottom = 6.dp),
-                    )
                 }
                 }
             }
@@ -502,6 +508,10 @@ internal fun PlayerTopMediaBadges(
             autoCarousel = badgeSettings.autoCarousel,
             carouselSec = badgeSettings.carouselSec,
             studioPercent = badgeSettings.studioPercent,
+            uniformSize = badgeSettings.uniformSize,
+            cornerRadius = badgeSettings.cornerRadiusDp.dp,
+            opacityPercent = badgeSettings.opacityPercent,
+            fontPercent = badgeSettings.fontPercent,
             modifier = modifier,
         )
     }
@@ -547,20 +557,21 @@ private fun PlayerTopGenres(state: PlayerUiState) {
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.padding(top = 6.dp),
         ) {
+            // 照截图：类型纯白字无胶囊底（剧情 / 科幻奇幻），带阴影压得住画面
             genres.forEach { genre ->
-                Box(
-                    Modifier
-                        .background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                ) {
-                    Text(
-                        text = genre,
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                    )
-                }
+                Text(
+                    text = genre,
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    style = androidx.compose.ui.text.TextStyle(
+                        shadow = androidx.compose.ui.graphics.Shadow(
+                            Color.Black.copy(alpha = 0.8f),
+                            androidx.compose.ui.geometry.Offset(0f, 1f), 3f,
+                        ),
+                    ),
+                )
             }
         }
     }

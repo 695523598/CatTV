@@ -247,7 +247,9 @@ private fun BoxScope.SideButton(
         modifier = Modifier
             .align(if (startSide) Alignment.CenterStart else Alignment.CenterEnd)
             .padding(start = if (startSide) edge else 0.dp, end = if (startSide) 0.dp else edge)
-            .size(iconSize)
+            .size(iconSize * 1.35f)
+            .background(Color.Black.copy(alpha = 0.22f), androidx.compose.foundation.shape.CircleShape)
+            .padding(iconSize * 0.18f)
             .playerSideEffect(alpha = sideAlpha, scale = sideScale),
         contentAlignment = Alignment.Center,
     ) {

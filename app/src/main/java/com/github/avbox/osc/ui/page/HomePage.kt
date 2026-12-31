@@ -2411,11 +2411,19 @@ private fun HomeCategoryChips(
     sizeScale: Float = 1f,
 ) {
     if (sorts.isEmpty()) return
-    Column(modifier = modifier.padding(top = 16.dp, bottom = 24.dp)) {
+    // 全部分类整个塞进一张大卡：标题 + 横滑一行收纳，高度克制，
+    // 不摊下来占太大地方（用户 2026-12-31 要求）
+    Column(
+        modifier = modifier
+            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f))
+            .padding(vertical = 12.dp),
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, bottom = 12.dp),
+                .padding(start = 16.dp, end = 8.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -2439,7 +2447,7 @@ private fun HomeCategoryChips(
         when (style) {
             // 自动：保持原来的文字胶囊按钮
             HomeSettings.CategoryStyle.Auto -> LazyRow(
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 6.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(sorts) { sort ->
@@ -2456,11 +2464,11 @@ private fun HomeCategoryChips(
                 }
             }
             HomeSettings.CategoryStyle.GlassCapsule -> LazyRow(
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 6.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(sorts) { sort ->
-                    ScaledBox(scale = sizeScale) {
+                    ScaledBox(scale = sizeScale * 0.92f) {
                         HomeCategoryGlassCapsule(
                             name = sort.name ?: "",
                             videos = postersOf(sort),
@@ -2471,11 +2479,11 @@ private fun HomeCategoryChips(
             }
             // 其余样式：一排海报拼贴卡，点卡进对应分类
             else -> LazyRow(
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 6.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(sorts) { sort ->
-                    ScaledBox(scale = sizeScale) {
+                    ScaledBox(scale = sizeScale * 0.92f) {
                         HomeCategoryCard(
                             style = style,
                             name = sort.name ?: "",

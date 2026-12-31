@@ -253,6 +253,11 @@ object KVKeys {
     const val MEDIA_BADGES_ON_DEMAND = "media_badges_on_demand"
     const val MEDIA_BADGES_AUTO_UPDATE = "media_badges_auto_update"
     const val MEDIA_BADGES_CURRENT_PACK = "media_badges_current_pack"
+    const val MEDIA_BADGES_UNIFORM_SIZE = "media_badges_uniform_size"
+    const val MEDIA_BADGES_CORNER_RADIUS_DP = "media_badges_corner_radius_dp"
+    const val MEDIA_BADGES_OPACITY_PERCENT = "media_badges_opacity_percent"
+    const val MEDIA_BADGES_FONT_PERCENT = "media_badges_font_percent"
+    const val MEDIA_BADGES_ORDER_MODE = "media_badges_order_mode"
     const val MEDIA_BADGES_BUILTIN_STATE = "media_badges_builtin_state"
     const val MEDIA_BADGES_OWN_REMOVED = "media_badges_own_removed"
     const val MEDIA_BADGES_DISABLED_GROUPS = "media_badges_disabled_groups"
@@ -260,4 +265,5 @@ object KVKeys {
     const val MEDIA_BADGES_PINNED_GROUPS = "media_badges_pinned_groups"
     const val MEDIA_BADGES_CUSTOM_SHOP = "media_badges_custom_shop"
     const val MEDIA_BADGES_LAST_UPDATE = "media_badges_last_update"
+    const val MEDIA_BADGES_DOUBLE_ROW_V2 = "media_badges_double_row_v2"
 }

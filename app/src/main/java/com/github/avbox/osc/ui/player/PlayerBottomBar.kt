@@ -61,7 +61,7 @@ private const val SEEK_STEP_MS = 10_000L
 
 private val PreviewPlayPauseBox = 40.dp
 
-private val SeekTrackHeight = 5.dp
+private val SeekTrackHeight = 4.dp
 
 private val SeekThumbRadius = 6.dp
 
@@ -104,15 +104,15 @@ fun PlayerBottomBar(
             ) {
                 PlayerTimePill(state = state, modifier = Modifier.align(Alignment.CenterStart))
                 if (state.netSpeedTopRightVisible && state.netSpeedTopRight.isNotBlank()) {
-                    PlayerInfoPill(modifier = Modifier.align(Alignment.CenterEnd)) {
-                        Text(
-                            text = state.netSpeedTopRight,
-                            color = Color.White,
-                            fontSize = playerTextSize(R.dimen.ts_20),
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                        )
-                    }
+                    // 照截图：网速纯白字在右下（14KB/s），不套胶囊
+                    Text(
+                        text = state.netSpeedTopRight,
+                        color = Color.White,
+                        fontSize = playerTextSize(R.dimen.ts_20),
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        modifier = Modifier.align(Alignment.CenterEnd),
+                    )
                 }
             }
         }
@@ -198,7 +198,7 @@ fun PlayerBottomBar(
     }
 }
 
-internal const val OVERLAY_PILL_ALPHA = 0.2f
+internal const val OVERLAY_PILL_ALPHA = 0.38f
 
 @Composable
 private fun PlayerActionRow(
@@ -305,7 +305,7 @@ private fun TransportButton(
             .then(
                 if (circleBackground) {
                     Modifier.background(
-                        Color.White.copy(alpha = 0.18f),
+                        Color.White.copy(alpha = 0.22f),
                         androidx.compose.foundation.shape.CircleShape,
                     )
                 } else {

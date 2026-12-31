@@ -50,7 +50,7 @@ import kotlinx.coroutines.delay
  * SVG 靠 coil-svg 自动注册解码）。图加载失败时退化为同名文字小标，不留空洞。
  *
  * 照模板的展示设置：双排/单排、每排最多、每页最多、自动轮播分页（带指示点）、
- * 电影公司类徽章按百分比缩放。默认参数保持旧调用（单排一页）不变。
+ * 电影公司类徽章按百分比缩放。默认双排、每排最多6、每页最多12。
  */
 @Composable
 fun MediaBadgeRow(
@@ -58,12 +58,16 @@ fun MediaBadgeRow(
     modifier: Modifier = Modifier,
     badgeHeight: Dp = 22.dp,
     centered: Boolean = false,
-    doubleRow: Boolean = false,
-    perRowMax: Int = 10,
+    doubleRow: Boolean = true,
+    perRowMax: Int = 6,
     perPageMax: Int = 12,
     autoCarousel: Boolean = false,
     carouselSec: Int = 2,
     studioPercent: Int = 100,
+    uniformSize: Boolean = true,
+    cornerRadius: Dp = 6.dp,
+    opacityPercent: Int = 100,
+    fontPercent: Int = 100,
 ) {
     if (rules.isEmpty()) return
     val rowMax = perRowMax.coerceIn(1, 16)
@@ -90,7 +94,16 @@ fun MediaBadgeRow(
     BoxWithConstraints(modifier = modifier) {
         val pageRules = pages.getOrElse(safePage) { emptyList() }
         val maxRowCount = pageRules.chunked(rowMax).maxOfOrNull { it.size } ?: 1
-        val idealSlotWidth = badgeHeight * BADGE_SLOT_RATIO
+        // 大小统一开：统一槽位整齐；关：宽槽按原图比例、宽图少缩小
+        // 透明字标（星影多彩/透明字标）照截图紧凑整齐：槽位收窄，一排六个不拖长
+        val wordmark = pageRules.all {
+            it.badgeStyle == "vivid" || it.badgeStyle == "clear"
+        }
+        val idealSlotWidth = badgeHeight * when {
+            wordmark -> 2.45f
+            uniformSize -> BADGE_SLOT_RATIO
+            else -> BADGE_SLOT_RATIO_WIDE
+        }
         val slotWidth = if (maxWidth == Dp.Infinity || maxRowCount <= 0) {
             idealSlotWidth
         } else {
@@ -126,6 +139,9 @@ fun MediaBadgeRow(
                                 rule = rule,
                                 height = badgeHeight * scale,
                                 slotWidth = slotWidth * scale,
+                                cornerRadius = cornerRadius,
+                                opacityPercent = opacityPercent,
+                                fontPercent = fontPercent,
                             )
                         }
                     }
@@ -160,6 +176,9 @@ fun MediaBadgeRow(
 /** 徽章统一槽位宽高比（Glass 胶囊图高固定、宽高比约 2.2–4.1，取中间值）。 */
 const val BADGE_SLOT_RATIO = 3.2f
 
+/** 大小统一关时的宽槽比例（按原图比例，宽图少缩小）。 */
+const val BADGE_SLOT_RATIO_WIDE = 4.6f
+
 /**
  * 单枚徽章图（设置页预览列表也用）：统一槽位宽高，图 Fit 居中不拉伸，
  * 窄图两侧留白但占位与同排一致；加载失败退化为同槽位文字小标。
@@ -169,10 +188,22 @@ fun MediaBadgeImage(
     rule: MediaBadgeRule,
     height: Dp,
     slotWidth: Dp = height * BADGE_SLOT_RATIO,
+    cornerRadius: Dp = 6.dp,
+    opacityPercent: Int = 100,
+    fontPercent: Int = 100,
 ) {
+    val alpha = opacityPercent.coerceIn(30, 100) / 100f
     // 自家原生绘制徽章：不走图片，填满整个槽位，又大又彩，离线也能出
     if (rule.badgeStyle.isNotBlank()) {
-        NativeBadge(rule = rule, height = height, slotWidth = slotWidth)
+        Box(modifier = Modifier.graphicsLayer { this.alpha = alpha }) {
+            NativeBadge(
+                rule = rule,
+                height = height,
+                slotWidth = slotWidth,
+                cornerRadius = cornerRadius,
+                fontPercent = fontPercent,
+            )
+        }
         return
     }
     var failed by remember(rule.imageURL) { mutableStateOf(false) }
@@ -181,16 +212,18 @@ fun MediaBadgeImage(
             modifier = Modifier
                 .width(slotWidth)
                 .height(height)
-                .clip(RoundedCornerShape(6.dp))
-                .background(Color.Black.copy(alpha = 0.55f))
+                .clip(RoundedCornerShape(cornerRadius))
+                .background(Color.Black.copy(alpha = 0.55f * alpha))
                 .padding(horizontal = 8.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = rule.name,
                 style = MaterialTheme.typography.labelSmall,
+                fontSize = MaterialTheme.typography.labelSmall.fontSize *
+                    (fontPercent.coerceIn(70, 130) / 100f),
                 fontWeight = FontWeight.SemiBold,
-                color = Color.White,
+                color = Color.White.copy(alpha = alpha),
                 maxLines = 1,
             )
         }
@@ -204,7 +237,9 @@ fun MediaBadgeImage(
             },
             modifier = Modifier
                 .width(slotWidth)
-                .height(height),
+                .height(height)
+                .graphicsLayer { this.alpha = alpha }
+                .clip(RoundedCornerShape(cornerRadius)),
         )
     }
 }
@@ -237,8 +272,20 @@ private fun Color.lighten(factor: Float): Color = Color(
  * graffiti 涂鸦斜字 / candy 糖果贴纸浅底。
  */
 @Composable
-private fun NativeBadge(rule: MediaBadgeRule, height: Dp, slotWidth: Dp) {
+private fun NativeBadge(
+    rule: MediaBadgeRule,
+    height: Dp,
+    slotWidth: Dp,
+    cornerRadius: Dp = 6.dp,
+    fontPercent: Int = 100,
+) {
+    val fontScale = fontPercent.coerceIn(70, 130) / 100f
     val base = parseBadgeColor(rule.color)
+    val base2 = if (rule.color2.isBlank()) {
+        base.lighten(0.25f)
+    } else {
+        parseBadgeColor(rule.color2)
+    }
     val label = rule.label.ifBlank { rule.name }
     val sub = rule.subLabel
     // 字号随徽章高度走，长标签自动缩小，保证一枚里塞得下
@@ -248,32 +295,45 @@ private fun NativeBadge(rule: MediaBadgeRule, height: Dp, slotWidth: Dp) {
         label.length > 6 -> 0.44f
         else -> 0.50f
     }
-    val labelSize = (height.value * fit).sp
-    val subSize = (height.value * fit * 0.58f).sp
-    val shape = RoundedCornerShape(height * 0.32f)
+    val labelSize = (height.value * fit * fontScale).sp
+    val subSize = (height.value * fit * 0.58f * fontScale).sp
+    // 星影多彩 / 透明字标：照截图透明字标样式（无底胶囊）
+    if (rule.badgeStyle == "vivid" || rule.badgeStyle == "clear") {
+        WordmarkBadge(rule, height, slotWidth, fontScale, base, base2, label, sub)
+        return
+    }
+    // 圆角设置：默认 6dp 时接近原形状，调大更圆、调小更方
+    val shape = RoundedCornerShape(cornerRadius)
 
     val textColor: Color
     val subColor: Color
     var modifier = Modifier.width(slotWidth).height(height)
     when (rule.badgeStyle) {
         "neon" -> {
-            textColor = base.lighten(0.25f); subColor = base.copy(alpha = 0.85f)
+            // 霓虹：彩色深底（本组色压暗）+ 双色发光边，不再黑底单调
+            textColor = base.lighten(0.45f); subColor = base2.lighten(0.35f)
             modifier = modifier
-                .shadow(6.dp, shape, ambientColor = base, spotColor = base)
-                .clip(shape)
-                .background(Color.Black.copy(alpha = 0.62f))
-                .border(1.5.dp, base, shape)
-        }
-        "gold" -> {
-            textColor = Color(0xFFF5C451); subColor = Color(0xFFD9A441)
-            modifier = modifier
+                .shadow(6.dp, shape, ambientColor = base, spotColor = base2)
                 .clip(shape)
                 .background(
                     Brush.horizontalGradient(
-                        listOf(Color(0xFF3A2A0E), Color(0xFF171106), Color(0xFF3A2A0E)),
+                        listOf(base.darken(0.28f), base2.darken(0.32f)),
                     ),
                 )
-                .border(1.dp, Color(0xFFB8860B), shape)
+                .border(1.5.dp, base.lighten(0.2f), shape)
+        }
+        "gold" -> {
+            // 典藏：本组色压暗打底 + 金字金边，不再整包一个黑金样
+            textColor = Color(0xFFFFD970); subColor = Color(0xFFF5C451)
+            modifier = modifier
+                .shadow(4.dp, shape, ambientColor = base, spotColor = base2)
+                .clip(shape)
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(base.darken(0.38f), base2.darken(0.45f), base.darken(0.38f)),
+                    ),
+                )
+                .border(1.dp, Color(0xFFF5C451), shape)
         }
         "graffiti" -> {
             textColor = base.lighten(0.15f); subColor = Color.White.copy(alpha = 0.9f)
@@ -282,26 +342,39 @@ private fun NativeBadge(rule: MediaBadgeRule, height: Dp, slotWidth: Dp) {
         "candy" -> {
             textColor = base.darken(0.45f); subColor = base.darken(0.25f)
             modifier = modifier
-                .shadow(3.dp, shape)
+                .shadow(3.dp, shape, ambientColor = base, spotColor = base2)
                 .clip(shape)
                 .background(
                     Brush.horizontalGradient(
-                        listOf(base.lighten(0.78f), base.lighten(0.62f)),
+                        listOf(base.lighten(0.72f), base2.lighten(0.58f)),
                     ),
                 )
                 .border(1.5.dp, Color.White.copy(alpha = 0.9f), shape)
         }
-        else -> { // rainbow
-            textColor = Color.White; subColor = Color.White.copy(alpha = 0.88f)
+        "vivid" -> {
+            // 星影多彩主样式：本组双色对角渐变 + 白字 + 彩色光晕，鲜艳醒目
+            textColor = Color.White; subColor = Color.White.copy(alpha = 0.92f)
             modifier = modifier
-                .shadow(4.dp, shape, ambientColor = base, spotColor = base)
+                .shadow(5.dp, shape, ambientColor = base, spotColor = base2)
+                .clip(shape)
+                .background(
+                    Brush.linearGradient(
+                        listOf(base.lighten(0.12f), base, base2),
+                    ),
+                )
+                .border(1.dp, Color.White.copy(alpha = 0.5f), shape)
+        }
+        else -> { // rainbow 双色渐变
+            textColor = Color.White; subColor = Color.White.copy(alpha = 0.9f)
+            modifier = modifier
+                .shadow(4.dp, shape, ambientColor = base, spotColor = base2)
                 .clip(shape)
                 .background(
                     Brush.horizontalGradient(
-                        listOf(base.lighten(0.18f), base, base.darken(0.72f)),
+                        listOf(base.lighten(0.15f), base, base2),
                     ),
                 )
-                .border(1.dp, Color.White.copy(alpha = 0.35f), shape)
+                .border(1.dp, Color.White.copy(alpha = 0.4f), shape)
         }
     }
 
@@ -312,7 +385,7 @@ private fun NativeBadge(rule: MediaBadgeRule, height: Dp, slotWidth: Dp) {
             Color(0xFFFBBF24), Color(0xFF38BDF8), Color(0xFFF472B6),
             Color(0xFF4ADE80), Color(0xFFA78BFA), Color(0xFFFB923C),
         )
-        val charSize = (height.value * if (label.length > 7) 0.42f else 0.56f).sp
+        val charSize = (height.value * (if (label.length > 7) 0.42f else 0.56f) * fontScale).sp
         Box(
             modifier = Modifier.width(slotWidth).height(height),
             contentAlignment = Alignment.Center,
@@ -322,7 +395,7 @@ private fun NativeBadge(rule: MediaBadgeRule, height: Dp, slotWidth: Dp) {
                     Text(
                         text = "♛",
                         color = Color(0xFFFBBF24),
-                        fontSize = (height.value * 0.34f).sp,
+                        fontSize = (height.value * 0.34f * fontScale).sp,
                         fontWeight = FontWeight.ExtraBold,
                         modifier = Modifier.graphicsLayer {
                             rotationZ = -14f
@@ -369,7 +442,7 @@ private fun NativeBadge(rule: MediaBadgeRule, height: Dp, slotWidth: Dp) {
                     Text(
                         text = sub,
                         color = Color.White.copy(alpha = 0.92f),
-                        fontSize = (height.value * 0.28f).sp,
+                        fontSize = (height.value * 0.28f * fontScale).sp,
                         fontWeight = FontWeight.Bold,
                         style = TextStyle(
                             shadow = Shadow(Color.Black.copy(alpha = 0.8f), Offset(1f, 1f), 0f),
@@ -382,7 +455,7 @@ private fun NativeBadge(rule: MediaBadgeRule, height: Dp, slotWidth: Dp) {
         return
     }
     if (rule.badgeStyle == "clear") {
-        // 透明字标（照模板）：没底色，主标白字粗体，副标彩色小字在下面一行
+        // 透明字标：没底色，主标本组色粗体，副标第二色小字在下面一行，不再白字单调
         Box(
             modifier = Modifier.width(slotWidth).height(height),
             contentAlignment = Alignment.Center,
@@ -390,8 +463,8 @@ private fun NativeBadge(rule: MediaBadgeRule, height: Dp, slotWidth: Dp) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = label,
-                    color = Color.White,
-                    fontSize = (height.value * if (label.length > 7) 0.40f else 0.52f).sp,
+                    color = base.lighten(0.3f),
+                    fontSize = (height.value * (if (label.length > 7) 0.40f else 0.52f) * fontScale).sp,
                     fontWeight = FontWeight.ExtraBold,
                     style = TextStyle(
                         shadow = Shadow(Color.Black.copy(alpha = 0.6f), Offset(0f, 1f), 3f),
@@ -401,8 +474,8 @@ private fun NativeBadge(rule: MediaBadgeRule, height: Dp, slotWidth: Dp) {
                 if (sub.isNotBlank()) {
                     Text(
                         text = sub,
-                        color = base.lighten(0.2f),
-                        fontSize = (height.value * 0.30f).sp,
+                        color = base2.lighten(0.3f),
+                        fontSize = (height.value * 0.30f * fontScale).sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                     )
@@ -441,7 +514,8 @@ private fun NativeBadge(rule: MediaBadgeRule, height: Dp, slotWidth: Dp) {
                     shadow = when (rule.badgeStyle) {
                         "neon" -> Shadow(base, Offset.Zero, 8f)
                         "graffiti" -> Shadow(Color.Black.copy(alpha = 0.85f), Offset(2f, 2f), 0f)
-                        "rainbow" -> Shadow(Color.Black.copy(alpha = 0.35f), Offset(0f, 1f), 2f)
+                        "rainbow", "vivid" ->
+                            Shadow(Color.Black.copy(alpha = 0.35f), Offset(0f, 1f), 2f)
                         else -> null
                     },
                 ),
@@ -458,6 +532,165 @@ private fun NativeBadge(rule: MediaBadgeRule, height: Dp, slotWidth: Dp) {
             }
             if (rule.badgeStyle == "gold") {
                 Text("✦", color = subColor, fontSize = subSize, maxLines = 1)
+            }
+        }
+    }
+}
+
+/**
+ * 透明字标（照播放页截图）：透明底、无胶囊，主标白字带本组彩色光晕，
+ * 副标彩色小字居中在下面一行（1080p / -FULL HD-、HEVC / H.265），
+ * 8 BIT 下面一排彩条，AAC 左边均衡器彩条，类型（剧情/科幻奇幻）白字加彩色短线。
+ * 大小整齐：一排六个、双排，槽位由 MediaBadgeRow 统一。
+ */
+@Composable
+private fun WordmarkBadge(
+    rule: MediaBadgeRule,
+    height: Dp,
+    slotWidth: Dp,
+    fontScale: Float,
+    base: Color,
+    base2: Color,
+    label: String,
+    sub: String,
+) {
+    val upper = label.uppercase()
+    // 截图里 SDR 下面有小字说明；没副标的常见标补一句小副标，其余用彩色短线
+    val effectiveSub = sub.ifBlank {
+        when (upper) {
+            "SDR" -> "STANDARD DYNAMIC RANGE"
+            "HDR" -> "HIGH DYNAMIC RANGE"
+            "HDR10" -> "HIGH DYNAMIC RANGE"
+            "AAC" -> ""
+            else -> ""
+        }
+    }
+    val isBit = upper.contains("BIT")
+    val isAudio = upper in setOf("AAC", "AC3", "EAC3", "DTS", "FLAC", "MP3", "OPUS", "TRUEHD") ||
+        upper.contains("ATMOS")
+    val isCodec = upper in setOf("HEVC", "AVC", "AV1", "VP9", "H.264", "H.265", "X264", "X265")
+    val mainSize = (height.value * when {
+        label.length > 8 -> 0.38f
+        label.length > 5 -> 0.46f
+        else -> 0.56f
+    } * fontScale).sp
+    val subSize = (height.value * (if (effectiveSub.length > 12) 0.20f else 0.27f) * fontScale).sp
+    val accent = base.lighten(0.25f)
+    val accent2 = base2.lighten(0.25f)
+    Box(
+        modifier = Modifier.width(slotWidth).height(height),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                if (isAudio) {
+                    // AAC 左边均衡器彩条
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(1.5.dp),
+                    ) {
+                        listOf(0.32f, 0.52f, 0.40f, 0.60f).forEachIndexed { i, f ->
+                            Box(
+                                Modifier
+                                    .width(2.5.dp)
+                                    .height(height * f)
+                                    .clip(RoundedCornerShape(1.dp))
+                                    .background(if (i % 2 == 0) accent else accent2),
+                            )
+                        }
+                    }
+                }
+                if (isCodec) {
+                    Text(
+                        "⌜", color = accent, fontSize = subSize,
+                        fontWeight = FontWeight.ExtraBold, maxLines = 1,
+                    )
+                }
+                Text(
+                    text = label,
+                    fontSize = mainSize,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontStyle = if (label.all { it.code < 128 }) {
+                        FontStyle.Italic
+                    } else {
+                        FontStyle.Normal
+                    },
+                    style = TextStyle(
+                        brush = Brush.horizontalGradient(
+                            listOf(Color.White, accent.lighten(0.45f), Color.White),
+                        ),
+                        shadow = Shadow(Color.Black.copy(alpha = 0.75f), Offset(0f, 1.5f), 3f),
+                    ),
+                    maxLines = 1,
+                )
+                if (isCodec) {
+                    Text(
+                        "⌟", color = accent2, fontSize = subSize,
+                        fontWeight = FontWeight.ExtraBold, maxLines = 1,
+                    )
+                }
+            }
+            when {
+                isBit -> {
+                    // 8 BIT 下面一排彩条
+                    Row(horizontalArrangement = Arrangement.spacedBy(1.5.dp)) {
+                        listOf(
+                            0xFF38BDF8, 0xFF4ADE80, 0xFFFACC15, 0xFFFB923C,
+                            0xFFF472B6, 0xFFA78BFA, 0xFF38BDF8, 0xFF4ADE80,
+                        ).forEach { c ->
+                            Box(
+                                Modifier
+                                    .width(5.dp)
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(1.dp))
+                                    .background(Color(c)),
+                            )
+                        }
+                    }
+                }
+                effectiveSub.isNotBlank() -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Box(
+                            Modifier.width(8.dp).height(1.5.dp)
+                                .background(accent.copy(alpha = 0.9f)),
+                        )
+                        Text(
+                            text = effectiveSub,
+                            color = accent2,
+                            fontSize = subSize,
+                            fontWeight = FontWeight.ExtraBold,
+                            style = TextStyle(
+                                shadow = Shadow(
+                                    Color.Black.copy(alpha = 0.7f), Offset(0f, 1f), 2f,
+                                ),
+                            ),
+                            maxLines = 1,
+                        )
+                        Box(
+                            Modifier.width(8.dp).height(1.5.dp)
+                                .background(accent2.copy(alpha = 0.9f)),
+                        )
+                    }
+                }
+                else -> {
+                    // 剧情/科幻奇幻等文字标：下面一条彩色渐变短线
+                    Box(
+                        Modifier
+                            .width(height * 1.1f)
+                            .height(2.5.dp)
+                            .clip(RoundedCornerShape(1.dp))
+                            .background(Brush.horizontalGradient(listOf(accent, accent2))),
+                    )
+                }
             }
         }
     }
