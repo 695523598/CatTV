@@ -3605,7 +3605,7 @@ private fun BadgeGroupsPage(
             MediaBadges.isGroupEnabled(pack.url, detailGroup.id)
         }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            BadgeGroupHeading(detailGroup.name)
+            BadgeGroupHeading(MediaBadges.groupDisplayName(detailGroup.name))
             SettingsCard(SettingsCardPosition.SINGLE) {
                 SettingsSwitchRow(
                     title = "显示本组",
@@ -3684,7 +3684,7 @@ private fun BadgeGroupsPage(
                             .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                     ) {
                         Text(
-                            text = "${group.name} · $groupCount 枚 ›",
+                            text = "${MediaBadges.groupDisplayName(group.name)} · $groupCount 枚 ›",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,

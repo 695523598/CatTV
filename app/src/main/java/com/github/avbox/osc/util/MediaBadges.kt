@@ -863,6 +863,136 @@ object MediaBadges {
         }
     }
 
+    /**
+     * 徽章分组中文显示名：徽章包分组名多为英文（Resolution/Streaming 等），
+     * 设置页分组列表/详情标题统一翻成中文给用户看。只改显示，内部
+     * groupId/groupName 原样不动，匹配、排序、开关持久化都不受影响。
+     * 带包名前缀的（Obsidian · Resolution、心悦大包 · 制作组 Release Group）
+     * 前缀保留、后半截翻译；中英混排的去掉尾巴英文；认不出的英文分组
+     * 按关键词归类，实在认不出显示「其他分组」，不露英文。
+     */
+    fun groupDisplayName(name: String): String {
+        val raw = name.trim()
+        if (raw.isEmpty()) return "未分组"
+        if (raw.contains(" · ")) {
+            val prefix = raw.substringBefore(" · ").trim()
+            val rest = raw.substringAfter(" · ").trim()
+            val prefixDisplay = when (prefix.lowercase()) {
+                "obsidian" -> "黑金"
+                else -> if (prefix.any { it in '\u4e00'..'\u9fff' }) {
+                    prefix
+                } else {
+                    groupDisplayName(prefix)
+                }
+            }
+            return "$prefixDisplay · ${groupDisplayName(rest)}"
+        }
+        GROUP_NAME_ZH[raw.lowercase()]?.let { return it }
+        if (raw.any { it in '\u4e00'..'\u9fff' }) {
+            // 中英混排（制作组 Release Group）：去掉尾巴英文，只留中文部分
+            return raw.replace(Regex("""\s+[A-Za-z][A-Za-z &+()/-]*$"""), "")
+                .trim().ifEmpty { raw }
+        }
+        val group = raw.lowercase()
+        return when {
+            group.contains("resolution") -> "分辨率"
+            group.contains("release source") || group.contains("source") -> "片源"
+            group.contains("disc") || group.contains("capacity") -> "光盘容量"
+            group.contains("dolby vision") -> "杜比视界规格"
+            group.contains("dynamic range") -> "动态范围"
+            group.contains("video codec") -> "视频编码"
+            group.contains("container") -> "封装容器"
+            group.contains("bit depth") -> "位深"
+            group.contains("color") || group.contains("chroma") -> "色彩空间"
+            group.contains("audio codec") -> "音频编码"
+            group.contains("audio channel") || group.contains("channel") -> "声道"
+            group.contains("frame rate") -> "帧率"
+            group.contains("uncut") -> "未删减"
+            group.contains("edition region") || group.contains("region") -> "版本地区"
+            group.contains("edition") || group.contains("cut") ||
+                group.contains("imax") -> "版本"
+            group.contains("streaming") || group.contains("platform") -> "流媒体平台"
+            group.contains("subtitle format") -> "字幕格式"
+            group.contains("subtitle mount") -> "字幕挂载"
+            group.contains("subtitle") || group.contains("subs") -> "字幕"
+            group.contains("language") || group.contains("audio") -> "配音语言"
+            group.contains("enhancement") || group.contains("status") ||
+                group.contains("debrid") || group.contains("caching") -> "增强与状态"
+            group.contains("release group") -> "发行组"
+            group.contains("fansub") -> "字幕组"
+            group.contains("studio") || group.contains("company") -> "厂牌"
+            group.contains("genre") -> "类型"
+            group.contains("award") || group.contains("chart") -> "奖项与榜单"
+            group.contains("broadcast") || group.contains("3d") -> "3D与广播"
+            group.contains("adult") || group.contains("18+") -> "成人"
+            group.contains("quality") -> "画质"
+            group.contains("format") -> "格式"
+            group.contains("rating") || group.contains("age") -> "分级"
+            group.contains("country") -> "国家地区"
+            group.contains("original") -> "原创"
+            group.contains("collection") -> "合集"
+            group.contains("network") -> "电视网"
+            group.contains("music") || group.contains("sound") -> "音乐音效"
+            group.contains("dub") -> "配音"
+            group.contains("remaster") || group.contains("restoration") -> "重制修复"
+            group.contains("theatrical") -> "院线版"
+            group.contains("extended") -> "加长版"
+            else -> "其他分组"
+        }
+    }
+
+    /** 常见徽章分组英文名 → 中文显示名（键为小写原名）。 */
+    private val GROUP_NAME_ZH = mapOf(
+        "resolution" to "分辨率",
+        "source" to "片源",
+        "release source" to "片源",
+        "disc capacity" to "光盘容量",
+        "dynamic range & 3d" to "动态范围与3D",
+        "dynamic range" to "动态范围",
+        "dynamic range & color" to "动态范围与色彩",
+        "dolby vision profile" to "杜比视界规格",
+        "dolby vision" to "杜比视界",
+        "video codec" to "视频编码",
+        "video codecs" to "视频编码",
+        "container" to "封装容器",
+        "containers" to "封装容器",
+        "bit depth" to "位深",
+        "color space & chroma" to "色彩空间",
+        "color space" to "色彩空间",
+        "audio codec" to "音频编码",
+        "audio codecs" to "音频编码",
+        "audio channels" to "声道",
+        "audio channel" to "声道",
+        "frame rate" to "帧率",
+        "edition & imax" to "版本与IMAX",
+        "editions & cuts" to "版本剪辑",
+        "edition" to "版本",
+        "streaming" to "流媒体平台",
+        "streaming platforms" to "流媒体平台",
+        "streaming platforms (logo only)" to "流媒体平台（仅标志）",
+        "audio language" to "配音语言",
+        "languages" to "语言",
+        "language" to "语言",
+        "subtitles" to "字幕",
+        "subtitle" to "字幕",
+        "subtitle format" to "字幕格式",
+        "subtitle mount" to "字幕挂载",
+        "edition region" to "版本地区",
+        "enhancement & status" to "增强与状态",
+        "debrid & caching" to "网盘缓存",
+        "release group" to "发行组",
+        "fansub group" to "字幕组",
+        "studio" to "厂牌",
+        "genre" to "类型",
+        "awards & charts" to "奖项与榜单",
+        "3d & broadcast" to "3D与广播",
+        "audio & subs flags" to "音轨与字幕标志",
+        "audio tech" to "音频技术",
+        "video tech" to "视频技术",
+        "adult" to "成人",
+        "obsidian" to "黑金",
+    )
+
     /** 电影公司/平台类徽章（播放页按电影公司图标百分比缩放）。 */
     fun isStudioRule(rule: MediaBadgeRule): Boolean {
         val group = rule.groupName.lowercase()
@@ -944,7 +1074,8 @@ object MediaBadges {
             pack.rules.forEachIndexed { ruleIndex, rule ->
                 if (keyword.isEmpty() ||
                     rule.name.lowercase().contains(keyword) ||
-                    rule.groupName.lowercase().contains(keyword)
+                    rule.groupName.lowercase().contains(keyword) ||
+                    groupDisplayName(rule.groupName).contains(keyword)
                 ) {
                     result.add(
                         SearchHit(
