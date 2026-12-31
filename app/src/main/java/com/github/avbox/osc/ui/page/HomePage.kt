@@ -124,8 +124,6 @@ import com.github.avbox.osc.ui.components.homeHeroBackdropSupported
 import com.github.avbox.osc.ui.components.LoadStateBox
 import com.github.avbox.osc.ui.components.LocalSheetDismiss
 import com.github.avbox.osc.ui.components.CapsuleSegmentedButton
-import com.github.avbox.osc.ui.components.PosterEntranceEffect
-import com.github.avbox.osc.ui.components.posterEntrance
 import com.github.avbox.osc.ui.components.SearchField
 import com.github.avbox.osc.ui.components.SearchSitesSection
 import com.github.avbox.osc.ui.components.SegmentOption
@@ -177,6 +175,7 @@ fun HomePage(
     onOpenStudioPage: () -> Unit = {},
     onStudioClick: (Studio) -> Unit = {},
     onOpenTmdbList: (TmdbHomeListRequest) -> Unit = {},
+    onOpenRecords: () -> Unit = {},
 ) {
     val navStart = contentPadding.calculateStartPadding(LocalLayoutDirection.current)
     val navBottom = contentPadding.calculateBottomPadding()
@@ -225,6 +224,7 @@ fun HomePage(
     }
 
     var showSourceSheet by remember { mutableStateOf(false) }
+    var showBrowseSheet by remember { mutableStateOf(false) }
     // 大海报来源/张数/自动轮播间隔（右上角 … → 轮播设置）
     val heroSource by HomeSettings.heroSourceFlow.collectAsStateWithLifecycle()
     val heroCount by HomeSettings.heroCountFlow.collectAsStateWithLifecycle()
@@ -249,10 +249,12 @@ fun HomePage(
             // 这只是默认顺序，用户编辑布局存档的顺序不冲掉。
             add("cats" to catsTitle)
             add("rec" to recTitle)
+            add(HomeSettings.SECTION_TMDB_TV_HOT to "热播剧集")
+            add(HomeSettings.SECTION_TMDB_MOVIE_HOT to "热门电影")
             add(HomeSettings.HomeExtraSection.Platform.key to platformTitle)
             add(
                 HomeSettings.SECTION_TMDB_ANIME to
-                    HomeSettings.tmdbSectionDefaults[0].second,
+                    "热门动漫",
             )
             add(HomeSettings.HomeExtraSection.Hot.key to hotTitle)
             // 源站第一个分区隔在热门榜单与厂牌之间（无分区时靠 TMDB 栏目间隔）
@@ -262,15 +264,19 @@ fun HomePage(
             add(HomeSettings.HomeExtraSection.Studio.key to studioTitle)
             add(
                 HomeSettings.SECTION_TMDB_VARIETY to
-                    HomeSettings.tmdbSectionDefaults[1].second,
+                    "热播综艺",
             )
             add(HomeSettings.HomeExtraSection.PlatformHot.key to platformHotTitle)
             // 其余源站分区排在平台热榜之后
             partitions.drop(1).forEach { partition ->
                 add(homeSortSectionId(partition.sort) to (partition.sort.name ?: ""))
             }
-            // TMDB 电影/电视剧榜单默认隐藏（编辑布局可打开），排末尾
-            addAll(HomeSettings.tmdbSectionDefaults.drop(2))
+            // 筛选/榜单栏目默认隐藏（编辑布局可打开），排末尾间隔放
+            add(HomeSettings.SECTION_TMDB_MOVIE_FILTER to "电影筛选")
+            add(HomeSettings.SECTION_TMDB_TV_FILTER to "电视筛选")
+            add(HomeSettings.SECTION_TMDB_ANIME_FILTER to "动漫筛选")
+            add(HomeSettings.SECTION_TMDB_MOVIE_CHART to "电影榜单")
+            add(HomeSettings.SECTION_TMDB_TV_CHART to "电视剧榜单")
         }.distinctBy { it.first }
     }
     val layoutSections = remember(layoutSourceKey, layoutDefaults, layoutVersion) {
@@ -282,6 +288,8 @@ fun HomePage(
         "hot", "platform", "studio", "platform_hot",
         HomeSettings.SECTION_TMDB_ANIME,
         HomeSettings.SECTION_TMDB_VARIETY,
+        HomeSettings.SECTION_TMDB_TV_HOT,
+        HomeSettings.SECTION_TMDB_MOVIE_HOT,
         HomeSettings.SECTION_TMDB_MOVIE_CHART,
         HomeSettings.SECTION_TMDB_TV_CHART,
     )
@@ -927,6 +935,8 @@ fun HomePage(
                     top = 0.dp,
                     bottom = 88.dp + navBottom,
                 ),
+                // 栏目之间距离拉远，呼吸感强一点不挤
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 item(key = "hero") {
                     when {
@@ -1006,6 +1016,7 @@ fun HomePage(
                 item(key = "watch_history") {
                     HomeWatchHistorySection(
                         modifier = Modifier.padding(start = navStart),
+                        onOpenAll = onOpenRecords,
                     )
                 }
                 // 编辑布局：全部分区按保存的顺序/改名/显隐渲染
@@ -1044,6 +1055,7 @@ fun HomePage(
                                 onOpenSort = { sort ->
                                     PartitionListActivity.startForPartition(context, sort)
                                 },
+                                onBrowse = { showBrowseSheet = true },
                                 modifier = Modifier.padding(start = navStart),
                             )
                         }
@@ -1063,7 +1075,6 @@ fun HomePage(
                                     PartitionSection(
                                         title = section.name,
                                         sectionId = section.id,
-                                        entranceEffect = true,
                                         viewStyle = section.viewStyle,
                                         showTitle = section.showTitle,
                                         showYear = section.showYear,
@@ -1075,6 +1086,13 @@ fun HomePage(
                                             handleCardClick(vm, video, context)
                                         },
                                         onCardLongClick = { video -> vodMenu.show(video) },
+                                        onOpenAll = {
+                                            PartitionListActivity.startForSearch(
+                                                context,
+                                                rec.videos,
+                                                section.name,
+                                            )
+                                        },
                                         modifier = Modifier.padding(start = navStart),
                                     )
                                 }
@@ -1095,12 +1113,17 @@ fun HomePage(
                                 .first { it.key == section.id },
                             titleOverride = section.name,
                         )
+                        HomeSettings.SECTION_TMDB_TV_HOT,
+                        HomeSettings.SECTION_TMDB_MOVIE_HOT,
                         HomeSettings.SECTION_TMDB_ANIME,
                         HomeSettings.SECTION_TMDB_VARIETY,
+                        HomeSettings.SECTION_TMDB_MOVIE_FILTER,
+                        HomeSettings.SECTION_TMDB_TV_FILTER,
+                        HomeSettings.SECTION_TMDB_ANIME_FILTER,
                         HomeSettings.SECTION_TMDB_MOVIE_CHART,
                         HomeSettings.SECTION_TMDB_TV_CHART,
                         -> ProvideTmdbPosterLookup(vm) {
-                            // TMDB 真数据栏目：横滑海报卡+入场特效，点片聚合搜索；
+                            // TMDB 真数据栏目：横滑海报卡静止显示，点片聚合搜索；
                             // 无 key/无数据静默隐藏不留洞；栏目风格同样生效
                             TmdbChartHomeSection(
                                 sectionId = section.id,
@@ -1170,6 +1193,16 @@ fun HomePage(
                 modifier = Modifier.align(Alignment.TopCenter),
             )
         }
+    }
+
+    if (showBrowseSheet) {
+        HomeBrowseSheet(
+            onDismiss = { showBrowseSheet = false },
+            onOpenList = { request ->
+                showBrowseSheet = false
+                onOpenTmdbList(request)
+            },
+        )
     }
 
     if (showSourceSheet) {
@@ -1730,7 +1763,10 @@ private fun HomeEditLayoutMenuContent(
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @Composable
-private fun HomeWatchHistorySection(modifier: Modifier = Modifier) {
+private fun HomeWatchHistorySection(
+    modifier: Modifier = Modifier,
+    onOpenAll: () -> Unit = {},
+) {
     val showHistory by HomeSettings.showWatchHistoryFlow
         .collectAsStateWithLifecycle()
     if (!showHistory || HistoryHelper.isIncognito()) return
@@ -1752,14 +1788,31 @@ private fun HomeWatchHistorySection(modifier: Modifier = Modifier) {
     val episodeTotals = remember(items) { EpisodeTotals.snapshot() }
     // 卡宽约屏宽 42%（缩小一点，照模板布局）
     val cardWidth = (LocalConfiguration.current.screenWidthDp * 0.42f).dp
-    Column(modifier = modifier.padding(vertical = 6.dp)) {
-        Text(
-            text = "历史观看",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
-        )
+    Column(modifier = modifier.padding(vertical = 14.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "历史观看",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable { onOpenAll() },
+            )
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "历史观看",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .size(24.dp)
+                    .clickable { onOpenAll() },
+            )
+        }
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1977,10 +2030,8 @@ internal fun homeCardStyleWidthFactor(
 @Composable
 private fun PartitionSection(
     title: String,
-    // 分区稳定 id（编辑布局 section.id），海报入场特效 playKey 用；缺省用标题
+    // 分区稳定 id（编辑布局 section.id）
     sectionId: String = "",
-    // 入场特效范围：只给我们添加的栏目（推荐），源站接口的分类分区不加
-    entranceEffect: Boolean = false,
     // 栏目独立风格：viewStyle null 跟随全局；showTitle/showYear 控标题/年份；
     // sizeScale 相对全局卡宽缩放（小 0.85/中 1/大 1.2）
     viewStyle: HomeSettings.CardViewStyle? = null,
@@ -2017,11 +2068,11 @@ private fun PartitionSection(
         baseWidth * homeCardStyleWidthFactor(effectiveStyle) * sizeScale
     }
     val visibleVideos = remember(videos) { videos.filterNot { isJunkHomeVideo(it) } }
-    Column(modifier = modifier.padding(vertical = 6.dp)) {
+    Column(modifier = modifier.padding(vertical = 14.dp)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, bottom = 6.dp),
+                .padding(start = 16.dp, end = 8.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -2029,7 +2080,15 @@ private fun PartitionSection(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .then(
+                        if (onOpenAll != null) {
+                            Modifier.clickable { onOpenAll() }
+                        } else {
+                            Modifier
+                        },
+                    ),
             )
             val showFilterButton by HomeSettings.showFilterButtonFlow
                 .collectAsStateWithLifecycle()
@@ -2038,6 +2097,15 @@ private fun PartitionSection(
                     text = stringResource(R.string.common_all),
                     onClick = onOpenAll,
                     trailingArrow = true,
+                )
+            } else if (onOpenAll != null) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = title,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clickable { onOpenAll() },
                 )
             }
         }
@@ -2093,28 +2161,10 @@ private fun PartitionSection(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                itemsIndexed(visibleVideos) { index, video ->
-                    val cardModifier = Modifier
-                        .width(effectiveCardWidth)
-                        // 海报入场特效只应用我们添加的栏目（推荐）；
-                        // 源站接口的分类分区传 OFF 无入场动画，不动人家栏目。
-                        // playKey=分区id+首片标识，同批 AUTO 同一种、数据换批才重播
-                        .posterEntrance(
-                            index = index,
-                            columns = 4,
-                            effect = if (entranceEffect) {
-                                PosterEntranceEffect.fromId(
-                                    HomeSettings.posterEntranceEffect,
-                                )
-                            } else {
-                                PosterEntranceEffect.OFF
-                            },
-                            durationMs = HomeSettings.posterEntranceDurationMs,
-                            playKey = sectionId.ifEmpty { title } + "|" +
-                                (visibleVideos.firstOrNull()?.name.orEmpty()) +
-                                "|" +
-                                (visibleVideos.firstOrNull()?.pic.orEmpty()),
-                        )
+                itemsIndexed(visibleVideos) { _, video ->
+                    // 首页滑动零卡片动效：推荐/源站分区一律静止显示；
+                    // 海报入场特效只在点进列表页后播放。
+                    val cardModifier = Modifier.width(effectiveCardWidth)
                     if (forceCustom) {
                         VodCard(
                             // 隐藏标题/年份走展示副本，点击仍用原片进详情
@@ -2180,6 +2230,184 @@ internal fun ScaledBox(
     }
 }
 
+/**
+ * 全部分类 › 浏览内容弹层（照人家那种）：分类胶囊 + 榜单筛选胶囊，
+ * 胶囊逐个淡入上浮入场；选好点「查看内容」进对应 TMDB 列表页
+ * （列表页带海报入场特效），「返回」关弹层。
+ */
+@Composable
+private fun HomeBrowseSheet(
+    onDismiss: () -> Unit,
+    onOpenList: (TmdbHomeListRequest) -> Unit,
+) {
+    val categories = remember {
+        listOf(
+            "热播剧集" to TmdbHomeListKind.TV_HOT,
+            "热门电影" to TmdbHomeListKind.MOVIE_HOT,
+            "热播综艺" to TmdbHomeListKind.VARIETY,
+            "电影筛选" to TmdbHomeListKind.MOVIE_FILTER,
+            "电视筛选" to TmdbHomeListKind.TV_FILTER,
+            "动漫筛选" to TmdbHomeListKind.ANIME_FILTER,
+            "电影榜单" to TmdbHomeListKind.MOVIE_CHART,
+            "电视剧榜单" to TmdbHomeListKind.TV_CHART,
+        )
+    }
+    var selected by remember { mutableStateOf(0) }
+    // 榜单筛选：热门/高分，电影与电视剧榜单按此切换口径，其余分类保持自身口径
+    var chartSort by remember { mutableStateOf(0) }
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
+    AVBoxBottomSheet(
+        onDismissRequest = onDismiss,
+        title = "浏览内容",
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        isScrollable = false,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            categories.chunked(4).forEachIndexed { rowIndex, row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEachIndexed { colIndex, (label, _) ->
+                        val index = rowIndex * 4 + colIndex
+                        val progress by animateFloatAsState(
+                            targetValue = if (entered) 1f else 0f,
+                            animationSpec = tween(
+                                durationMillis = 320,
+                                delayMillis = index * 45,
+                            ),
+                            label = "browseChip$index",
+                        )
+                        val isSelected = selected == index
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .alpha(progress)
+                                .offset(y = ((1f - progress) * 14).dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(
+                                    if (isSelected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                )
+                                .clickable { selected = index }
+                                .padding(vertical = 9.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (isSelected) {
+                                    FontWeight.SemiBold
+                                } else {
+                                    FontWeight.Medium
+                                },
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+            Text(
+                text = "榜单筛选",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("热门", "高分").forEachIndexed { index, label ->
+                    val isSelected = chartSort == index
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(
+                                if (isSelected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                            )
+                            .clickable { chartSort = index }
+                            .padding(horizontal = 18.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .clickable { onDismiss() }
+                        .padding(vertical = 11.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "返回",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(MaterialTheme.colorScheme.primary)
+                        .clickable {
+                            val (label, kind) = categories[selected]
+                            val finalKind = when {
+                                kind == TmdbHomeListKind.MOVIE_CHART &&
+                                    chartSort == 0 -> TmdbHomeListKind.MOVIE_HOT
+                                kind == TmdbHomeListKind.TV_CHART &&
+                                    chartSort == 0 -> TmdbHomeListKind.TV_HOT
+                                kind == TmdbHomeListKind.MOVIE_HOT &&
+                                    chartSort == 1 -> TmdbHomeListKind.MOVIE_CHART
+                                kind == TmdbHomeListKind.TV_HOT &&
+                                    chartSort == 1 -> TmdbHomeListKind.TV_CHART
+                                else -> kind
+                            }
+                            onOpenList(
+                                TmdbHomeListRequest(title = label, kind = finalKind),
+                            )
+                        }
+                        .padding(vertical = 11.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "查看内容",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+    }
+}
+
 @Composable
 private fun HomeCategoryChips(
     title: String,
@@ -2187,19 +2415,37 @@ private fun HomeCategoryChips(
     style: HomeSettings.CategoryStyle,
     postersOf: (MovieSort.SortData) -> List<Movie.Video>,
     onOpenSort: (MovieSort.SortData) -> Unit,
+    onBrowse: () -> Unit = {},
     modifier: Modifier = Modifier,
     // 分类平台与榜单大小：全部分类小 0.85/中 1/大 1.2
     sizeScale: Float = 1f,
 ) {
     if (sorts.isEmpty()) return
-    Column(modifier = modifier.padding(top = 12.dp, bottom = 18.dp)) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
-        )
+    Column(modifier = modifier.padding(top = 16.dp, bottom = 24.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable { onBrowse() },
+            )
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = title,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .size(24.dp)
+                    .clickable { onBrowse() },
+            )
+        }
         when (style) {
             // 自动：保持原来的文字胶囊按钮
             HomeSettings.CategoryStyle.Auto -> LazyRow(

@@ -279,6 +279,10 @@ private fun MainContent() {
         val index = pageTabs.indexOf(AppTab.STUDIO)
         if (index >= 0) selectTab(index) else studioOverlay = true
     }
+    val openRecords: () -> Unit = {
+        val index = pageTabs.indexOf(AppTab.RECORDS)
+        if (index >= 0) selectTab(index)
+    }
     val openStudio: (Studio) -> Unit = { studio ->
         externalStudio = studio
         val index = pageTabs.indexOf(AppTab.STUDIO)
@@ -536,6 +540,7 @@ private fun MainContent() {
                                     onOpenStudioPage = openStudioPage,
                                     onStudioClick = openStudio,
                                     onOpenTmdbList = { tmdbListRequest = it },
+                                    onOpenRecords = openRecords,
                                 )
                                 AppTab.STUDIO -> StudioPage(
                                     contentPadding = pageContentPadding,

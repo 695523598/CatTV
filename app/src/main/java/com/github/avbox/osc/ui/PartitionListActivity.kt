@@ -59,6 +59,7 @@ import com.github.avbox.osc.ui.components.LoadStateBox
 import com.github.avbox.osc.ui.components.ProvideTmdbPosterLookup
 import com.github.avbox.osc.ui.components.AppTopBarScaffold
 import com.github.avbox.osc.ui.components.VodCard
+import com.github.avbox.osc.ui.components.posterEntrance
 import com.github.avbox.osc.ui.components.VodCardMenu
 import com.github.avbox.osc.ui.components.VodCardStyle
 import com.github.avbox.osc.ui.components.glassTopBarSurface
@@ -356,12 +357,20 @@ private fun VideoGrid(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        itemsIndexed(videos, key = { i, video -> "${i}_${video.id}_${video.name}" }) { _, video ->
+        itemsIndexed(videos, key = { i, video -> "${i}_${video.id}_${video.name}" }) { index, video ->
             VodCard(
                 video = video,
                 onClick = { onCardClick(video) },
                 onLongClick = { onCardLongClick(video) },
                 style = VodCardStyle.Stacked,
+                // 点栏目进列表页播海报入场特效（首页刷到不播）
+                modifier = Modifier.posterEntrance(
+                    index = index,
+                    columns = gridColumns,
+                    playKey = "partition_list_" +
+                        (videos.firstOrNull()?.name.orEmpty()),
+                    batchSize = 30,
+                ),
             )
         }
         if (enableLoadMore) {

@@ -3248,14 +3248,19 @@ private fun HomeSectionsSettingsSection() {
             // 四分区默认关闭，在这里打开才显示
             add("cats" to "全部分类")
             add("rec" to "推荐")
+            add(HomeSettings.SECTION_TMDB_TV_HOT to "热播剧集")
+            add(HomeSettings.SECTION_TMDB_MOVIE_HOT to "热门电影")
             add(HomeSettings.HomeExtraSection.Platform.key to "播出平台")
-            add(HomeSettings.tmdbSectionDefaults[0])
+            add(HomeSettings.SECTION_TMDB_ANIME to "热门动漫")
             add(HomeSettings.HomeExtraSection.Hot.key to "热门榜单")
-            add(HomeSettings.tmdbSectionDefaults[1])
             add(HomeSettings.HomeExtraSection.Studio.key to "影视与动画厂牌")
-            add(HomeSettings.tmdbSectionDefaults[2])
+            add(HomeSettings.SECTION_TMDB_VARIETY to "热播综艺")
             add(HomeSettings.HomeExtraSection.PlatformHot.key to "平台热榜")
-            add(HomeSettings.tmdbSectionDefaults[3])
+            add(HomeSettings.SECTION_TMDB_MOVIE_FILTER to "电影筛选")
+            add(HomeSettings.SECTION_TMDB_TV_FILTER to "电视筛选")
+            add(HomeSettings.SECTION_TMDB_ANIME_FILTER to "动漫筛选")
+            add(HomeSettings.SECTION_TMDB_MOVIE_CHART to "电影榜单")
+            add(HomeSettings.SECTION_TMDB_TV_CHART to "电视剧榜单")
         }
     }
     val sections = remember(sourceKey, defaults, layoutVersion) {

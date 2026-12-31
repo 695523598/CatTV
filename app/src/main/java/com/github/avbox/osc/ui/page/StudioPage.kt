@@ -54,7 +54,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
@@ -1251,7 +1250,7 @@ private fun StudioHeroCard(studio: Studio, backdropPath: String, logoPath: Strin
             AsyncImage(
                 model = ImageRequest.Builder(context)
                     .data(TmdbImages.logoUrl(logoPath))
-                    .crossfade(true)
+                    .crossfade(false)
                     .build(),
                 contentDescription = studio.nameCn,
                 contentScale = ContentScale.Fit,
@@ -1647,6 +1646,7 @@ private fun FilmCard(hit: TmdbSearchHit, modifier: Modifier = Modifier, onClick:
 enum class TmdbHomeListKind {
     HOT_MOVIE, HOT_TV, HOT_ALL, PLATFORM,
     ANIME, VARIETY, MOVIE_CHART, TV_CHART,
+    TV_HOT, MOVIE_HOT, MOVIE_FILTER, TV_FILTER, ANIME_FILTER,
 }
 
 data class TmdbHomeListRequest(
@@ -1849,8 +1849,13 @@ internal suspend fun loadHeroTmdbVideos(source: String): List<Movie.Video> {
                 }
             }.flatMap { it.await() }
         }.sortedByDescending { it.popularity }
+        HomeSettings.SECTION_TMDB_TV_HOT,
+        HomeSettings.SECTION_TMDB_MOVIE_HOT,
         HomeSettings.SECTION_TMDB_ANIME,
         HomeSettings.SECTION_TMDB_VARIETY,
+        HomeSettings.SECTION_TMDB_MOVIE_FILTER,
+        HomeSettings.SECTION_TMDB_TV_FILTER,
+        HomeSettings.SECTION_TMDB_ANIME_FILTER,
         HomeSettings.SECTION_TMDB_MOVIE_CHART,
         HomeSettings.SECTION_TMDB_TV_CHART,
         -> runCatching { loadTmdbChartSectionHits(source) }
@@ -2032,19 +2037,8 @@ internal fun StudioHomeSections(
         loadFinished = true
     }
 
-    // 数据回来淡入（骨架占位同高，栏目出现不跳版）
-    val contentAlpha by animateFloatAsState(
-        targetValue = if (loadFinished || platforms.isNotEmpty() ||
-            hotMovies.isNotEmpty() || hotAll.isNotEmpty()
-        ) {
-            1f
-        } else {
-            0.55f
-        },
-        animationSpec = tween(320),
-        label = "homeExtraFade",
-    )
-    Column(modifier = modifier.alpha(contentAlpha)) {
+    // 首页滑动零卡片动效：四分区数据回来也直接静止显示，不淡入。
+    Column(modifier = modifier) {
         // 按用户在设置里排的顺序渲染四分区，隐藏的不渲染
         sectionOrder.forEach { section ->
             when (section) {
@@ -2057,7 +2051,7 @@ internal fun StudioHomeSections(
                 widthScale = sizeScale(HomeSettings.SectionSizeTarget.Platform),
             )
         } else if (platforms.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(16.dp))
             HomeSectionHeader(title = titleOverride ?: stringResource(R.string.home_platform_section))
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
@@ -2087,7 +2081,7 @@ internal fun StudioHomeSections(
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(24.dp))
         }
                 }
                 HomeSettings.HomeExtraSection.Hot -> {
@@ -2099,7 +2093,7 @@ internal fun StudioHomeSections(
                 widthScale = sizeScale(HomeSettings.SectionSizeTarget.Hot),
             )
         } else if (hotMovies.isNotEmpty() || hotAll.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(16.dp))
             HomeSectionHeader(title = titleOverride ?: stringResource(R.string.home_hot_section))
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
@@ -2150,12 +2144,12 @@ internal fun StudioHomeSections(
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(24.dp))
         }
                 }
                 HomeSettings.HomeExtraSection.Studio -> {
         // 影视与动画厂牌（无 key 也显示渐变卡，点进列表按厂牌页无 key 提示）
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(16.dp))
         HomeSectionHeader(
             title = titleOverride ?: stringResource(R.string.home_studio_section),
             onMore = onOpenStudioPage,
@@ -2177,7 +2171,7 @@ internal fun StudioHomeSections(
                 }
             }
         }
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(24.dp))
                 }
                 HomeSettings.HomeExtraSection.PlatformHot -> {
         // 平台热榜（加载中骨架占位）
@@ -2188,7 +2182,7 @@ internal fun StudioHomeSections(
                 widthScale = sizeScale(HomeSettings.SectionSizeTarget.PlatformHot),
             )
         } else if (platforms.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(16.dp))
             HomeSectionHeader(title = titleOverride ?: stringResource(R.string.home_platform_hot_section))
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
@@ -2224,7 +2218,7 @@ internal fun StudioHomeSections(
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(24.dp))
         }
                 }
             }
@@ -2260,7 +2254,7 @@ internal fun StudioHomeSections(
 /** 添加栏目加载中骨架：标题 + 横滑大卡占位（与真卡同宽同比例，不跳版）。 */
 @Composable
 private fun HomeExtraSkeletonSection(title: String, widthScale: Float = 1f) {
-    Spacer(modifier = Modifier.height(8.dp))
+    Spacer(modifier = Modifier.height(16.dp))
     HomeSectionHeader(title = title)
     LazyRow(
         contentPadding = PaddingValues(horizontal = 16.dp),
@@ -2276,7 +2270,7 @@ private fun HomeExtraSkeletonSection(title: String, widthScale: Float = 1f) {
             )
         }
     }
-    Spacer(modifier = Modifier.height(14.dp))
+    Spacer(modifier = Modifier.height(24.dp))
 }
 
 @Composable
@@ -2287,7 +2281,7 @@ private fun HomeSectionHeader(title: String, onMore: (() -> Unit)? = null) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 8.dp, bottom = 8.dp),
+            .padding(start = 16.dp, end = 8.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -2295,7 +2289,15 @@ private fun HomeSectionHeader(title: String, onMore: (() -> Unit)? = null) {
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .then(
+                    if (onMore != null) {
+                        Modifier.clickable { onMore() }
+                    } else {
+                        Modifier
+                    },
+                ),
         )
         if (onMore != null && showFilterButton) {
             Icon(
@@ -2394,7 +2396,7 @@ private fun HomeStudioCard(
             AsyncImage(
                 model = ImageRequest.Builder(context)
                     .data(TmdbImages.backdropUrl(backdrop))
-                    .crossfade(true)
+                    .crossfade(false)
                     .build(),
                 contentDescription = studio.nameCn,
                 contentScale = ContentScale.Crop,
@@ -2900,10 +2902,10 @@ private fun chartTabs(): List<ChartTab> = listOf(
     ),
     ChartTab(
         key = "tv_popular",
-        label = "热门剧集",
+        label = "热播剧集",
         endpoint = "tv/popular",
         defaultMediaType = "tv",
-        desc = "热门剧集 · 按 TMDB 热度排序，点影片聚合搜索播放",
+        desc = "热播剧集 · 按 TMDB 热度排序，点影片聚合搜索播放",
     ),
     ChartTab(
         key = "anime_popular",
@@ -2929,6 +2931,40 @@ private fun chartTabs(): List<ChartTab> = listOf(
         ),
         defaultMediaType = "tv",
         desc = "近月综艺 · 近 30 天首播的真人秀/脱口秀按热度，点影片聚合搜索播放",
+    ),
+    ChartTab(
+        key = "movie_filter",
+        label = "电影筛选",
+        endpoint = "discover/movie",
+        params = mapOf(
+            "sort_by" to "popularity.desc",
+            "vote_count.gte" to "200",
+        ),
+        defaultMediaType = "movie",
+        desc = "电影筛选 · 热度优先且有足够评分人数，点影片聚合搜索播放",
+    ),
+    ChartTab(
+        key = "tv_filter",
+        label = "电视筛选",
+        endpoint = "discover/tv",
+        params = mapOf(
+            "sort_by" to "popularity.desc",
+            "vote_count.gte" to "100",
+        ),
+        defaultMediaType = "tv",
+        desc = "电视筛选 · 热度优先且有足够评分人数，点影片聚合搜索播放",
+    ),
+    ChartTab(
+        key = "anime_filter",
+        label = "动漫筛选",
+        endpoint = "discover/tv",
+        params = mapOf(
+            "with_genres" to "16",
+            "sort_by" to "vote_average.desc",
+            "vote_count.gte" to "100",
+        ),
+        defaultMediaType = "tv",
+        desc = "动漫筛选 · 动画剧集按评分筛选，点影片聚合搜索播放",
     ),
     ChartTab(
         key = "trend_week",
@@ -2960,6 +2996,11 @@ private fun defaultChartTabKey(kind: TmdbHomeListKind): String = when (kind) {
     TmdbHomeListKind.VARIETY -> "variety_month"
     TmdbHomeListKind.MOVIE_CHART -> "movie_top"
     TmdbHomeListKind.TV_CHART -> "tv_top"
+    TmdbHomeListKind.TV_HOT -> "tv_popular"
+    TmdbHomeListKind.MOVIE_HOT -> "movie_popular"
+    TmdbHomeListKind.MOVIE_FILTER -> "movie_filter"
+    TmdbHomeListKind.TV_FILTER -> "tv_filter"
+    TmdbHomeListKind.ANIME_FILTER -> "anime_filter"
     else -> "trend_day"
 }
 
@@ -3356,6 +3397,11 @@ internal fun tmdbChartSectionCacheKey(sectionId: String): String = when (section
     HomeSettings.SECTION_TMDB_VARIETY -> "chart_variety_month_p1"
     HomeSettings.SECTION_TMDB_MOVIE_CHART -> "chart_movie_top_p1"
     HomeSettings.SECTION_TMDB_TV_CHART -> "chart_tv_top_p1"
+    HomeSettings.SECTION_TMDB_TV_HOT -> "chart_tv_popular_p1"
+    HomeSettings.SECTION_TMDB_MOVIE_HOT -> "chart_movie_popular_p1"
+    HomeSettings.SECTION_TMDB_MOVIE_FILTER -> "chart_movie_filter_p1"
+    HomeSettings.SECTION_TMDB_TV_FILTER -> "chart_tv_filter_p1"
+    HomeSettings.SECTION_TMDB_ANIME_FILTER -> "chart_anime_filter_p1"
     else -> "home_tmdb_" + sectionId
 }
 
@@ -3430,6 +3476,44 @@ internal suspend fun loadTmdbChartSectionHits(
             endpoint = "tv/top_rated",
             defaultMediaType = "tv",
         )
+        HomeSettings.SECTION_TMDB_TV_HOT -> chart(
+            cacheKey = "chart_tv_popular_p1",
+            endpoint = "tv/popular",
+            defaultMediaType = "tv",
+        )
+        HomeSettings.SECTION_TMDB_MOVIE_HOT -> chart(
+            cacheKey = "chart_movie_popular_p1",
+            endpoint = "movie/popular",
+            defaultMediaType = "movie",
+        )
+        HomeSettings.SECTION_TMDB_MOVIE_FILTER -> chart(
+            cacheKey = "chart_movie_filter_p1",
+            endpoint = "discover/movie",
+            params = mapOf(
+                "sort_by" to "popularity.desc",
+                "vote_count.gte" to "200",
+            ),
+            defaultMediaType = "movie",
+        )
+        HomeSettings.SECTION_TMDB_TV_FILTER -> chart(
+            cacheKey = "chart_tv_filter_p1",
+            endpoint = "discover/tv",
+            params = mapOf(
+                "sort_by" to "popularity.desc",
+                "vote_count.gte" to "100",
+            ),
+            defaultMediaType = "tv",
+        )
+        HomeSettings.SECTION_TMDB_ANIME_FILTER -> chart(
+            cacheKey = "chart_anime_filter_p1",
+            endpoint = "discover/tv",
+            params = mapOf(
+                "with_genres" to "16",
+                "sort_by" to "vote_average.desc",
+                "vote_count.gte" to "100",
+            ),
+            defaultMediaType = "tv",
+        )
         else -> emptyList()
     }.filter { it.title.isNotBlank() }
 }
@@ -3437,7 +3521,7 @@ internal suspend fun loadTmdbChartSectionHits(
 /**
  * 首页 TMDB 真数据栏目（热门动漫/热播综艺/电影榜单/电视剧榜单）：
  * 横滑海报卡（VodCard，与源站分区同一渲染通道，栏目独立风格真生效）
- * + 海报入场特效，点片走聚合搜索，标题 › 进对应榜单列表页。
+ * 首页静止显示，点片走聚合搜索，标题 › 进对应榜单列表页（列表页才播入场特效）。
  * 无 TMDB key/加载失败/无数据静默隐藏不留空距。
  */
 @Composable
@@ -3479,7 +3563,7 @@ internal fun TmdbChartHomeSection(
         // 加载中骨架占位（标题+横滑海报占位），查完无数据才隐藏不留洞
         if (!loadFinished) {
             Column(modifier = modifier) {
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(16.dp))
                 HomeSectionHeader(title = title)
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
@@ -3504,7 +3588,7 @@ internal fun TmdbChartHomeSection(
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(24.dp))
             }
         }
         return
@@ -3526,16 +3610,17 @@ internal fun TmdbChartHomeSection(
         HomeSettings.SECTION_TMDB_ANIME -> TmdbHomeListKind.ANIME
         HomeSettings.SECTION_TMDB_VARIETY -> TmdbHomeListKind.VARIETY
         HomeSettings.SECTION_TMDB_MOVIE_CHART -> TmdbHomeListKind.MOVIE_CHART
+        HomeSettings.SECTION_TMDB_TV_HOT -> TmdbHomeListKind.TV_HOT
+        HomeSettings.SECTION_TMDB_MOVIE_HOT -> TmdbHomeListKind.MOVIE_HOT
+        HomeSettings.SECTION_TMDB_MOVIE_FILTER -> TmdbHomeListKind.MOVIE_FILTER
+        HomeSettings.SECTION_TMDB_TV_FILTER -> TmdbHomeListKind.TV_FILTER
+        HomeSettings.SECTION_TMDB_ANIME_FILTER -> TmdbHomeListKind.ANIME_FILTER
         else -> TmdbHomeListKind.TV_CHART
     }
 
-    val contentAlpha by animateFloatAsState(
-        targetValue = if (loadFinished) 1f else 0.55f,
-        animationSpec = tween(320),
-        label = "tmdbChartFade",
-    )
-    Column(modifier = modifier.alpha(contentAlpha)) {
-        Spacer(modifier = Modifier.height(8.dp))
+    // 首页滑动零卡片动效：TMDB 栏目直接静止显示，不淡入。
+    Column(modifier = modifier) {
+        Spacer(modifier = Modifier.height(16.dp))
         HomeSectionHeader(
             title = title,
             onMore = {
@@ -3576,14 +3661,8 @@ internal fun TmdbChartHomeSection(
                         sourceKey = TMDB_SOURCE_KEY
                     }
                 }
-                val cardModifier = Modifier
-                    .width(cardWidth)
-                    .posterEntrance(
-                        index = index,
-                        columns = 4,
-                        playKey = sectionId + "|" +
-                            (hits.firstOrNull()?.title.orEmpty()),
-                    )
+                // 首页刷到不播动效，点标题/箭头进列表页才播海报入场特效
+                val cardModifier = Modifier.width(cardWidth)
                 if (forceCustom) {
                     VodCard(
                         video = video.displayCopy(showTitle, showYear),
@@ -3605,6 +3684,6 @@ internal fun TmdbChartHomeSection(
                 }
             }
         }
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(24.dp))
     }
 }

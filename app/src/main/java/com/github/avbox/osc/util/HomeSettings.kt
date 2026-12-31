@@ -346,6 +346,11 @@ object HomeSettings {
     )
 
     // TMDB 真数据栏目稳定 id（数据源/栏目列表里与源站分区同列，可排序/改名/隐藏/换风格）
+    const val SECTION_TMDB_TV_HOT = "tmdb_tv_hot"
+    const val SECTION_TMDB_MOVIE_HOT = "tmdb_movie_hot"
+    const val SECTION_TMDB_MOVIE_FILTER = "tmdb_movie_filter"
+    const val SECTION_TMDB_TV_FILTER = "tmdb_tv_filter"
+    const val SECTION_TMDB_ANIME_FILTER = "tmdb_anime_filter"
     const val SECTION_TMDB_ANIME = "tmdb_anime"
     const val SECTION_TMDB_VARIETY = "tmdb_variety"
     const val SECTION_TMDB_MOVIE_CHART = "tmdb_movie_chart"
@@ -353,8 +358,13 @@ object HomeSettings {
 
     /** TMDB 栏目默认名（编辑布局 defaults 用，改名后以存档名为准）。 */
     val tmdbSectionDefaults: List<Pair<String, String>> = listOf(
+        SECTION_TMDB_TV_HOT to "热播剧集",
+        SECTION_TMDB_MOVIE_HOT to "热门电影",
         SECTION_TMDB_ANIME to "热门动漫",
         SECTION_TMDB_VARIETY to "热播综艺",
+        SECTION_TMDB_MOVIE_FILTER to "电影筛选",
+        SECTION_TMDB_TV_FILTER to "电视筛选",
+        SECTION_TMDB_ANIME_FILTER to "动漫筛选",
         SECTION_TMDB_MOVIE_CHART to "电影榜单",
         SECTION_TMDB_TV_CHART to "电视剧榜单",
     )
@@ -366,6 +376,9 @@ object HomeSettings {
      * 只影响无存档/新补入的栏目，已有存档的显隐不冲掉。
      */
     val defaultHiddenSectionIds: Set<String> = setOf(
+        SECTION_TMDB_MOVIE_FILTER,
+        SECTION_TMDB_TV_FILTER,
+        SECTION_TMDB_ANIME_FILTER,
         SECTION_TMDB_MOVIE_CHART,
         SECTION_TMDB_TV_CHART,
     ) + HomeExtraSection.entries.map { it.key }
