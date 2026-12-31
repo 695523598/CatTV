@@ -174,8 +174,8 @@ private fun SearchCircleButton(sizeDp: Int, modifier: Modifier = Modifier) {
 @Composable
 fun MainScreen() {
     LaunchedEffect(Unit) { AppBootstrap.start() }
-    // 配置加载失败不再弹窗堵人：有缓存进缓存首页，没缓存进空状态页，
-    // 后台补拉成功自动补齐（见 AppBootstrap.startInit）
+    // 配置加载失败不再弹窗堵人：首页出失败态，点重试重拉配置
+    // （见 HomeViewModel Boot.Error 分支与 retrySort）
     MainContent()
 }
 

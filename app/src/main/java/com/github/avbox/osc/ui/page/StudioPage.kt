@@ -103,7 +103,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withTimeoutOrNull
 
 /** 厂牌（出品公司/平台）条目。公司 ID 不内置，运行时用 TMDB search/company 现查。 */
 data class Studio(
@@ -230,32 +229,6 @@ internal object StudioCache {
         synchronized(companyLogos) {
             companyLogos[query] = logoPath to System.currentTimeMillis()
         }
-    }
-
-    /**
-     * 首页预取入口：在缓存作用域异步跑，不随栏目组合/回收取消，
-     * 滑到栏目时数据已在缓存里。失败静默（栏目内加载会再报/重试）。
-     */
-    fun prefetch(block: suspend () -> Unit) {
-        scope.launch { runCatching { block() } }
-    }
-
-    // 首页预取防重发：同一组栏目 5 分钟内只预取一次。TMDB 不通时
-    // 失败结果不入缓存，若每次回首页/布局变化都重发几十个请求，
-    // 会长期占用网络与连接、拖慢源站分区和海报加载。
-    private var lastPrefetchKey: String = ""
-    private var lastPrefetchAt: Long = 0L
-
-    @Synchronized
-    fun shouldPrefetch(sectionIds: Set<String>): Boolean {
-        val key = sectionIds.sorted().joinToString(",")
-        val now = System.currentTimeMillis()
-        if (key == lastPrefetchKey && now - lastPrefetchAt < 5 * 60 * 1000L) {
-            return false
-        }
-        lastPrefetchKey = key
-        lastPrefetchAt = now
-        return true
     }
 
     /** watch provider 官方列表缓存 6 小时（此前每次 loadHomePlatforms 都重查 CN+US）。 */
@@ -1958,82 +1931,6 @@ private suspend fun loadHomeHotAll(forceRefresh: Boolean = false): List<TmdbSear
             TmdbApi.DefaultTmdbClient().trending(tmdbKey(), tmdbBase(), "all")
         }
     }
-
-/** 首页厂牌大卡背景/logo 预取（精选前几张，进首页先查，滑到直接出图）。 */
-private suspend fun prefetchHomeStudioCards(count: Int = 8) {
-    STUDIOS.take(count).forEach { studio ->
-        runCatching {
-            StudioCache.loadList("works_" + studio.companyQuery) {
-                loadStudioWorksPage(studio, 1)
-            }
-        }
-        if (StudioCache.companyLogo(studio.companyQuery).isNullOrBlank()) {
-            val found = runCatching {
-                StudioCache.requestSemaphore.withPermit {
-                    TmdbApi.DefaultTmdbClient().searchCompany(
-                        tmdbKey(), tmdbBase(), studio.companyQuery,
-                    )
-                }
-            }.getOrDefault(emptyList())
-            val logo = (found.firstOrNull {
-                it.name.equals(studio.companyQuery, ignoreCase = true)
-            } ?: found.firstOrNull())?.logoPath.orEmpty()
-            StudioCache.putCompanyLogo(studio.companyQuery, logo)
-            found.firstOrNull { it.id > 0 }?.let {
-                StudioCache.putCompanyId(studio.companyQuery, it.id)
-            }
-        }
-    }
-}
-
-/**
- * 进首页即预取添加栏目数据（播出平台/热门榜单/厂牌/平台热榜/
- * 热门动漫/热播综艺/电影榜单/电视剧榜单）。
- *
- * 此前各栏目在 LazyColumn item 里 LaunchedEffect 加载，item 滑到
- * 视口附近才组合、才发请求，表现为向下刷滑到才空白一阵再出现。
- * 现在首页组合时按当前布局可见栏目一次性预取：全部走 StudioCache
- * 6 小时缓存 + in-flight 合并 + requestSemaphore(4) 限并发，
- * 异步不阻塞源站分区与 20 秒看门狗；隐藏栏目不预取，无 key 不发。
- */
-internal fun prefetchHomeExtraSections(sectionIds: Set<String>) {
-    if (!tmdbReady() || sectionIds.isEmpty()) return
-    if (!StudioCache.shouldPrefetch(sectionIds)) return
-    StudioCache.prefetch {
-        // 先让源站分区和首屏海报加载，预取晚 5 秒再跑，
-        // 不与首页首屏抢网络/连接；整体限时 30 秒，
-        // TMDB 不通时不长期占着并发名额反复拖。
-        delay(5_000)
-        withTimeoutOrNull(30_000) {
-        coroutineScope {
-            val jobs = mutableListOf<Deferred<*>>()
-            if (HomeSettings.HomeExtraSection.Hot.key in sectionIds) {
-                jobs += async { runCatching { loadHomeHotMovies() } }
-                jobs += async { runCatching { loadHomeHotAll() } }
-            }
-            if (HomeSettings.HomeExtraSection.Platform.key in sectionIds ||
-                HomeSettings.HomeExtraSection.PlatformHot.key in sectionIds
-            ) {
-                jobs += async { runCatching { loadHomePlatforms() } }
-            }
-            if (HomeSettings.HomeExtraSection.Studio.key in sectionIds) {
-                jobs += async { runCatching { prefetchHomeStudioCards(count = 4) } }
-            }
-            sectionIds.filter { it in TMDB_CHART_SECTION_IDS }.forEach { id ->
-                jobs += async { runCatching { loadTmdbChartSectionHits(id) } }
-            }
-            jobs.forEach { it.await() }
-        }
-        }
-    }
-}
-
-private val TMDB_CHART_SECTION_IDS = setOf(
-    HomeSettings.SECTION_TMDB_ANIME,
-    HomeSettings.SECTION_TMDB_VARIETY,
-    HomeSettings.SECTION_TMDB_MOVIE_CHART,
-    HomeSettings.SECTION_TMDB_TV_CHART,
-)
 
 @Composable
 internal fun StudioHomeSections(

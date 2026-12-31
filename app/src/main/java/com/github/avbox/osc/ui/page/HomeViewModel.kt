@@ -46,7 +46,6 @@ import kotlinx.coroutines.sync.withPermit
 import com.github.avbox.osc.data.AppGraph
 import com.github.avbox.osc.ui.components.toVodInfo
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 class HomeViewModel : ViewModel(), TmdbPosterCache {
 
@@ -85,9 +84,6 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
 
     companion object {
         const val HERO_VIDEO_COUNT = 5
-        // 全屏转圈硬期限：从第一次转圈起算，后台重触发不续命；
-        // 到时停转圈露已加载栏目/失败重试，慢源迟到仍可补上。
-        const val PAGE_LOADING_HARD_MS = 15_000L
     }
 
     private val _currentSource = MutableStateFlow<SourceBean?>(null)
@@ -116,7 +112,7 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
 
     private val _sortLoadFailed = MutableStateFlow(false)
     val sortLoadFailed = _sortLoadFailed.asStateFlow()
-    private var sortRetryCount = 0
+    private var sortRetried = false
     private val listRetried = HashSet<String>()
 
     private val scope = viewModelScope
@@ -129,23 +125,6 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
     private var loadingSourceKey: String? = null
     private var configReloading = false
     private var watchdogJob: Job? = null
-    // 全屏转圈硬期限锚点：后台 Ready（缓存应用/jar 到位/配置刷新）
-    // 会反复触发 loadHome，旧逻辑每次都把 pageLoading 置 true 并
-    // 重置 15 秒看门狗，源站慢/挂时转圈被一轮轮续命，看起来无限转。
-    // 同一首页源的后台重触发不许延长这个锚点。
-    private var pageLoadingSinceMs = 0L
-    // 分类加载单飞：冷启动后台 Ready 会连发多次（缓存应用/jar 到位/
-    // 配置刷新/迟到应用），旧逻辑每次都重跑 loadHome 并再发一遍
-    // getSort，同一蜘蛛实例被多个 homeContent 并发调用（PY 源共用
-    // 单实例+Session，非线程安全；超时中断的僵尸调用还在跑，重试
-    // 又叠上去），源站被打到失败、内容永远出不来。昨天正常版是
-    // 配置+jar 就绪后只发一次；现在同源分类在飞时后台触发直接
-    // 合并等待，不重发。结果回来（成功/失败终局）才清在飞标记。
-    private var sortInFlightKey: String? = null
-    private var sortInFlightSinceMs = 0L
-    // 分类最终失败时刻：后台 Ready 补齐重拉加冷却，避免失败后
-    // 每来一次 Ready 就整轮重打源站；用户点重试/换源不受冷却限制。
-    private var sortFinalFailAtMs = 0L
 
     private val _activeSortId = MutableStateFlow<String?>(null)
     val activeSortId: StateFlow<String?> = _activeSortId.asStateFlow()
@@ -205,23 +184,16 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
         _sources.value = ApiConfig.get().switchSourceBeanList()
         _currentSource.value = ApiConfig.get().homeSourceBean()
         refreshSubscribes()
-        // 冷启动期限独立看门狗：配置加载/Boot 一直不 Ready 时也要切失败态，
-        // 不能只在 loadHome 里启动（Boot 卡住时 loadHome 永远不被调用，
-        // 首页就无限黑屏转圈）。
-        pageLoadingSinceMs = System.currentTimeMillis()
-        armWatchdog()
         scope.launch {
             AppBootstrap.state.collect {
                 bootReady.value = it is AppBootstrap.Boot.Ready
                 if (it is AppBootstrap.Boot.Ready) {
                     configReloading = false
-                    // 后台 Ready（缓存/jar/配置刷新/迟到应用）不是用户
-                    // 主动刷新：已有内容不许再盖全屏转圈，转圈期限
-                    // 也不许被它重置续命，见 loadHome(background)。
-                    loadHome(background = true)
+                    loadHome()
                 } else if (it is AppBootstrap.Boot.Error) {
-                    // 配置加载失败：停转圈出页面内失败态，不弹窗，
-                    // 不让 pageLoading 永远 true 把首页盖成黑屏。
+                    // 配置加载失败不弹窗堵人（用户明确不要配置弹窗）：
+                    // 停转圈出页面内失败态，点重试走 AppBootstrap.retry()
+                    configReloading = false
                     if (_rec.value.state == PartitionState.Loading) {
                         _rec.value = Rec(PartitionState.Error, emptyList())
                     }
@@ -275,97 +247,36 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
         }
     }
 
-    private fun launchGetSort(key: String?) {
-        sortInFlightKey = key
-        sortInFlightSinceMs = System.currentTimeMillis()
-        sortViewModel.getSort(key, HomeSettings.layout == HomeSettings.HomeLayout.Horizontal)
-    }
-
-    fun loadHome(background: Boolean = false) {
+    fun loadHome() {
         _sources.value = ApiConfig.get().switchSourceBeanList()
         refreshSubscribes()
         val home = ApiConfig.get().homeSourceBean()
-        val newKey = if (home.key.isNullOrEmpty()) null else home.key
-        val sameKey = newKey != null && newKey == loadingSourceKey
-        loadingSourceKey = newKey
-        AppLog.i("echo--sort-loadHome: key=${loadingSourceKey} name=${home.name} srcCount=${_sources.value.size} bg=$background")
+        loadingSourceKey = if (home.key.isNullOrEmpty()) null else home.key
+        AppLog.i("echo--sort-loadHome: key=${loadingSourceKey} name=${home.name} srcCount=${_sources.value.size}")
         _currentSource.value = home
-        if (sameKey && sortInFlightKey == newKey &&
-            System.currentTimeMillis() - sortInFlightSinceMs < 45_000L
-        ) {
-            // 同源分类已在飞：合并等待，不重发 getSort、不重置分区。
-            // 冷启动多次后台 Ready 到这里直接返回，等在飞那次出结果；
-            // 这是恢复昨天正常版「只发一次 homeContent」的关键。
-            AppLog.i("echo--sort-loadHome-coalesce: key=$newKey bg=$background")
-            // 合并等待也不能丢看门狗：若此前看门狗被空源分支取消，
-            // 这里按转圈锚点剩余时间补上，保证转圈有硬期限。
-            if (_pageLoading.value && watchdogJob?.isActive != true) {
-                val elapsed = if (pageLoadingSinceMs == 0L) 0L
-                    else System.currentTimeMillis() - pageLoadingSinceMs
-                armWatchdog((PAGE_LOADING_HARD_MS - elapsed).coerceAtLeast(0L))
-            }
-            return
-        }
-        if (background && sameKey && _sources.value.isNotEmpty()) {
-            val hasContent = _rec.value.videos.isNotEmpty() ||
-                _partitions.value.any { it.videos.isNotEmpty() }
-            if (hasContent && !_sortLoadFailed.value) {
-                // 后台刷新/jar 到位时首页已有内容：不重跑、不盖转圈，
-                // 内容保持原样（配置真变了源 key 也会变，走下面整页路）
-                return
-            }
-            if (!_pageLoading.value && sortsLoaded.value) {
-                if (_sortLoadFailed.value &&
-                    System.currentTimeMillis() - sortFinalFailAtMs < 60_000L
-                ) {
-                    // 刚最终失败过：后台 Ready 不立刻整轮重打源站，
-                    // 冷却 60 秒；jar 迟到/配置刷新在冷却后仍可补齐，
-                    // 用户点重试不受此限。
-                    return
-                }
-                // 转圈已经停过（超时出失败态/空状态）：后台补齐只在
-                // 后台重拉分类，不许再盖一轮全屏转圈；迟到成功由
-                // onSortResult 直接填内容并清失败行，失败仍是失败态。
-                _sortLoadFailed.value = false
-                sortRetryCount = 0
-                listRetried.clear()
-                _rec.value = Rec(PartitionState.Loading, emptyList())
-                sortsLoaded.value = false
-                loadGeneration++
-                armWatchdog()
-                launchGetSort(loadingSourceKey)
-                return
-            }
-            // 还在第一轮转圈中：继续走下面重拉（jar 到位补齐需要），
-            // 但转圈期限锚点不重置，见下方 armWatchdog 剩余时间计算。
-        }
         if (_sources.value.isEmpty()) {
-            // 没源（没缓存/配置还没拉到）：直接出空状态页，不转圈等看门狗；
-            // 后台补拉成功发 Ready 会再走 loadHome 补齐
+            // 没源直接出空状态页（添加订阅入口），不转圈等看门狗；
+            // 加源成功发 Ready 会再走 loadHome 补齐
             watchdogJob?.cancel()
-            pageLoadingSinceMs = 0L
             _pageLoading.value = false
             sortsLoaded.value = true
             _sortLoadFailed.value = false
+            sortRetried = false
+            listRetried.clear()
             _rec.value = Rec(PartitionState.Empty, emptyList())
             _partitions.value = emptyList()
+            _sorts.value = emptyList()
+            _allSorts.value = emptyList()
             val staleLoaders = ArrayList(loaders.values)
             loaders.clear()
             staleLoaders.forEach { it.release() }
             loadGeneration++
             return
         }
-        // 转圈硬期限：用户主动刷新/换源给新锚点；同一源后台重触发
-        // 沿用旧锚点，只剩多少时间就转多少，绝不重置续命。
-        val now = System.currentTimeMillis()
-        if (!background || !sameKey || pageLoadingSinceMs == 0L) {
-            pageLoadingSinceMs = now
-        }
-        val elapsed = now - pageLoadingSinceMs
-        _pageLoading.value = elapsed < PAGE_LOADING_HARD_MS
+        _pageLoading.value = true
         sortsLoaded.value = false
         _sortLoadFailed.value = false
-        sortRetryCount = 0
+        sortRetried = false
         listRetried.clear()
         _rec.value = Rec(PartitionState.Loading, emptyList())
         _partitions.value = emptyList()
@@ -373,38 +284,14 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
         loaders.clear()
         staleLoaders.forEach { it.release() }
         loadGeneration++
-        armWatchdog((PAGE_LOADING_HARD_MS - elapsed).coerceAtLeast(0L))
-        launchGetSort(loadingSourceKey)
+        armWatchdog()
+        sortViewModel.getSort(loadingSourceKey, HomeSettings.layout == HomeSettings.HomeLayout.Horizontal)
     }
 
-    private fun onHomeLoadTimeout(graceExpired: Boolean = false) {
+    private fun onHomeLoadTimeout() {
         val recLoading = _rec.value.state == PartitionState.Loading
         val partitionLoading = _partitions.value.any { it.state == PartitionState.Loading }
-        if (!recLoading && !partitionLoading && !_pageLoading.value) return
-        // 两段式看门狗：15 秒先停全屏转圈让已加载栏目（历史/平台/榜单）
-        // 露出来；Boot 已就绪、源站分类/分区还在加载或自动重试中时
-        // （getSort 单次期限 15 秒、失败自动重试一次，最长约 30 秒），
-        // 不立刻判失败挂「加载失败」行，宽限再 15 秒，仍没回来才判失败。
-        // Boot 本身没就绪（配置卡住）不宽限，15 秒照常出失败态。
-        if (!graceExpired && bootReady.value &&
-            (recLoading || partitionLoading || !sortsLoaded.value)
-        ) {
-            _pageLoading.value = false
-            val gen = loadGeneration
-            watchdogJob?.cancel()
-            watchdogJob = scope.launch {
-                delay(15_000)
-                // 代次变了说明有新一轮加载接管，它自带看门狗；
-                // 代次没变则必须落失败态，绝不无限 Loading。
-                if (gen == loadGeneration) onHomeLoadTimeout(graceExpired = true)
-            }
-            return
-        }
-        // 分类一直没回来（getSort 不发射/Boot 不 Ready）：明确失败态+重试入口
-        if (!sortsLoaded.value) {
-            _sortLoadFailed.value = true
-            sortsLoaded.value = true
-        }
+        if (!recLoading && !partitionLoading) return
         if (recLoading) {
             _rec.value = Rec(PartitionState.Error, emptyList())
         }
@@ -430,19 +317,22 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
     }
 
     fun retrySort() {
-        val key = loadingSourceKey ?: run { reload(); return }
-        if (sortInFlightKey == key &&
-            System.currentTimeMillis() - sortInFlightSinceMs < 45_000L
-        ) return
+        val key = loadingSourceKey
+        if (key == null || _sources.value.isEmpty()) {
+            // 配置没进来/源为空时点重试必须重拉配置，只 loadHome 救不回来
+            AppLog.i("echo--sort-manual-retry: no source, retry boot")
+            _pageLoading.value = true
+            AppBootstrap.retry()
+            return
+        }
         AppLog.i("echo--sort-manual-retry: key=$key")
         _sortLoadFailed.value = false
-        sortRetryCount = 0
+        sortRetried = true
         _rec.value = Rec(PartitionState.Loading, emptyList())
         sortsLoaded.value = false
-        pageLoadingSinceMs = System.currentTimeMillis()
         _pageLoading.value = true
         armWatchdog()
-        launchGetSort(key)
+        sortViewModel.getSort(key, HomeSettings.layout == HomeSettings.HomeLayout.Horizontal)
     }
 
     fun ensureLoaded(sortId: String) {
@@ -474,37 +364,6 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
         }
     }
 
-    /**
-     * 分类失败/为空的延时重试：旧逻辑立即重试一次就判终局，
-     * 冷启动 jar 还在后台装载、或源站当天变慢时，两次请求都
-     * 赶在就绪前失败，之后没人再拉，内容永远出不来。
-     * 改为 3 秒/6 秒/10 秒递增重试共 3 次，给 jar 装载和慢源
-     * 留出就绪时间；转圈硬期限照常停，迟到成功直接填内容。
-     */
-    private fun scheduleSortRetry(key: String): Boolean {
-        if (sortRetryCount >= 3) return false
-        sortRetryCount++
-        val delayMs = when (sortRetryCount) {
-            1 -> 3_000L
-            2 -> 6_000L
-            else -> 10_000L
-        }
-        AppLog.i("echo--sort-retry: src=$key n=$sortRetryCount delay=$delayMs")
-        val gen = loadGeneration
-        scope.launch {
-            delay(delayMs)
-            if (loadingSourceKey == key && loadGeneration == gen) {
-                if (_pageLoading.value && watchdogJob?.isActive != true) {
-                    val elapsed = if (pageLoadingSinceMs == 0L) 0L
-                        else System.currentTimeMillis() - pageLoadingSinceMs
-                    armWatchdog((PAGE_LOADING_HARD_MS - elapsed).coerceAtLeast(0L))
-                }
-                launchGetSort(key)
-            }
-        }
-        return true
-    }
-
     private fun onSortResult(absXml: AbsSortXml?) {
         val key = loadingSourceKey
         if (key == null) {
@@ -522,21 +381,21 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
             AppLog.i("echo--sort-stale-drop: key=$key absKey=${absXml.sourceKey}")
             return
         }
-        // 在飞那次已出结果：清单飞标记，后续重试/补齐才能再发
-        if (sortInFlightKey == key) sortInFlightKey = null
 
         if (absXml != null && absXml.loadFailed) {
-            if (scheduleSortRetry(key)) return
+            if (!sortRetried) {
+                sortRetried = true
+                AppLog.i("echo--sort-retry: src=$key")
+                sortViewModel.getSort(key, HomeSettings.layout == HomeSettings.HomeLayout.Horizontal)
+                return
+            }
             AppLog.i("echo--sort-failed: src=$key")
-            sortFinalFailAtMs = System.currentTimeMillis()
             _sortLoadFailed.value = true
             _rec.value = Rec(PartitionState.Empty, emptyList())
             _partitions.value = emptyList()
             _sorts.value = emptyList()
             _allSorts.value = emptyList()
             sortsLoaded.value = true
-            // 分类已判定失败：直接停全屏转圈出失败态，不只靠
-            // bootReady 组合条件解除（加源路径下状态交错时可能漏解除）
             _pageLoading.value = false
             return
         }
@@ -559,24 +418,29 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
 
         val visible = adjusted.filter { it.id != "my0" }
         if (visible.isEmpty() && absXml != null && absXml.videoList.isNullOrEmpty()) {
-            if (scheduleSortRetry(key)) return
+            if (!sortRetried) {
+                sortRetried = true
+                AppLog.i("echo--sort-empty-retry: src=$key sortSize=${absXml.classes?.sortList?.size}")
+                val gen = loadGeneration
+                scope.launch {
+                    delay(2000)
+                    if (loadingSourceKey == key && loadGeneration == gen) {
+                        sortViewModel.getSort(key, HomeSettings.layout == HomeSettings.HomeLayout.Horizontal)
+                    }
+                }
+                return
+            }
             AppLog.i("echo--sort-empty-final: src=$key sortSize=${absXml.classes?.sortList?.size}")
-            sortFinalFailAtMs = System.currentTimeMillis()
             _sortLoadFailed.value = true
             _rec.value = Rec(PartitionState.Empty, emptyList())
             _partitions.value = emptyList()
             _sorts.value = emptyList()
             _allSorts.value = emptyList()
             sortsLoaded.value = true
-            // 分类已判定失败：直接停全屏转圈出失败态，不只靠
-            // bootReady 组合条件解除（加源路径下状态交错时可能漏解除）
             _pageLoading.value = false
             return
         }
         _sorts.value = visible
-        // 分类成功回来（含看门狗判失败后自动重试迟到成功）：清失败行，
-        // 否则分区都出来了顶部还挂一行「加载失败，请检查网络」。
-        _sortLoadFailed.value = false
         val vertical = HomeSettings.layout == HomeSettings.HomeLayout.Vertical
         val active = _activeSortId.value?.takeIf { id -> visible.any { it.id == id } } ?: visible.firstOrNull()?.id
         _activeSortId.value = active
@@ -590,9 +454,8 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
         _partitions.value = newPartitions
         AppLog.i("echo--sort-partitions: n=${newPartitions.size}")
         sortsLoaded.value = true
-        // 分类已回来：直接停全屏转圈露内容，不只靠 bootReady 组合
-        // 条件解除（Boot 状态交错时组合条件可能一直不满足）
-        pageLoadingSinceMs = 0L
+        // 分类成功直接停转圈露内容并清失败行，不只靠 combine 条件
+        _sortLoadFailed.value = false
         _pageLoading.value = false
         newPartitions
             .filter { it.state == PartitionState.Loading }
@@ -612,14 +475,10 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
 
     private class LoaderResult(val stale: Boolean, val absXml: AbsXml?)
 
-    private fun armWatchdog(delayMs: Long = PAGE_LOADING_HARD_MS) {
+    private fun armWatchdog() {
         watchdogJob?.cancel()
         watchdogJob = scope.launch {
-            // 冷启动/整页加载总期限 15 秒：到点必出内容或失败态，不无限转圈。
-            // 分区逐个启动不再重置（旧版每启动一个分区就重置 20 秒，
-            // 分区慢慢一个个超时启动时转圈被无限续命）；同一源后台
-            // Ready 重触发 loadHome 时传入的是锚点剩余时间，同样不续命。
-            delay(delayMs)
+            delay(20_000)
             onHomeLoadTimeout()
         }
     }
@@ -631,14 +490,10 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
         scope.launch {
             loadSemaphore.withPermit {
                 if (generation != loadGeneration || loader.released || loader.sourceKey != loadingSourceKey) return@withPermit
-                // 源站请求加超时兜底：蜘蛛源/站点挂住不回结果时，
-                // 不能把 loadSemaphore(2) 的名额永久占死、连带所有分区
-                // 和重试都排队打不开。超时按失败走原有重试一次逻辑。
-                val result = withTimeoutOrNull(30_000) {
-                    suspendCancellableCoroutine<LoaderResult> { cont ->
-                        loader.request(page) { r -> if (cont.isActive) cont.resume(r) }
-                    }
-                } ?: LoaderResult(stale = false, absXml = null)
+                armWatchdog()
+                val result = suspendCancellableCoroutine<LoaderResult> { cont ->
+                    loader.request(page) { r -> if (cont.isActive) cont.resume(r) }
+                }
                 if (!result.stale) {
                     applyPartitionResult(current.sort.id.orEmpty(), page, result.absXml)
                 }

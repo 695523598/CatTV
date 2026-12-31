@@ -276,20 +276,9 @@ fun HomePage(
     // TMDB 就绪状态回前台重读：填完 key 回首页，大海报 TMDB 来源立刻重查
     // （此前只随 heroSource 变化查，无 key 时查空后填 key 也不恢复）
     val heroTmdbReady = rememberTmdbReady()
-    // 进首页即预取添加栏目（平台/榜单/厂牌/动漫/综艺等），不等滑到才查；
-    // 隐藏栏目不预取，异步限并发不阻塞源站分区与看门狗
-    val visibleExtraSectionIds = remember(layoutSections) {
-        layoutSections.filter { !it.hidden }.map { it.id }.toSet()
-    }
-    // 预取等源站内容先出来（或已判失败）再跑：1.3.36 起进首页
-    // 5 秒就发几十个 TMDB 请求，与源站 homeContent/首屏海报抢
-    // 网络连接，正是「昨天好好的、晚上开始首页进不去」的回归点。
-    // 源站没落地前绝不预取；栏目滑到时本身也会加载，不靠预取。
-    val sourceSettled = rec.videos.isNotEmpty() ||
-        partitions.any { it.videos.isNotEmpty() } || sortLoadFailed
-    LaunchedEffect(visibleExtraSectionIds, heroTmdbReady, sourceSettled) {
-        if (heroTmdbReady && sourceSettled) prefetchHomeExtraSections(visibleExtraSectionIds)
-    }
+    // 首页预取已关（恢复 1.3.35：添加栏目滑到才加载）。1.3.36 起
+    // 预取发几十个 TMDB 请求与源站 homeContent/首屏海报抢网络
+    // 连接，是首页加载回归点之一；栏目本身滑到会自加载，功能不丢
     LaunchedEffect(heroSource, immersiveHero, heroTmdbReady) {
         if (!immersiveHero || !heroIsTmdbSource) {
             heroTmdbVideos = emptyList()
