@@ -6,7 +6,7 @@
 
     <color name="window_background">#F3EDF7</color>
     <!-- 开屏深色底，与应用内开屏动画一致 -->
-    <color name="splash_background">#160614</color>
+    <color name="splash_background">#FFEFF5</color>
 
     <color name="color_FFFFFF">#ffffffff</color>
     <color name="color_FFB6C1">#FFB6C1</color>

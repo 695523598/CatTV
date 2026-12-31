@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -45,7 +47,7 @@ import kotlin.math.sin
 
 /**
  * 开屏动画覆盖层：只留一个图——我们自己的应用图标（猫）。
- * 深色氛围背景 + 星光 + 图标光晕呼吸放大落位 + 星影渐变字样。
+ * 奶白粉氛围背景（配纯白底可爱图标）+ 粉色星光 + 图标光晕呼吸放大落位 + 星影渐变字样。
  * 系统开屏图标也是同一个应用图标，前后是同一张图，不再先三角后猫两个图。
  * 只盖在首页上面播约 1.4 秒，首页在底下照常组合加载，不堵配置/首页数据时序。
  * 冷启动只播一次（进程内标记，旋转/重组不重播）。
@@ -119,7 +121,7 @@ fun SplashOverlay(onFinished: () -> Unit) {
             .graphicsLayer { alpha = layerAlpha }
             .background(
                 Brush.radialGradient(
-                    colors = listOf(Color(0xFF3A0E2E), Color(0xFF160614), Color(0xFF07030A)),
+                    colors = listOf(Color(0xFFFFFFFF), Color(0xFFFFEFF5), Color(0xFFFFE3EC)),
                     radius = 1400f,
                 )
             )
@@ -139,7 +141,7 @@ fun SplashOverlay(onFinished: () -> Unit) {
                 if (starAlpha <= 0.01f) continue
                 val r = if (i % 9 == 0) 3.2f else 1.8f
                 drawCircle(
-                    color = Color(0xFFFFD9EC).copy(alpha = starAlpha),
+                    color = Color(0xFFFF9FBE).copy(alpha = starAlpha),
                     radius = r,
                     center = Offset(fx * w, fy * h),
                 )
@@ -147,8 +149,8 @@ fun SplashOverlay(onFinished: () -> Unit) {
                     val cx = fx * w
                     val cy = fy * h
                     val len = 14f * twinkle
-                    drawLine(Color(0xFFFFD9EC).copy(alpha = starAlpha * 0.7f), Offset(cx - len, cy), Offset(cx + len, cy), strokeWidth = 1.6f)
-                    drawLine(Color(0xFFFFD9EC).copy(alpha = starAlpha * 0.7f), Offset(cx, cy - len), Offset(cx, cy + len), strokeWidth = 1.6f)
+                    drawLine(Color(0xFFFF9FBE).copy(alpha = starAlpha * 0.7f), Offset(cx - len, cy), Offset(cx + len, cy), strokeWidth = 1.6f)
+                    drawLine(Color(0xFFFF9FBE).copy(alpha = starAlpha * 0.7f), Offset(cx, cy - len), Offset(cx, cy + len), strokeWidth = 1.6f)
                 }
             }
         }
@@ -161,7 +163,7 @@ fun SplashOverlay(onFinished: () -> Unit) {
                     val cy = size.height / 2f
                     drawCircle(
                         brush = Brush.radialGradient(
-                            colors = listOf(Color(0xFFFF4D7E).copy(alpha = 0.45f * iconAlpha), Color.Transparent),
+                            colors = listOf(Color(0xFFFFB3CC).copy(alpha = 0.55f * iconAlpha), Color.Transparent),
                             center = Offset(cx, cy),
                             radius = size.minDimension * 0.52f,
                         ),
@@ -188,7 +190,9 @@ fun SplashOverlay(onFinished: () -> Unit) {
                                 scaleX = iconScale
                                 scaleY = iconScale
                             }
-                            .clip(RoundedCornerShape(30.dp)),
+                            .shadow(18.dp, RoundedCornerShape(30.dp), ambientColor = Color(0xFFFF8FB3), spotColor = Color(0xFFFF8FB3))
+                            .clip(RoundedCornerShape(30.dp))
+                            .border(1.5.dp, Color(0xFFFFC7DA), RoundedCornerShape(30.dp)),
                     )
                 }
             }
@@ -197,7 +201,7 @@ fun SplashOverlay(onFinished: () -> Unit) {
                 text = "星影",
                 style = TextStyle(
                     brush = Brush.linearGradient(
-                        colors = listOf(Color(0xFFFF7A59), Color(0xFFFF2E63), Color(0xFFB537F2)),
+                        colors = listOf(Color(0xFFFF8A5B), Color(0xFFFF4D7E), Color(0xFFFF7BAC)),
                     ),
                     fontSize = 34.sp,
                     fontWeight = FontWeight.Black,
@@ -210,7 +214,7 @@ fun SplashOverlay(onFinished: () -> Unit) {
             Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = "好 片 随 心 看",
-                color = Color(0xFFFFC7DA).copy(alpha = textIn * 0.85f),
+                color = Color(0xFFC26A86).copy(alpha = textIn * 0.9f),
                 fontSize = 13.sp,
                 letterSpacing = 6.sp,
             )
