@@ -157,6 +157,8 @@ fun SettingsOptionMenuRow(
     leadingIconRes: Int? = null,
     leading: (@Composable () -> Unit)? = null,
     enabled: Boolean = true,
+    // 行左彩色图标只在设置主页显示，子页不显示
+    showLeadingIcon: Boolean = false,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box(modifier = modifier) {
@@ -168,6 +170,7 @@ fun SettingsOptionMenuRow(
             iconRes = iconRes,
             leadingIconRes = leadingIconRes,
             leading = leading,
+            showLeadingIcon = showLeadingIcon,
             onClick = if (enabled) ({ expanded = true }) else null,
         )
         Box(modifier = Modifier.align(Alignment.BottomEnd)) {

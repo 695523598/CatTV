@@ -74,7 +74,6 @@ import com.github.avbox.osc.R
 import com.github.avbox.osc.ui.AppIconActivity
 import com.github.avbox.osc.ui.components.AppTopBarScaffold
 import com.github.avbox.osc.ui.components.CapsuleSegmentedButton
-import com.github.avbox.osc.ui.components.RowLeadingIcon
 import com.github.avbox.osc.ui.components.SegmentOption
 import com.github.avbox.osc.ui.components.SettingsCard
 import com.github.avbox.osc.ui.components.SettingsCardPosition
@@ -255,7 +254,6 @@ fun ThemeSettingsScreen(onNavigateBack: () -> Unit) {
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            RowLeadingIcon(R.drawable.ic_theme_liquid_glass, enabled = true)
                             Text(
                                 text = stringResource(R.string.theme_liquid_glass),
                                 style = MaterialTheme.typography.titleMedium,
@@ -462,7 +460,6 @@ private fun CustomThemeSwitchRow(checked: Boolean, onCheckedChange: (Boolean) ->
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RowLeadingIcon(R.drawable.ic_theme_custom, enabled = true)
         Text(
             text = stringResource(R.string.theme_custom_theme),
             style = MaterialTheme.typography.titleMedium,

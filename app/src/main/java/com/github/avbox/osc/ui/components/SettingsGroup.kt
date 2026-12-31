@@ -171,6 +171,8 @@ fun SettingsRow(
     iconRes: Int? = null,
     leadingIconRes: Int? = null,
     leading: (@Composable () -> Unit)? = null,
+    // 行左彩色图标只在设置主页显示；打开进去的各子页不显示（用户 2026-12-31 定版）
+    showLeadingIcon: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     Row(
@@ -187,16 +189,18 @@ fun SettingsRow(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 行左彩色圆角方块图标（照原作者版截图）：调用方给了 leading/图标就用给的，
-        // 没给按标题自动配图标和颜色，每行都有
-        when {
-            leading != null -> {
-                leading()
-                Spacer(Modifier.width(12.dp))
+        // 行左彩色圆角方块图标只在设置主页（showLeadingIcon=true）渲染：
+        // 调用方给了 leading/图标就用给的，没给按标题自动配；子页一律不画
+        if (showLeadingIcon) {
+            when {
+                leading != null -> {
+                    leading()
+                    Spacer(Modifier.width(12.dp))
+                }
+                leadingIconRes != null -> RowLeadingIcon(leadingIconRes, enabled)
+                iconRes != null -> RowLeadingIcon(iconRes, enabled)
+                else -> SettingsAutoIconBadge(title, enabled)
             }
-            leadingIconRes != null -> RowLeadingIcon(leadingIconRes, enabled)
-            iconRes != null -> RowLeadingIcon(iconRes, enabled)
-            else -> SettingsAutoIconBadge(title, enabled)
         }
         Column(modifier = Modifier.weight(1f)) {
             RowTitle(title = title, enabled = enabled)
@@ -247,6 +251,7 @@ fun SettingsSliderRow(
     steps: Int = 0,
     valueText: String? = null,
     leadingIconRes: Int? = null,
+    showLeadingIcon: Boolean = false,
 ) {
     Column(
         modifier = modifier
@@ -259,10 +264,12 @@ fun SettingsSliderRow(
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (leadingIconRes != null) {
-                RowLeadingIcon(leadingIconRes, enabled = true)
-            } else {
-                SettingsAutoIconBadge(title, enabled = true)
+            if (showLeadingIcon) {
+                if (leadingIconRes != null) {
+                    RowLeadingIcon(leadingIconRes, enabled = true)
+                } else {
+                    SettingsAutoIconBadge(title, enabled = true)
+                }
             }
             RowTitle(title = title, enabled = true, modifier = Modifier.weight(1f))
             if (valueText != null) {
@@ -331,6 +338,7 @@ fun SettingsSwitchRow(
     valueText: String? = null,
     enabled: Boolean = true,
     leadingIconRes: Int? = null,
+    showLeadingIcon: Boolean = false,
 ) {
     Row(
         modifier = modifier
@@ -346,10 +354,12 @@ fun SettingsSwitchRow(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (leadingIconRes != null) {
-            RowLeadingIcon(leadingIconRes, enabled)
-        } else {
-            SettingsAutoIconBadge(title, enabled)
+        if (showLeadingIcon) {
+            if (leadingIconRes != null) {
+                RowLeadingIcon(leadingIconRes, enabled)
+            } else {
+                SettingsAutoIconBadge(title, enabled)
+            }
         }
         Column(modifier = Modifier.weight(1f)) {
             RowTitle(title = title, enabled = enabled)

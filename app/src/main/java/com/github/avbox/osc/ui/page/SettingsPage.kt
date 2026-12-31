@@ -240,7 +240,8 @@ fun SettingsPage(
                 val uiConfig = UiSettingsState.config
                 SettingsOptionMenuRow(
                     title = stringResource(it.titleRes),
-                    iconRes = null,
+                    leading = { SettingsColorIconBadge(icon = it.icon, color = it.color) },
+                    showLeadingIcon = true,
                     valueText = if (uiConfig.dohIndex == 0) stringResource(R.string.common_off)
                     else HttpClients.dnsHttpsList.getOrNull(uiConfig.dohIndex)
                         ?: stringResource(R.string.common_off),
@@ -288,7 +289,8 @@ fun SettingsPage(
                 val uiConfig = UiSettingsState.config
                 SettingsOptionMenuRow(
                     title = stringResource(it.titleRes),
-                    iconRes = null,
+                    leading = { SettingsColorIconBadge(icon = it.icon, color = it.color) },
+                    showLeadingIcon = true,
                     valueText = stringResource(if (uiConfig.defaultLoadLive) R.string.common_live else R.string.common_vod),
                     options = listOf(
                         stringResource(R.string.common_vod),
@@ -308,7 +310,8 @@ fun SettingsPage(
             entry(R.string.settings_history_limit, "历史 记录 上限 条数", Icons.Filled.History, Color(0xFF64748B)) {
                 SettingsOptionMenuRow(
                     title = stringResource(it.titleRes),
-                    iconRes = null,
+                    leading = { SettingsColorIconBadge(icon = it.icon, color = it.color) },
+                    showLeadingIcon = true,
                     valueText = stringResource(
                         R.string.settings_history_limit_value,
                         HistoryHelper.getHisNum(SearchSettingsState.config.historyNumIndex),
@@ -492,6 +495,7 @@ private fun ColorSettingsRow(
         valueText = valueText,
         // 行左彩色圆角方块图标加回来（点播蓝/直播红/TMDB 青/播放器绿等，照截图）
         leading = { SettingsColorIconBadge(icon = e.icon, color = e.color) },
+        showLeadingIcon = true,
         onClick = onClick,
     )
 }
