@@ -33,6 +33,16 @@ class SortLoader(
     private val resultParser: SourceResultParser,
 ) {
 
+    companion object {
+        // 同一蜘蛛源 homeContent 全局串行：蜘蛛实例是单例共用
+        // （PY 源共用 Session，非线程安全），并发调用会互相踩状态；
+        // BoundedCall 超时中断后底层调用可能还在跑（僵尸），重试
+        // 再叠一个并发只会一起失败。信号量在调用线程内获取，
+        // 僵尸没真正结束前下一个只能排队，不能并行打同一实例。
+        private val spiderHomeSemaphores =
+            ConcurrentHashMap<String, java.util.concurrent.Semaphore>()
+    }
+
     private fun cacheSort(sourceKey: String, sortXml: AbsSortXml?) {
         attachSortSource(sourceKey, sortXml)
         val sourceBean = ApiConfig.get().getSource(sourceKey)
@@ -157,9 +167,16 @@ class SortLoader(
       try {
         val sortJson = withContext(Dispatchers.IO) {
             BoundedCall.call(Callable<String> {
-                val sp = ApiConfig.get().getCSP(sourceBean)
-                val json = SpiderReaper.track(sp) { sp.homeContent(true) }
-                json
+                val semaphore = spiderHomeSemaphores.computeIfAbsent(sourceKey) {
+                    java.util.concurrent.Semaphore(1)
+                }
+                semaphore.acquireInterruptibly()
+                try {
+                    val sp = ApiConfig.get().getCSP(sourceBean)
+                    SpiderReaper.track(sp) { sp.homeContent(true) }
+                } finally {
+                    semaphore.release()
+                }
             }, maxOf(sourceBean.playTimeoutSeconds(), 30) * 1000L, "echo--getSort--" + sourceBean.key)
         }
         if (sortJson == null) {
