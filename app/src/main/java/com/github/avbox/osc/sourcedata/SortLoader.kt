@@ -33,16 +33,6 @@ class SortLoader(
     private val resultParser: SourceResultParser,
 ) {
 
-    companion object {
-        // 同一蜘蛛源 homeContent 全局串行：蜘蛛实例是单例共用
-        // （PY 源共用 Session，非线程安全），并发调用会互相踩状态；
-        // BoundedCall 超时中断后底层调用可能还在跑（僵尸），重试
-        // 再叠一个并发只会一起失败。信号量在调用线程内获取，
-        // 僵尸没真正结束前下一个只能排队，不能并行打同一实例。
-        private val spiderHomeSemaphores =
-            ConcurrentHashMap<String, java.util.concurrent.Semaphore>()
-    }
-
     private fun cacheSort(sourceKey: String, sortXml: AbsSortXml?) {
         attachSortSource(sourceKey, sortXml)
         val sourceBean = ApiConfig.get().getSource(sourceKey)
@@ -166,17 +156,15 @@ class SortLoader(
     private suspend fun sortFromSpider(sourceKey: String, sourceBean: SourceBean, withRec: Boolean) {
       try {
         val sortJson = withContext(Dispatchers.IO) {
+            // 恢复 1.3.35 发法：直接调用，不加全局信号量。
+            // 1.3.43 的 Semaphore 在 BoundedCall 线程内 acquire，
+            // homeContent 挂住（Python 调用中断不了）时信号量永不
+            // 释放，后续每次重试都在 acquire 上等满 30 秒被中断，
+            // 分类永远失败、首页一直转圈。并发重复发射已由
+            // HomeViewModel 单飞 + AppBootstrap 单次 Ready 防住。
             BoundedCall.call(Callable<String> {
-                val semaphore = spiderHomeSemaphores.computeIfAbsent(sourceKey) {
-                    java.util.concurrent.Semaphore(1)
-                }
-                semaphore.acquire()
-                try {
-                    val sp = ApiConfig.get().getCSP(sourceBean)
-                    SpiderReaper.track(sp) { sp.homeContent(true) }
-                } finally {
-                    semaphore.release()
-                }
+                val sp = ApiConfig.get().getCSP(sourceBean)
+                SpiderReaper.track(sp) { sp.homeContent(true) }
             }, maxOf(sourceBean.playTimeoutSeconds(), 30) * 1000L, "echo--getSort--" + sourceBean.key)
         }
         if (sortJson == null) {

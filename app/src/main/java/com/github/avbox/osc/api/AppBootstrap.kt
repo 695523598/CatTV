@@ -114,14 +114,9 @@ object AppBootstrap {
                     } catch (th: Throwable) {
                         AppLog.e("AppBootstrap", th)
                     }
-                    // 缓存已应用就先发 Ready 让首页补齐（用本次 generation
-                    // 不推进代次，后面联网拉取成功还能再发一次）；
-                    // 不能等联网结果，拉取失败/超时时缓存配置也进不了首页
-                    if (bootGeneration.isLatest(generation) &&
-                        ApiConfig.get().getSourceBeanList().isNotEmpty()
-                    ) {
-                        _state.value = Boot.Ready(generation)
-                    }
+                    // 不在这里先发 Ready：等下面拉取+jar 都结束只发
+                    // 一次（1.3.35 顺序），避免首页 getSort 赶在
+                    // jar 就绪前失败又被单飞合并吞掉补发。
                 }
                 // 合集配置是两段拉取（合集本身+子线路），每段两路尝试
                 // 最长约 20 秒，还要排单线程配置队列；30 秒期限会先超时
@@ -140,9 +135,13 @@ object AppBootstrap {
                     }
                     ApiConfig.get().warmSearchSpiders()
                     SearchSourcesState.refresh()
-                    val readyGeneration = bootGeneration.next()
-                    _state.value = Boot.Ready(readyGeneration)
-                    launchJarInBackground(readyGeneration)
+                    // 恢复 1.3.35 顺序：jar 装载完才发 Ready，首页
+                    // getSort 只发一次且赶在 jar 就绪之后。旧路先发
+                    // Ready、jar 后台到位再补发，1.3.43 单飞合并把
+                    // jar 那次 Ready 合并掉，第一次赶在 jar 前失败的
+                    // 分类再没人重拉，首页一直转圈。
+                    awaitJarBounded()
+                    _state.value = Boot.Ready(bootGeneration.next())
                 } else if (bootGeneration.isLatest(generation)) {
                     // 失败不弹窗：源列表还空着时再发一次 Ready，让首页
                     // 重新判定成空状态停转圈，不能停在加源前的 Loading
@@ -158,31 +157,19 @@ object AppBootstrap {
         }
     }
 
-    /** jar 后台加载，不堵 Ready/首页；失败只提示一次。 */
-    private fun launchJarInBackground(generation: Long) {
+    /**
+     * 等 jar 装载（有硬期限）：1.3.35 是配置→jar→Ready 顺序执行，
+     * 首页只在全部就绪后加载一次，所以稳。期限盖住两路下载尝试，
+     * 超时/失败静默放行发 Ready（不弹窗、不堵死），jar 源后续
+     * 冷启动或手动点接口时再补。
+     */
+    private suspend fun awaitJarBounded() {
         if (ApiConfig.get().getSpider().isNullOrEmpty()) return
-        scope.launch {
-            // jar 下载两路尝试（原 DNS IPv4 优先→系统 DNS 只要 IPv4），
-            // 单路 callTimeout 15 秒，等待期限要盖住两路，别先误报超时
-            val err = withTimeoutOrNull(35_000) {
-                listOf(awaitLoadJar())
-            }?.first() ?: "spider jar load timeout"
-            if (err.isNullOrEmpty()) {
-                ApiConfig.get().warmSearchSpiders()
-                // 首页源是蜘蛛源时，配置应用那次 loadHome 往往赶在 jar
-                // 下好之前跑、分类先失败；jar 到位后必须再发 Ready 触发
-                // loadHome 自动补齐，否则只能退出重进才出内容。
-                // 不能看代次：冷启动配置刷新/迟到应用会推进代次，
-                // jar 慢一步就绪时 Ready 被吞，分类失败后没人重试，
-                // 内容永远出不来。发 Ready 只触发后台 loadHome，
-                // 已有内容时首页会跳过，不会闪转圈或打扰用户。
-                if (ApiConfig.get().homeSourceBean().type == 3) {
-                    _state.value = Boot.Ready(bootGeneration.next())
-                }
-            } else {
-                // jar 没下好不弹窗、不飘提示，后台静默；下好自动补齐首页
-                AppLog.debugI("echo-boot: jar pending: $err")
-            }
+        val err = withTimeoutOrNull(25_000) {
+            listOf(awaitLoadJar())
+        }?.first() ?: "spider jar load timeout"
+        if (!err.isNullOrEmpty()) {
+            AppLog.debugI("echo-boot: jar pending: $err")
         }
     }
 
@@ -211,9 +198,10 @@ object AppBootstrap {
         if (ApiConfig.get().getSourceBeanList().isEmpty()) return
         ApiConfig.get().warmSearchSpiders()
         SearchSourcesState.refresh()
-        val readyGeneration = bootGeneration.next()
-        _state.value = Boot.Ready(readyGeneration)
-        launchJarInBackground(readyGeneration)
+        scope.launch {
+            awaitJarBounded()
+            _state.value = Boot.Ready(bootGeneration.next())
+        }
     }
 
     /**
@@ -249,9 +237,7 @@ object AppBootstrap {
                 if (!offline && !bootGeneration.isLatest(generation)) {
                     return@withLock
                 }
-                // 先用上次成功缓存的配置（不发网络、不排配置队列）；
-                // 没缓存也直接 Ready 进现有空状态页。配置拉取失败
-                // 永不发 Boot.Error 弹窗堵人，后台补拉成功自动补齐。
+                // 先用上次成功缓存的配置（不发网络、不排配置队列）
                 try {
                     cacheApplied = ApiConfig.get().loadConfigCacheOnly() == null
                     AppLog.debugI(
@@ -260,24 +246,39 @@ object AppBootstrap {
                 } catch (th: Throwable) {
                     AppLog.e("AppBootstrap", th)
                 }
-                if (bootGeneration.isLatest(generation)) {
-                    ApiConfig.get().warmSearchSpiders()
-                    SearchSourcesState.refresh()
-                    _state.value = Boot.Ready(generation)
+            }
+            if (!bootGeneration.isLatest(generation)) return@launch
+            // 恢复 1.3.35 加载顺序：配置（无缓存/强制刷新时联网拉，
+            // 有硬期限）→ jar 装载（有硬期限）→ 只发一次 Ready。
+            // 1.3.37 起改成缓存先行立刻 Ready + 配置/jar 后台补发，
+            // 首页 getSort 赶在 jar/新配置就绪前先失败，后续 Ready
+            // 又被单飞合并/代次吞掉，内容永远出不来、一直转圈。
+            // 失败仍不发 Boot.Error 弹窗：期限到就发 Ready 进
+            // 空状态/缓存首页，后台刷新继续补。
+            if (!offline && (!cacheApplied || forceFresh)) {
+                if (configFetchInFlight.compareAndSet(false, true)) {
+                    try {
+                        val err = withTimeoutOrNull(60_000) {
+                            listOf(ApiConfig.get().loadConfig(!cacheApplied))
+                        }?.first() ?: "配置加载超时"
+                        if (err != null && err != "-1") {
+                            AppLog.debugI("echo-boot: config fetch err: $err")
+                        }
+                    } finally {
+                        configFetchInFlight.set(false)
+                    }
                 }
             }
             if (!bootGeneration.isLatest(generation)) return@launch
-            // jar 后台加载，不堵首页；CMS/PY/JS 源先出内容
-            launchJarInBackground(generation)
+            awaitJarBounded()
+            if (!bootGeneration.isLatest(generation)) return@launch
+            ApiConfig.get().warmSearchSpiders()
+            SearchSourcesState.refresh()
+            _state.value = Boot.Ready(generation)
             if (offline || (cacheApplied && !forceFresh)) {
-                // 有缓存：后台刷新新配置，有变化自动应用
                 scheduleConfigRefresh(generation)
-                scheduleLiveConfigRefresh(generation)
-            } else {
-                // 没缓存或强制刷新：立刻后台拉取（合集子线路有缓存读缓存）
-                launchConfigFetch(generation, useCache = !cacheApplied, readCacheFirst = false)
-                scheduleLiveConfigRefresh(generation)
             }
+            scheduleLiveConfigRefresh(generation)
         }
     }
 
