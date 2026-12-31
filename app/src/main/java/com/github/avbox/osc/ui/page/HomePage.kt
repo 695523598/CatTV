@@ -281,8 +281,14 @@ fun HomePage(
     val visibleExtraSectionIds = remember(layoutSections) {
         layoutSections.filter { !it.hidden }.map { it.id }.toSet()
     }
-    LaunchedEffect(visibleExtraSectionIds, heroTmdbReady) {
-        if (heroTmdbReady) prefetchHomeExtraSections(visibleExtraSectionIds)
+    // 预取等源站内容先出来（或已判失败）再跑：1.3.36 起进首页
+    // 5 秒就发几十个 TMDB 请求，与源站 homeContent/首屏海报抢
+    // 网络连接，正是「昨天好好的、晚上开始首页进不去」的回归点。
+    // 源站没落地前绝不预取；栏目滑到时本身也会加载，不靠预取。
+    val sourceSettled = rec.videos.isNotEmpty() ||
+        partitions.any { it.videos.isNotEmpty() } || sortLoadFailed
+    LaunchedEffect(visibleExtraSectionIds, heroTmdbReady, sourceSettled) {
+        if (heroTmdbReady && sourceSettled) prefetchHomeExtraSections(visibleExtraSectionIds)
     }
     LaunchedEffect(heroSource, immersiveHero, heroTmdbReady) {
         if (!immersiveHero || !heroIsTmdbSource) {

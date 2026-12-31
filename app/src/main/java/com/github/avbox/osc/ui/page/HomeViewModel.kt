@@ -134,6 +134,18 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
     // 重置 15 秒看门狗，源站慢/挂时转圈被一轮轮续命，看起来无限转。
     // 同一首页源的后台重触发不许延长这个锚点。
     private var pageLoadingSinceMs = 0L
+    // 分类加载单飞：冷启动后台 Ready 会连发多次（缓存应用/jar 到位/
+    // 配置刷新/迟到应用），旧逻辑每次都重跑 loadHome 并再发一遍
+    // getSort，同一蜘蛛实例被多个 homeContent 并发调用（PY 源共用
+    // 单实例+Session，非线程安全；超时中断的僵尸调用还在跑，重试
+    // 又叠上去），源站被打到失败、内容永远出不来。昨天正常版是
+    // 配置+jar 就绪后只发一次；现在同源分类在飞时后台触发直接
+    // 合并等待，不重发。结果回来（成功/失败终局）才清在飞标记。
+    private var sortInFlightKey: String? = null
+    private var sortInFlightSinceMs = 0L
+    // 分类最终失败时刻：后台 Ready 补齐重拉加冷却，避免失败后
+    // 每来一次 Ready 就整轮重打源站；用户点重试/换源不受冷却限制。
+    private var sortFinalFailAtMs = 0L
 
     private val _activeSortId = MutableStateFlow<String?>(null)
     val activeSortId: StateFlow<String?> = _activeSortId.asStateFlow()
@@ -263,6 +275,12 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
         }
     }
 
+    private fun launchGetSort(key: String?) {
+        sortInFlightKey = key
+        sortInFlightSinceMs = System.currentTimeMillis()
+        sortViewModel.getSort(key, HomeSettings.layout == HomeSettings.HomeLayout.Horizontal)
+    }
+
     fun loadHome(background: Boolean = false) {
         _sources.value = ApiConfig.get().switchSourceBeanList()
         refreshSubscribes()
@@ -272,6 +290,15 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
         loadingSourceKey = newKey
         AppLog.i("echo--sort-loadHome: key=${loadingSourceKey} name=${home.name} srcCount=${_sources.value.size} bg=$background")
         _currentSource.value = home
+        if (sameKey && sortInFlightKey == newKey &&
+            System.currentTimeMillis() - sortInFlightSinceMs < 45_000L
+        ) {
+            // 同源分类已在飞：合并等待，不重发 getSort、不重置分区。
+            // 冷启动多次后台 Ready 到这里直接返回，等在飞那次出结果；
+            // 这是恢复昨天正常版「只发一次 homeContent」的关键。
+            AppLog.i("echo--sort-loadHome-coalesce: key=$newKey bg=$background")
+            return
+        }
         if (background && sameKey && _sources.value.isNotEmpty()) {
             val hasContent = _rec.value.videos.isNotEmpty() ||
                 _partitions.value.any { it.videos.isNotEmpty() }
@@ -281,6 +308,14 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
                 return
             }
             if (!_pageLoading.value && sortsLoaded.value) {
+                if (_sortLoadFailed.value &&
+                    System.currentTimeMillis() - sortFinalFailAtMs < 60_000L
+                ) {
+                    // 刚最终失败过：后台 Ready 不立刻整轮重打源站，
+                    // 冷却 60 秒；jar 迟到/配置刷新在冷却后仍可补齐，
+                    // 用户点重试不受此限。
+                    return
+                }
                 // 转圈已经停过（超时出失败态/空状态）：后台补齐只在
                 // 后台重拉分类，不许再盖一轮全屏转圈；迟到成功由
                 // onSortResult 直接填内容并清失败行，失败仍是失败态。
@@ -291,7 +326,7 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
                 sortsLoaded.value = false
                 loadGeneration++
                 armWatchdog()
-                sortViewModel.getSort(loadingSourceKey, HomeSettings.layout == HomeSettings.HomeLayout.Horizontal)
+                launchGetSort(loadingSourceKey)
                 return
             }
             // 还在第一轮转圈中：继续走下面重拉（jar 到位补齐需要），
@@ -332,7 +367,7 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
         staleLoaders.forEach { it.release() }
         loadGeneration++
         armWatchdog((PAGE_LOADING_HARD_MS - elapsed).coerceAtLeast(0L))
-        sortViewModel.getSort(loadingSourceKey, HomeSettings.layout == HomeSettings.HomeLayout.Horizontal)
+        launchGetSort(loadingSourceKey)
     }
 
     private fun onHomeLoadTimeout(graceExpired: Boolean = false) {
@@ -387,6 +422,9 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
 
     fun retrySort() {
         val key = loadingSourceKey ?: run { reload(); return }
+        if (sortInFlightKey == key &&
+            System.currentTimeMillis() - sortInFlightSinceMs < 45_000L
+        ) return
         AppLog.i("echo--sort-manual-retry: key=$key")
         _sortLoadFailed.value = false
         sortRetryCount = 0
@@ -395,7 +433,7 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
         pageLoadingSinceMs = System.currentTimeMillis()
         _pageLoading.value = true
         armWatchdog()
-        sortViewModel.getSort(key, HomeSettings.layout == HomeSettings.HomeLayout.Horizontal)
+        launchGetSort(key)
     }
 
     fun ensureLoaded(sortId: String) {
@@ -447,7 +485,7 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
         scope.launch {
             delay(delayMs)
             if (loadingSourceKey == key && loadGeneration == gen) {
-                sortViewModel.getSort(key, HomeSettings.layout == HomeSettings.HomeLayout.Horizontal)
+                launchGetSort(key)
             }
         }
         return true
@@ -470,10 +508,13 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
             AppLog.i("echo--sort-stale-drop: key=$key absKey=${absXml.sourceKey}")
             return
         }
+        // 在飞那次已出结果：清单飞标记，后续重试/补齐才能再发
+        if (sortInFlightKey == key) sortInFlightKey = null
 
         if (absXml != null && absXml.loadFailed) {
             if (scheduleSortRetry(key)) return
             AppLog.i("echo--sort-failed: src=$key")
+            sortFinalFailAtMs = System.currentTimeMillis()
             _sortLoadFailed.value = true
             _rec.value = Rec(PartitionState.Empty, emptyList())
             _partitions.value = emptyList()
@@ -506,6 +547,7 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
         if (visible.isEmpty() && absXml != null && absXml.videoList.isNullOrEmpty()) {
             if (scheduleSortRetry(key)) return
             AppLog.i("echo--sort-empty-final: src=$key sortSize=${absXml.classes?.sortList?.size}")
+            sortFinalFailAtMs = System.currentTimeMillis()
             _sortLoadFailed.value = true
             _rec.value = Rec(PartitionState.Empty, emptyList())
             _partitions.value = emptyList()
