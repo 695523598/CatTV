@@ -100,8 +100,8 @@ fun PlayerOverlay(
             PlayerTopBar(state, actions)
         }
         // 影视徽章独立层：跟随播放控件关时常驻左上角（控制栏隐藏徽章仍在），
-        // 位置与顶栏内那份一致（右边图标落在徽章两行中间）不跳；
-        // 跟随开时本层不渲染、走顶栏内那份。
+        // 位置与顶栏内那份一致（标题正下方下移，不被标题挡住）不跳；
+        // 只动徽章，右边图标不动。跟随开时本层不渲染、走顶栏内那份。
         if (!state.previewMode) {
             PlayerTopMediaBadges(
                 state = state,
@@ -109,7 +109,7 @@ fun PlayerOverlay(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .windowInsetsPadding(WindowInsets.safeDrawing)
-                    .padding(start = playerEdgePadding() + 46.dp, end = playerEdgePadding(), top = 30.dp),
+                    .padding(start = playerEdgePadding() + 46.dp, end = playerEdgePadding(), top = 50.dp),
             )
         }
         // 播放时常显时间：控制栏收起后右上角仍显示时钟（顶栏那份随控制栏走）

@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -347,9 +346,10 @@ fun PlayerTopBar(state: PlayerUiState, actions: PlayerActions) {
                                     )
                                 }
                             }
-                            // 媒体徽章排：紧贴影片标题正下方再上移，
-                            // 使右边设置图标排（不动）正好落在徽章两行中间
-                            // （用户 2026-12-31 纠正：改徽章位置、不改图标）。
+                            // 媒体徽章排：影片标题正下方，向下移一点不被标题挡住
+                            // （用户 2027-01-01 纠正：徽章太靠上、标题挡住徽章；
+                            // 只动徽章位置，右边图标不动，双排一行 6 个保留）。
+                            // 用上边距占位下移，下面的类型行跟着让开不重叠。
                             // 跟随播放控件开时与控制栏
                             // 同显同隐；关时改走 PlayerOverlay 独立层常驻（本处
                             // 不渲染，避免两份）。预览模式不显示；无匹配不占位。
@@ -357,8 +357,7 @@ fun PlayerTopBar(state: PlayerUiState, actions: PlayerActions) {
                                 PlayerTopMediaBadges(
                                     state = state,
                                     modifier = Modifier
-                                        .offset(y = (-14).dp)
-                                        .padding(end = edge),
+                                        .padding(top = 6.dp, end = edge),
                                 )
                             }
                             if (!state.previewMode) {
