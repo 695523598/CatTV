@@ -121,16 +121,6 @@ class SpiderLoader {
         })
     }
 
-    // jar 下载 DNS 包装：与配置拉取一致，IPv4 排前面或只要 IPv4，
-    // 无 v4 结果时原样返回，不弄坏纯 v6 地址。
-    private fun ipv4Dns(base: okhttp3.Dns, ipv4Only: Boolean): okhttp3.Dns = object : okhttp3.Dns {
-        override fun lookup(hostname: String): List<java.net.InetAddress> {
-            val all = base.lookup(hostname)
-            return if (ipv4Only) com.github.catvod.net.OkDns.ipv4Only(all)
-                   else com.github.catvod.net.OkDns.ipv4First(all)
-        }
-    }
-
     private fun downloadJarAsync(url: String, isJarInImg: Boolean, cache: File, callback: JarDownloadCallback, epoch: Long) {
         jarLoadExecutor.execute(Runnable {
             if (isJarLoadStale(epoch)) {
@@ -142,97 +132,74 @@ class SpiderLoader {
             }
             var result: File? = null
             var error: String? = ""
+            var response: okhttp3.Response? = null
+            var inputStream: InputStream? = null
+            var outputStream: FileOutputStream? = null
+            var call: okhttp3.Call? = null
             val temp = File(cache.absolutePath + ".tmp")
-            // 两次尝试与配置拉取一致：1) 原 DNS 但 IPv4 优先；
-            // 2) 连接类失败换系统 DNS 只要 IPv4。单路 connect 5 秒/
-            // read 10 秒/call 15 秒，慢路快速失败换路，不再无期限
-            // 挂在单线程 jar 队列里等到上层报 load timeout。
-            // HTTP 状态错误说明已连上服务器，不重试；被取消不重试。
-            for (attempt in 1..2) {
-                var response: okhttp3.Response? = null
-                var inputStream: InputStream? = null
-                var outputStream: FileOutputStream? = null
-                var call: okhttp3.Call? = null
-                var httpError = false
-                try {
-                    val cacheDir = cache.parentFile
-                    if (cacheDir != null && !cacheDir.exists()) cacheDir.mkdirs()
-                    if (temp.exists()) temp.delete()
-                    val request = okhttp3.Request.Builder()
-                            .url(url)
-                            .header("User-Agent", userAgent)
-                            .build()
-                    var client: okhttp3.OkHttpClient? = HttpClients.defaultClient
-                    if (client == null) client = com.github.catvod.net.OkHttp.client()
-                    val dns = if (attempt == 1) ipv4Dns(client.dns, ipv4Only = false)
-                              else ipv4Dns(okhttp3.Dns.SYSTEM, ipv4Only = true)
-                    val jarCall = client.newBuilder()
-                        .dns(dns)
-                        .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
-                        .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
-                        .callTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-                        .retryOnConnectionFailure(true)
+            try {
+                val cacheDir = cache.parentFile
+                if (cacheDir != null && !cacheDir.exists()) cacheDir.mkdirs()
+                if (temp.exists()) temp.delete()
+                val request = okhttp3.Request.Builder()
+                        .url(url)
+                        .header("User-Agent", userAgent)
                         .build()
-                        .newCall(request)
-                    call = jarCall
-                    activeJarCall = jarCall
-                    response = jarCall.execute()
-                    if (!response.isSuccessful) {
-                        error = "HTTP " + response.code
-                        httpError = true
-                    } else if (response.body == null) {
-                        error = "empty body"
-                        httpError = true
-                    } else if (isJarInImg) {
-                        val respData = response.body.string()
-                        AppLog.i("echo---jar Response: " + respData)
-                        val imgJar = getImgJar(respData)
-                        if (imgJar == null || imgJar.size == 0) {
-                            error = "empty img jar"
-                            httpError = true
-                        } else {
-                            val output = FileOutputStream(temp)
-                            outputStream = output
-                            output.write(imgJar)
-                            output.flush()
-                            closeQuietly(output)
-                            outputStream = null
-                            result = replaceCache(temp, cache)
-                            error = ""
-                        }
+                var client: okhttp3.OkHttpClient? = HttpClients.defaultClient
+                if (client == null) client = com.github.catvod.net.OkHttp.client()
+                // 单路总期限（适配保留）：jar 下载慢滴不许无限挂住
+                // jar 队列；正常下载远小于 30 秒，成功路径与 1.3.35
+                // 一致，失败仍走原有整轮重试 1 次
+                val jarCall = client.newBuilder()
+                    .callTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                    .newCall(request)
+                call = jarCall
+                activeJarCall = jarCall
+                response = jarCall.execute()
+                if (!response.isSuccessful) {
+                    error = "HTTP " + response.code
+                } else if (response.body == null) {
+                    error = "empty body"
+                } else if (isJarInImg) {
+                    val respData = response.body.string()
+                    AppLog.i("echo---jar Response: " + respData)
+                    val imgJar = getImgJar(respData)
+                    if (imgJar == null || imgJar.size == 0) {
+                        error = "empty img jar"
                     } else {
-                        val input = response.body.byteStream()
-                        inputStream = input
                         val output = FileOutputStream(temp)
                         outputStream = output
-                        val buffer = ByteArray(16384)
-                        var bytesRead = input.read(buffer)
-                        while (bytesRead != -1) {
-                            output.write(buffer, 0, bytesRead)
-                            bytesRead = input.read(buffer)
-                        }
+                        output.write(imgJar)
                         output.flush()
                         closeQuietly(output)
                         outputStream = null
                         result = replaceCache(temp, cache)
-                        error = ""
                     }
-                } catch (th: Throwable) {
-                    error = th.message
-                    if (error.isNullOrEmpty()) error = th.toString()
-                } finally {
-                    if (call != null && activeJarCall === call) activeJarCall = null
-                    closeQuietly(inputStream)
-                    closeQuietly(outputStream)
-                    if (response != null) closeQuietly(response.body)
-                    if (result == null && temp.exists()) temp.delete()
+                } else {
+                    val input = response.body.byteStream()
+                    inputStream = input
+                    val output = FileOutputStream(temp)
+                    outputStream = output
+                    val buffer = ByteArray(16384)
+                    var bytesRead = input.read(buffer)
+                    while (bytesRead != -1) {
+                        output.write(buffer, 0, bytesRead)
+                        bytesRead = input.read(buffer)
+                    }
+                    output.flush()
+                    closeQuietly(output)
+                    outputStream = null
+                    result = replaceCache(temp, cache)
                 }
-                if (result != null || httpError) break
-                if (call?.isCanceled() == true || isJarLoadStale(epoch)) break
-                if (attempt == 1) {
-                    AppLog.debugI("echo---jar download attempt1 failed (" + error + "), retry system-dns ipv4-only")
-                    error = ""
-                }
+            } catch (th: Throwable) {
+                error = th.message
+            } finally {
+                if (call != null && activeJarCall === call) activeJarCall = null
+                closeQuietly(inputStream)
+                closeQuietly(outputStream)
+                if (response != null) closeQuietly(response.body)
+                if (result == null && temp.exists()) temp.delete()
             }
             if (isJarLoadStale(epoch)) {
                 AppLog.debugI("echo-switch: discard stale jar download")
@@ -333,101 +300,57 @@ class SpiderLoader {
         jarUrl = jarUrl.replace("img+", "")
         AppLog.i("echo-load jar start:" + jarUrl)
         val requestUrl = jarUrl
-        if (retryCount == 0 && cache.exists()) {
-            // 有缓存 jar 先装载可用，后台再下载更新，不堵首页；
-            // md5 不匹配/缓存过期也不等下载，jar 源到位后自动切新版
-            loadJarAsync(cache, object : JarLoadCallback {
-                override fun complete(success: Boolean) {
-                    if (isJarLoadStale(epoch)) {
-                        callback.error(str(R.string.toast_jar_load_failed))
-                        return
-                    }
-                    if (success) {
-                        callback.success()
-                        downloadJarAsync(requestUrl, isJarInImg, cache, object : JarDownloadCallback {
-                            override fun complete(file: File?, error: String?) {
-                                if (file == cache) {
-                                    loadJarAsync(file, object : JarLoadCallback {
-                                        override fun complete(success: Boolean) {
-                                            AppLog.i("echo---jar background update load=" + success)
-                                        }
-                                    }, epoch)
-                                }
-                            }
-                        }, epoch)
-                    } else {
-                        // 缓存 jar 坏了：删掉走正常下载装载
-                        if (cache.exists()) cache.delete()
-                        downloadAndLoadJar(spider, requestUrl, isJarInImg, cache, callback, retryCount, epoch)
-                    }
+        downloadJarAsync(requestUrl, isJarInImg, cache, object : JarDownloadCallback {
+            private fun retryLoad(reason: String): Boolean {
+                if (retryCount >= LOAD_JAR_MAX_RETRY) return false
+                if (isJarLoadStale(epoch)) {
+                    AppLog.debugI("echo-switch: abort stale jar retry")
+                    return false
                 }
-            }, epoch)
-            return
-        }
-        downloadAndLoadJar(spider, requestUrl, isJarInImg, cache, callback, retryCount, epoch)
-    }
+                if (cache.exists() && !cache.delete()) {
+                    AppLog.i("echo---delete bad jar cache failed:" + cache.absolutePath)
+                }
+                AppLog.i("echo---retry load jar reason:" + reason + " url:" + requestUrl + " retry:" + (retryCount + 1))
+                loadJar(false, spider, callback, retryCount + 1, epoch)
+                return true
+            }
 
-    private fun downloadAndLoadJar(
-        spider: String,
-        requestUrl: String,
-        isJarInImg: Boolean,
-        cache: File,
-        callback: ApiConfig.LoadConfigCallback,
-        retryCount: Int,
-        epoch: Long,
-    ) {
-            downloadJarAsync(requestUrl, isJarInImg, cache, object : JarDownloadCallback {
-                private fun retryLoad(reason: String): Boolean {
-                    if (retryCount >= LOAD_JAR_MAX_RETRY) return false
-                    if (isJarLoadStale(epoch)) {
-                        AppLog.debugI("echo-switch: abort stale jar retry")
-                        return false
-                    }
-                    if (cache.exists() && !cache.delete()) {
-                        AppLog.i("echo---delete bad jar cache failed:" + cache.absolutePath)
-                    }
-                    AppLog.i("echo---retry load jar reason:" + reason + " url:" + requestUrl + " retry:" + (retryCount + 1))
-                    loadJar(false, spider, callback, retryCount + 1, epoch)
-                    return true
-                }
-
-                override fun complete(file: File?, error: String?) {
-                    if (file == cache) {
-                        loadJarAsync(file, object : JarLoadCallback {
-                            override fun complete(success: Boolean) {
-                                if (success) {
-                                    AppLog.i("echo---load-jar-success")
-                                    callback.success()
-                                } else {
-                                    AppLog.e("echo---jar Loader returned false")
-                                    if (retryLoad("loader_false")) return
-                                    callback.error(str(R.string.toast_jar_load_failed))
-                                }
+            override fun complete(file: File?, error: String?) {
+                if (file == cache) {
+                    loadJarAsync(file, object : JarLoadCallback {
+                        override fun complete(success: Boolean) {
+                            if (success) {
+                                AppLog.i("echo---load-jar-success")
+                                callback.success()
+                            } else {
+                                AppLog.e("echo---jar Loader returned false")
+                                if (retryLoad("loader_false")) return
+                                callback.error(str(R.string.toast_jar_load_failed))
                             }
-                        }, epoch)
-                        return
-                    }
-                    if (!TextUtils.isEmpty(error)) {
-                        AppLog.i("echo---jar Request failed: " + error)
-                    }
-                    if (cache.exists()) {
-                        loadJarAsync(cache, object : JarLoadCallback {
-                            override fun complete(success: Boolean) {
-                                if (success) {
-                                    callback.success()
-                                } else {
-                                    if (retryLoad("request_error")) return
-                                    callback.error(str(R.string.toast_network_error))
-                                }
-                            }
-                        }, epoch)
-                        return
-                    }
-                    // 下载已在 downloadJarAsync 内换路试过两路，
-                    // 不再整轮重下载占单线程 jar 队列
-                    callback.error(str(R.string.toast_network_error))
+                        }
+                    }, epoch)
+                    return
                 }
-            }, epoch)
+                if (!TextUtils.isEmpty(error)) {
+                    AppLog.i("echo---jar Request failed: " + error)
+                }
+                if (cache.exists()) {
+                    loadJarAsync(cache, object : JarLoadCallback {
+                        override fun complete(success: Boolean) {
+                            if (success) {
+                                callback.success()
+                            } else {
+                                if (retryLoad("request_error")) return
+                                callback.error(str(R.string.toast_network_error))
+                            }
+                        }
+                    }, epoch)
+                    return
+                }
+                if (retryLoad("request_error")) return
+                callback.error(str(R.string.toast_network_error))
+            }
+        }, epoch)
     }
 
     fun getCSP(sourceBean: SourceBean): Spider {

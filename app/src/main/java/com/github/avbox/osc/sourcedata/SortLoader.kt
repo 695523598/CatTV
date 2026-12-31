@@ -13,7 +13,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import java.io.IOException
 import java.net.URLEncoder
@@ -67,16 +66,6 @@ class SortLoader(
         sortResult.postValue(attachSortSource(sourceKey, sortXml))
     }
 
-    // 推荐列表只是沉浸海报的料，不能堵住已拿到的分类：
-    // homeRecList 慢/挂时 12 秒放弃推荐、先把分类发出去出内容，
-    // 沉浸海报可由分区首批视频补（fillRecFromPartition）。
-    private suspend fun homeRecListBounded(
-        sourceBean: SourceBean,
-        ids: ArrayList<String?>?,
-    ): MutableList<Movie.Video>? = withTimeoutOrNull(12_000) {
-        listLoader.homeRecList(sourceBean, ids)
-    }
-
     private fun hasActionSort(sortXml: AbsSortXml?): Boolean {
         if (sortXml == null) return false
         if (hasActionVideo(sortXml.videoList)) return true
@@ -118,7 +107,7 @@ class SortLoader(
             return
         }
         val name = sourceBean.name ?: run {
-            // 旧版直接 return 不发射结果，首页 rec 永远 Loading 转圈
+            // 守卫：旧版直接 return 不发射结果，首页 rec 永远 Loading
             postSortFailure(sourceKey)
             return
         }
@@ -156,16 +145,11 @@ class SortLoader(
     private suspend fun sortFromSpider(sourceKey: String, sourceBean: SourceBean, withRec: Boolean) {
       try {
         val sortJson = withContext(Dispatchers.IO) {
-            // 恢复 1.3.35 发法：直接调用，不加全局信号量。
-            // 1.3.43 的 Semaphore 在 BoundedCall 线程内 acquire，
-            // homeContent 挂住（Python 调用中断不了）时信号量永不
-            // 释放，后续每次重试都在 acquire 上等满 30 秒被中断，
-            // 分类永远失败、首页一直转圈。并发重复发射已由
-            // HomeViewModel 单飞 + AppBootstrap 单次 Ready 防住。
             BoundedCall.call(Callable<String> {
                 val sp = ApiConfig.get().getCSP(sourceBean)
-                SpiderReaper.track(sp) { sp.homeContent(true) }
-            }, maxOf(sourceBean.playTimeoutSeconds(), 30) * 1000L, "echo--getSort--" + sourceBean.key)
+                val json = SpiderReaper.track(sp) { sp.homeContent(true) }
+                json
+            }, sourceBean.playTimeoutSeconds() * 1000L, "echo--getSort--" + sourceBean.key)
         }
         if (sortJson == null) {
             AppLog.i("echo--getSort-spider-null:$sourceKey")
@@ -190,14 +174,15 @@ class SortLoader(
             postSortResult(sourceKey, sortXml)
             cacheSort(sourceKey, sortXml)
         } else {
-            sortXml.videoList = homeRecListBounded(sourceBean, null)
+            sortXml.videoList = listLoader.homeRecList(sourceBean, null)
             postSortResult(sourceKey, sortXml)
             cacheSort(sourceKey, sortXml)
         }
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
-        // getCSP/homeContent/解析抛异常也要发射失败，不能让首页无限转圈
+        // 守卫：getCSP/homeContent/解析抛异常也要发射失败，
+        // 不能让首页无限转圈（1.3.35 此路无 catch）
         AppLog.i("echo--getSort-spider-error:$sourceKey ex=$e")
         postSortFailure(sourceKey)
       }
@@ -227,7 +212,7 @@ class SortLoader(
                 for (vod in recVideoList) {
                     ids.add(vod.id)
                 }
-                sortXml.videoList = homeRecListBounded(sourceBean, ids)
+                sortXml.videoList = listLoader.homeRecList(sourceBean, ids)
                 postSortResult(sourceKey, sortXml)
                 cacheSort(sourceKey, sortXml)
             } else if (sortXml.classes != null) {
@@ -270,7 +255,7 @@ class SortLoader(
                     postSortResult(sourceKey, sortXml)
                     cacheSort(sourceKey, sortXml)
                 } else {
-                    sortXml.videoList = homeRecListBounded(sourceBean, null)
+                    sortXml.videoList = listLoader.homeRecList(sourceBean, null)
                     postSortResult(sourceKey, sortXml)
                     cacheSort(sourceKey, sortXml)
                 }

@@ -110,11 +110,6 @@ class ApiConfig private constructor() {
         return configLoader.loadConfig(useCache)
     }
 
-    /** 只用缓存配置进首页（离线兜底），不发网络请求。null=已应用缓存。 */
-    fun loadConfigCacheOnly(): String? {
-        return configLoader.loadConfigCacheOnly()
-    }
-
     suspend fun loadLiveConfig(useCache: Boolean): String? {
         return configLoader.loadLiveConfig(useCache)
     }

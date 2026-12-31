@@ -21,7 +21,6 @@ import com.github.avbox.osc.util.PermissionHelper
 import com.github.avbox.osc.util.PySourcePack
 
 import java.io.File
-import java.net.InetAddress
 import java.util.ArrayList
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
@@ -35,59 +34,18 @@ class ConfigLoader(private val owner: ApiConfig) {
     private val configLoadExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val activeFetches = ConcurrentHashMap<String, okhttp3.Call>()
 
-    // 加载代次令牌：新一次加载作废排队中的旧任务，旧 Runnable 执行前
-    // 查令牌过期直接丢弃，避免连点重试在单线程队列里越排越堵。
-    private val vodLoadToken = java.util.concurrent.atomic.AtomicLong(0)
-    private val liveLoadToken = java.util.concurrent.atomic.AtomicLong(0)
-
-    suspend fun loadConfig(useCache: Boolean): String? =
-        suspendCancellableCoroutine { cont ->
-            val token = vodLoadToken.incrementAndGet()
-            // 上层超时/取消时把正在跑的网络 Call 一并取消，释放单线程队列
-            cont.invokeOnCancellation { cancelFetch(KIND_VOD) }
-            configLoadExecutor.execute(Runnable {
-                if (token != vodLoadToken.get()) {
-                    if (cont.isActive) cont.resume("stale")
-                    return@Runnable
+    suspend fun loadConfig(useCache: Boolean): String? = suspendCancellableCoroutine { cont ->
+        configLoadExecutor.execute(Runnable {
+            runLoadConfig(useCache, object : ApiConfig.LoadConfigCallback {
+                override fun success() {
+                    if (cont.isActive) cont.resume(null)
                 }
-                runLoadConfig(useCache, object : ApiConfig.LoadConfigCallback {
-                    override fun success() {
-                        // 超时取消后迟到回调不重复 resume（旧版会抛 IllegalState）；
-                        // 但配置已经应用进源列表，必须补发 Ready 让首页
-                        // 重新判定，否则首页停在空状态只能退出重进
-                        if (cont.isActive) cont.resume(null)
-                        else AppBootstrap.onConfigAppliedLate()
-                    }
 
-                    override fun error(msg: String?) {
-                        if (cont.isActive) cont.resume(msg)
-                        // 迟到报错但源已应用（如应用后存缓存失败）同样补发
-                        else if (owner.getSourceBeanList().isNotEmpty()) {
-                            AppBootstrap.onConfigAppliedLate()
-                        }
-                    }
-                }, loadToken = token)
+                override fun error(msg: String?) {
+                    if (cont.isActive) cont.resume(msg)
+                }
             })
-        }
-
-    /**
-     * 只用上次成功缓存的配置进首页（离线兜底），不发网络请求。
-     * 直接在调用线程执行，不排 configLoadExecutor 的队——
-     * 前一次拉取挂住时队列被占，排队等它等于继续卡死。
-     * 返回 null 表示缓存配置已应用；"-1" 表示没有可用缓存。
-     */
-    fun loadConfigCacheOnly(): String? {
-        var result: String? = "-1"
-        runLoadConfig(true, object : ApiConfig.LoadConfigCallback {
-            override fun success() {
-                result = null
-            }
-
-            override fun error(msg: String?) {
-                result = msg ?: "-1"
-            }
-        }, cacheOnly = true)
-        return result
+        })
     }
 
     fun cancelVodFetches() {
@@ -113,12 +71,7 @@ class ConfigLoader(private val owner: ApiConfig) {
         }
     }
 
-    private fun runLoadConfig(
-        useCache: Boolean,
-        callback: ApiConfig.LoadConfigCallback,
-        cacheOnly: Boolean = false,
-        loadToken: Long = -1L,
-    ) {
+    private fun runLoadConfig(useCache: Boolean, callback: ApiConfig.LoadConfigCallback) {
         val apiUrl = guarded(callback, R.string.toast_config_parse_failed) { KV.get(KVKeys.API_URL, "") } ?: return
         if (apiUrl.isEmpty()) {
             callback.error("-1")
@@ -131,7 +84,7 @@ class ConfigLoader(private val owner: ApiConfig) {
             try {
                 val json = readConfigFile(cache)
                 if (switchApiCollectionIfNeeded(apiUrl, json)) {
-                    runLoadConfig(true, callback, cacheOnly, loadToken)
+                    runLoadConfig(false, callback)
                     return
                 }
                 clearApiLinesIfUnmatched(apiUrl)
@@ -139,10 +92,7 @@ class ConfigLoader(private val owner: ApiConfig) {
                 callback.success()
                 return
             } catch (th: Throwable) {
-                // 坏缓存清掉按无缓存降级：离线模式直接报无缓存，
-                // 联网模式落到下面拉新配置，不拿坏缓存反复堵人
                 AppLog.e("ApiConfig", th)
-                cache.delete()
             }
         }
         val resolved = guarded(callback, R.string.toast_config_parse_failed) {
@@ -150,14 +100,8 @@ class ConfigLoader(private val owner: ApiConfig) {
         } ?: return
         val configUrl = resolved.url
         val configKey = resolved.key
-        if (cacheOnly) {
-            // 离线兜底模式没有可用缓存（或缓存是合集且子线路无缓存）：
-            // 不发网络请求，明确告诉上层无缓存，避免弹窗后继续卡死
-            callback.error("-1")
-            return
-        }
 
-        fetchConfigAsync(apiUrl, configUrl, configKey, KIND_VOD, loadToken, object : ConfigFetchCallback {
+        fetchConfigAsync(apiUrl, configUrl, configKey, KIND_VOD, object : ConfigFetchCallback {
             override fun success(body: String) {
                 if (isStaleFetch(apiUrl)) {
                     AppLog.debugI("echo-switch: drop stale config fetch")
@@ -167,7 +111,7 @@ class ConfigLoader(private val owner: ApiConfig) {
                 try {
                     if (switchApiCollectionIfNeeded(apiUrl, body)) {
                         FileUtils.saveCache(cache, body)
-                        runLoadConfig(true, callback, cacheOnly, loadToken)
+                        runLoadConfig(false, callback)
                         return
                     }
                     clearApiLinesIfUnmatched(apiUrl)
@@ -198,7 +142,7 @@ class ConfigLoader(private val owner: ApiConfig) {
                     try {
                         val json = readConfigFile(cache)
                         if (switchApiCollectionIfNeeded(apiUrl, json)) {
-                            runLoadConfig(true, callback, cacheOnly, loadToken)
+                            runLoadConfig(false, callback)
                             return
                         }
                         clearApiLinesIfUnmatched(apiUrl)
@@ -207,7 +151,6 @@ class ConfigLoader(private val owner: ApiConfig) {
                         return
                     } catch (th: Throwable) {
                         AppLog.e("ApiConfig", th)
-                        cache.delete()
                     }
                 }
                 callback.error(ApiConfig.str(R.string.toast_config_fetch_failed, error))
@@ -227,7 +170,7 @@ class ConfigLoader(private val owner: ApiConfig) {
                 val cache = File(app.getFilesDir().getAbsolutePath() + "/" + MD5.encode(apiUrl))
                 val previous = if (cache.exists()) readConfigFile(cache) else ""
                 val resolved = ConfigParser.configUrl(apiUrl, Supplier { ApiConfig.localFileBase() })
-                fetchConfigAsync(apiUrl, resolved.url, resolved.key, KIND_REFRESH, -1L, object : ConfigFetchCallback {
+                fetchConfigAsync(apiUrl, resolved.url, resolved.key, KIND_REFRESH, object : ConfigFetchCallback {
                     override fun success(body: String) {
                         if (isStaleFetch(apiUrl)) {
                             AppLog.debugI("echo-config-refresh: drop stale")
@@ -264,7 +207,7 @@ class ConfigLoader(private val owner: ApiConfig) {
                 val cache = File(app.getFilesDir().getAbsolutePath() + "/" + MD5.encode(liveApiUrl))
                 val previous = if (cache.exists()) readConfigFile(cache) else ""
                 val resolved = ConfigParser.configUrl(liveApiUrl, Supplier { ApiConfig.localFileBase() })
-                fetchConfigAsync(liveApiUrl, resolved.url, resolved.key, KIND_LIVE_REFRESH, -1L, object : ConfigFetchCallback {
+                fetchConfigAsync(liveApiUrl, resolved.url, resolved.key, KIND_LIVE_REFRESH, object : ConfigFetchCallback {
                     override fun success(body: String) {
                         try {
                             if (liveApiUrl != KV.get(KVKeys.LIVE_API_URL, "")) {
@@ -326,13 +269,7 @@ class ConfigLoader(private val owner: ApiConfig) {
     }
 
     suspend fun loadLiveConfig(useCache: Boolean): String? = suspendCancellableCoroutine { cont ->
-        val token = liveLoadToken.incrementAndGet()
-        cont.invokeOnCancellation { cancelFetch(KIND_LIVE) }
         configLoadExecutor.execute(Runnable {
-            if (token != liveLoadToken.get()) {
-                if (cont.isActive) cont.resume("stale")
-                return@Runnable
-            }
             runLoadLiveConfig(useCache, object : ApiConfig.LoadConfigCallback {
                 override fun success() {
                     if (cont.isActive) cont.resume(null)
@@ -366,7 +303,7 @@ class ConfigLoader(private val owner: ApiConfig) {
             try {
                 val json = readConfigFile(live_cache)
                 if (switchLiveApiCollectionIfNeeded(liveApiUrl, json)) {
-                    runLoadLiveConfig(true, callback)
+                    runLoadLiveConfig(false, callback)
                     return
                 }
                 clearLiveApiLinesIfUnmatched(liveApiUrl)
@@ -378,15 +315,14 @@ class ConfigLoader(private val owner: ApiConfig) {
                 }
             } catch (th: Throwable) {
                 AppLog.e("ApiConfig", th)
-                live_cache.delete()
             }
         }
-        fetchConfigAsync(liveApiUrl, liveApiConfigUrl, liveConfigKey, KIND_LIVE, -1L, object : ConfigFetchCallback {
+        fetchConfigAsync(liveApiUrl, liveApiConfigUrl, liveConfigKey, KIND_LIVE, object : ConfigFetchCallback {
             override fun success(body: String) {
                 try {
                     if (switchLiveApiCollectionIfNeeded(liveApiUrl, body)) {
                         FileUtils.saveCache(live_cache, body)
-                        runLoadLiveConfig(true, callback)
+                        runLoadLiveConfig(false, callback)
                         return
                     }
                     clearLiveApiLinesIfUnmatched(liveApiUrl)
@@ -418,7 +354,7 @@ class ConfigLoader(private val owner: ApiConfig) {
                     try {
                         val json = readConfigFile(live_cache)
                         if (switchLiveApiCollectionIfNeeded(liveApiUrl, json)) {
-                            runLoadLiveConfig(true, callback)
+                            runLoadLiveConfig(false, callback)
                             return
                         }
                         clearLiveApiLinesIfUnmatched(liveApiUrl)
@@ -430,7 +366,6 @@ class ConfigLoader(private val owner: ApiConfig) {
                         }
                     } catch (th: Throwable) {
                         AppLog.e("ApiConfig", th)
-                        live_cache.delete()
                     }
                 }
                 AppLog.e("echo-live-config-fail url=$liveApiUrl err=$error")
@@ -569,100 +504,50 @@ class ConfigLoader(private val owner: ApiConfig) {
         fun error(error: String?)
     }
 
-    /**
-     * DNS 包装：IPv4 排前面（或只要 IPv4）。
-     * 根因：自定义 DNS（DoH/hosts 映射）可能只给 IPv6 或把 v6 排最前，
-     * 直连网络 v6 路由不通时 OkHttp 逐个 v6 路由各等满
-     * connectTimeout，轮不到 v4 就被 callTimeout/上层期限截断，
-     * 表现为「failed to connect to /2606:4700:... after 10000ms」。
-     * 没有 v4 结果时原样返回，避免把能通的纯 v6 站点弄成解析失败。
-     */
-    private fun ipv4Dns(base: okhttp3.Dns, ipv4Only: Boolean): okhttp3.Dns = object : okhttp3.Dns {
-        override fun lookup(hostname: String): List<InetAddress> {
-            val all = base.lookup(hostname)
-            // 排序逻辑与全 App 共用 OkDns 助手，避免两份拷贝漂移
-            return if (ipv4Only) com.github.catvod.net.OkDns.ipv4Only(all)
-                   else com.github.catvod.net.OkDns.ipv4First(all)
-        }
-    }
-
-    private fun fetchConfigAsync(
-        apiUrl: String,
-        requestUrl: String,
-        configKey: String?,
-        kind: String,
-        loadToken: Long,
-        callback: ConfigFetchCallback,
-    ) {
+    private fun fetchConfigAsync(apiUrl: String, requestUrl: String, configKey: String?, kind: String, callback: ConfigFetchCallback) {
         configLoadExecutor.execute(Runnable {
-            // 排队期间已被更新一次加载作废：直接丢弃，不再白跑一趟网络
-            // 占单线程队列（连点重试越排越堵的根源之一）
-            if (loadToken >= 0 && loadToken != vodLoadToken.get()) {
-                callback.error("stale")
-                return@Runnable
-            }
             var result = ""
             var error: String? = ""
-            // 两次尝试：1) 原 DNS 但 IPv4 优先；2) 连接类失败时换系统 DNS 只要 IPv4
-            // （绕开 DoH 只给 v6 / hosts 把域名钉死在 v6 的情况）。
-            // HTTP 状态错误说明已经连上服务器，不重试；被取消不重试。
-            for (attempt in 1..2) {
-                var response: okhttp3.Response? = null
-                var call: okhttp3.Call? = null
-                var httpError = false
-                try {
-                    val request = okhttp3.Request.Builder()
-                            .url(requestUrl)
-                            .build()
-                    var client: okhttp3.OkHttpClient? = HttpClients.defaultClient
-                    if (client == null) client = com.github.catvod.net.OkHttp.client()
-                    val dns = if (attempt == 1) ipv4Dns(client.dns, ipv4Only = false)
-                              else ipv4Dns(okhttp3.Dns.SYSTEM, ipv4Only = true)
-                    // 配置拉取单次期限 10 秒、连接 5 秒：v6 路由不通时快速失败换路，
-                    // 慢滴响应不占死单线程配置队列
-                    val configCall = client.newBuilder()
-                        .dns(dns)
-                        .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
-                        .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
-                        .callTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
-                        .retryOnConnectionFailure(true)
+            var response: okhttp3.Response? = null
+            var call: okhttp3.Call? = null
+            try {
+                val request = okhttp3.Request.Builder()
+                        .url(requestUrl)
                         .build()
-                        .newCall(request)
-                    call = configCall
-                    activeFetches[kind] = configCall
-                    response = configCall.execute()
-                    if (!response.isSuccessful) {
-                        error = "HTTP " + response.code
-                        httpError = true
-                    } else if (response.body == null) {
-                        error = "empty body"
-                        httpError = true
-                    } else {
-                        val bodyBytes = response.body.bytes()
-                        val declaredCharset = response.body.contentType()?.charset()?.name()
-                        val bodyText = ConfigParser.decodeConfigBytes(bodyBytes, declaredCharset)
-                        result = requireNotNull(ApiConfig.FindResult(bodyText, configKey)) { "find result failed" }
-                        val packedPy = PySourcePack.packUrl(apiUrl, result)
-                        if (packedPy != null) result = packedPy
-                        if (apiUrl.startsWith("clan")) {
-                            result = ConfigParser.clanContentFix(ConfigParser.clanToAddress(apiUrl, Supplier { ApiConfig.localFileBase() }), result)
-                        }
-                        result = ConfigParser.fixContentPath(apiUrl, result, Supplier { ApiConfig.localFileBase() })
-                        error = ""
+                var client: okhttp3.OkHttpClient? = HttpClients.defaultClient
+                if (client == null) client = com.github.catvod.net.OkHttp.client()
+                // 单路总期限（适配保留）：慢滴响应不许无限挂住单线程
+                // 配置队列让 Boot 永不 Ready；正常拉取远小于 20 秒，
+                // 成功路径与 1.3.35 一致，不加第二路重试
+                val configCall = client.newBuilder()
+                    .callTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                    .newCall(request)
+                call = configCall
+                activeFetches[kind] = configCall
+                response = configCall.execute()
+                if (!response.isSuccessful) {
+                    error = "HTTP " + response.code
+                } else if (response.body == null) {
+                    error = "empty body"
+                } else {
+                    val bodyBytes = response.body.bytes()
+                    val declaredCharset = response.body.contentType()?.charset()?.name()
+                    val bodyText = ConfigParser.decodeConfigBytes(bodyBytes, declaredCharset)
+                    result = requireNotNull(ApiConfig.FindResult(bodyText, configKey)) { "find result failed" }
+                    val packedPy = PySourcePack.packUrl(apiUrl, result)
+                    if (packedPy != null) result = packedPy
+                    if (apiUrl.startsWith("clan")) {
+                        result = ConfigParser.clanContentFix(ConfigParser.clanToAddress(apiUrl, Supplier { ApiConfig.localFileBase() }), result)
                     }
-                } catch (th: Throwable) {
-                    error = th.message
-                    if (TextUtils.isEmpty(error)) error = th.toString()
-                } finally {
-                    if (call != null && activeFetches[kind] === call) activeFetches.remove(kind)
-                    if (response != null) SpiderLoader.closeQuietly(response.body)
+                    result = ConfigParser.fixContentPath(apiUrl, result, Supplier { ApiConfig.localFileBase() })
                 }
-                if (TextUtils.isEmpty(error) || httpError) break
-                if (call?.isCanceled() == true) break
-                if (attempt == 1) {
-                    AppLog.debugI("echo-config-fetch: attempt1 failed (" + error + "), retry system-dns ipv4-only")
-                    error = ""
-                }
+            } catch (th: Throwable) {
+                error = th.message
+                if (TextUtils.isEmpty(error)) error = th.toString()
+            } finally {
+                if (call != null && activeFetches[kind] === call) activeFetches.remove(kind)
+                if (response != null) SpiderLoader.closeQuietly(response.body)
             }
             val finalResult = result
             val finalError = error
