@@ -48,7 +48,7 @@ import kotlin.math.sin
 /**
  * 开屏动画覆盖层：只留一个图——我们自己的应用图标（猫）。
  * 奶白粉氛围背景（配纯白底可爱图标）+ 粉色星光 + 图标光晕呼吸放大落位 + 星影渐变字样。
- * 系统开屏图标也是同一个应用图标，前后是同一张图，不再先三角后猫两个图。
+ * 系统开屏不显示图标（白底图已去掉、不闪现），只有淡粉背景衔接到这个动画。
  * 只盖在首页上面播约 1.4 秒，首页在底下照常组合加载，不堵配置/首页数据时序。
  * 冷启动只播一次（进程内标记，旋转/重组不重播）。
  */
@@ -121,7 +121,7 @@ fun SplashOverlay(onFinished: () -> Unit) {
             .graphicsLayer { alpha = layerAlpha }
             .background(
                 Brush.radialGradient(
-                    colors = listOf(Color(0xFFFFFFFF), Color(0xFFFFEFF5), Color(0xFFFFE3EC)),
+                    colors = listOf(Color(0xFFFFEFF5), Color(0xFFFFE9F1), Color(0xFFFFE3EC)),
                     radius = 1400f,
                 )
             )

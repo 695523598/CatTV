@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 系统开屏不显示图标：纯背景色块盖掉白底应用图标，避免第一个白底图闪现，只留应用内开屏动画。 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/splash_background" />
+    <size
+        android:width="108dp"
+        android:height="108dp" />
+</shape>

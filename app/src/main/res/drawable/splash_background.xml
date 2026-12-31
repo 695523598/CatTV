@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 开屏窗口背景：奶白粉渐变，配纯白底可爱图标，与应用内开屏动画衔接。 -->
+<!-- 开屏窗口背景：淡粉渐变（不带纯白，避免白底闪现），与应用内开屏动画衔接。 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
     <gradient
         android:angle="270"
-        android:startColor="#FFFFFF"
-        android:centerColor="#FFEFF5"
+        android:startColor="#FFEFF5"
+        android:centerColor="#FFE9F1"
         android:endColor="#FFE3EC"
         android:type="linear" />
 </shape>
