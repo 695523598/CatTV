@@ -370,7 +370,7 @@ private fun SkipCountdownCapsule(
     modifier: Modifier = Modifier,
 ) {
     // 照截图：右侧半胶囊深色半透明底，白字「跳过片头」+ 右边 ×，整颗点=取消
-    val shape = RoundedCornerShape(topStart = 50, bottomStart = 50, topEnd = 12.dp, bottomEnd = 12.dp)
+    val shape = RoundedCornerShape(topStart = 50.dp, bottomStart = 50.dp, topEnd = 12.dp, bottomEnd = 12.dp)
     androidx.compose.foundation.layout.Row(
         modifier = modifier
             .pointerInput(onCancel) {
