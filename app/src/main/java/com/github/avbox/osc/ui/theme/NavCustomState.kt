@@ -29,7 +29,7 @@ data class NavCustomConfig(
     val labelBold: Boolean,
     /** 0 = 跟随主题色。 */
     val labelColorArgb: Int,
-    /** 导航栏背景色，0 = 跟随主题（默认，升级不变样）。 */
+    /** 导航栏背景色，0 = 跟随主题（默认）；非 0 = 用户自选色。 */
     val barColorArgb: Int,
     val navHeightPct: Int,
     val navIconPct: Int,

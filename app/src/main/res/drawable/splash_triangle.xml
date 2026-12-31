@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 系统开屏图标：我们自己的粉红渐变播放三角（居中，四周留白适配系统裁切）。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+    <!-- 光晕 -->
+    <path
+        android:pathData="M144,64 m-80,0 a80,80 0,1 1,160 0 a80,80 0,1 1,-160 0"
+        android:fillAlpha="0.18">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="144"
+                android:startY="144"
+                android:endX="224"
+                android:endY="144"
+                android:type="radial">
+                <item android:offset="0" android:color="#FFFF4D7E" />
+                <item android:offset="1" android:color="#00FF4D7E" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- 播放三角 -->
+    <path android:pathData="M116,96 L196,144 L116,192 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="116"
+                android:startY="96"
+                android:endX="196"
+                android:endY="192"
+                android:type="linear">
+                <item android:offset="0" android:color="#FFFF7A59" />
+                <item android:offset="0.55" android:color="#FFFF2E63" />
+                <item android:offset="1" android:color="#FFB537F2" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

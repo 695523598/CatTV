@@ -1,7 +1,7 @@
 package com.github.avbox.osc.ui.components
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.github.avbox.osc.util.HomeSettings
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.min
@@ -21,14 +22,14 @@ import kotlin.math.sin
  * 海报入场特效。id 为持久化值（HomeSettings.posterEntranceEffect 存 id），
  * label 为界面显示名。AUTO 按 playKey 哈希在五种真特效里轮换，同批（同 playKey）一致。
  */
-enum class PosterEntranceEffect(val id: String, val label: String) {
-    AUTO("auto", "自动"),
-    STAR_RING("star_ring", "星环汇聚"),
-    DROP_CARD("drop_card", "落卡展开"),
-    WAVE_FLIP("wave_flip", "波浪翻牌"),
-    FAN("fan", "扇形展开"),
-    SIDE_SLIDE("side_slide", "两侧滑入"),
-    OFF("off", "关闭"),
+enum class PosterEntranceEffect(val id: String, val label: String, val desc: String) {
+    AUTO("auto", "自动", "每批自动换一种特效"),
+    STAR_RING("star_ring", "星环汇聚", "海报沿螺旋轨道旋转汇聚落位"),
+    DROP_CARD("drop_card", "落卡展开", "卡片从上方翻落，落地轻弹"),
+    WAVE_FLIP("wave_flip", "波浪翻牌", "逐列翻牌浮起，像波浪推过来"),
+    FAN("fan", "扇形展开", "以底部为轴，扇面一样打开"),
+    SIDE_SLIDE("side_slide", "两侧滑入", "左右交替滑进，落位带回弹"),
+    OFF("off", "关闭", "不播入场动画，直接显示"),
     ;
 
     companion object {
@@ -143,7 +144,8 @@ fun Modifier.posterEntrance(
                 animationSpec = tween(
                     durationMillis = animMs,
                     delayMillis = delayMs,
-                    easing = FastOutSlowInEasing,
+                    // 先快后慢的长尾曲线，落位更柔和（配合下方过冲/回弹）
+                    easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f),
                 ),
             )
         }
@@ -154,53 +156,66 @@ fun Modifier.posterEntrance(
     return this.graphicsLayer {
         val p = progress.value
         val remain = 1f - p
+        // 中段峰值（0→1→0）：做浮起/过冲/回弹，起止都为 0 不跳变
+        val bell = sin(p * PI).toFloat()
+        // 落位过冲：后半程轻微越过目标再收回
+        val overshoot = if (p > 0.72f) sin((p - 0.72f) / 0.28f * PI).toFloat() else 0f
         // 翻牌透视距离，避免 rotationX/Y 过度变形
         cameraDistance = 14f * density.density
-        alpha = min(1f, p * 1.8f)
+        alpha = min(1f, p * 2.2f)
         when (resolved) {
             PosterEntranceEffect.STAR_RING -> {
-                // 星环汇聚：按黄金角分布在中心环绕位置，旋转着飞入落位
-                val angleRad = Math.toRadians(batchIndex * 137.5)
-                val radiusPx = 130f * unitPx * remain
+                // 星环汇聚：沿螺旋轨道从环上旋转汇聚落位，带轻微放大过冲
+                val angleRad = Math.toRadians(batchIndex * 137.5 + remain * 160f)
+                val radiusPx = 150f * unitPx * remain * remain
                 translationX = (cos(angleRad) * radiusPx).toFloat()
-                translationY = (sin(angleRad) * radiusPx * 0.72f).toFloat()
-                rotationZ = remain * if (batchIndex % 2 == 0) 36f else -36f
-                val scale = 0.55f + 0.45f * p
+                translationY = (sin(angleRad) * radiusPx * 0.68f).toFloat() -
+                    10f * unitPx * bell
+                rotationZ = remain * if (batchIndex % 2 == 0) 42f else -42f
+                rotationY = remain * if (batchIndex % 2 == 0) 24f else -24f
+                val scale = 0.5f + 0.5f * p + 0.05f * overshoot
                 scaleX = scale
                 scaleY = scale
             }
             PosterEntranceEffect.DROP_CARD -> {
-                // 落卡展开：从上方以顶边为轴翻落
+                // 落卡展开：上方翻落，落地轻弹一下再稳住
                 transformOrigin = TransformOrigin(0.5f, 0f)
-                translationY = -96f * unitPx * remain
-                rotationX = -58f * remain
-                val scale = 0.86f + 0.14f * p
+                translationY = -110f * unitPx * remain * remain +
+                    7f * unitPx * overshoot
+                rotationX = -64f * remain + 5f * overshoot
+                val scale = 0.84f + 0.16f * p + 0.02f * overshoot
                 scaleX = scale
                 scaleY = scale
             }
             PosterEntranceEffect.WAVE_FLIP -> {
-                // 波浪翻牌：逐列延迟绕竖轴翻入
-                rotationY = -92f * remain
-                val scale = 0.9f + 0.1f * p
+                // 波浪翻牌：逐列翻入同时浮起，翻正时轻微过冲
+                translationY = -20f * unitPx * bell
+                rotationY = -96f * remain + 7f * overshoot
+                val scale = 0.88f + 0.12f * p + 0.04f * bell
                 scaleX = scale
                 scaleY = scale
             }
             PosterEntranceEffect.FAN -> {
-                // 扇形展开：以底部为轴，按列偏移旋转展开
+                // 扇形展开：以底部为轴沿弧线打开，中心卡先落位
                 transformOrigin = TransformOrigin(0.5f, 1f)
                 val centerOffset = col - (cols - 1) / 2f
-                rotationZ = centerOffset * 16f * remain
-                translationY = abs(centerOffset) * 12f * unitPx * remain
-                val scale = 0.8f + 0.2f * p
+                rotationZ = centerOffset * 18f * remain -
+                    centerOffset * 2.5f * overshoot
+                translationX = centerOffset * 16f * unitPx * remain
+                translationY = abs(centerOffset) * 16f * unitPx * remain -
+                    8f * unitPx * bell
+                val scale = 0.78f + 0.22f * p + 0.03f * overshoot
                 scaleX = scale
                 scaleY = scale
             }
             PosterEntranceEffect.SIDE_SLIDE -> {
-                // 两侧滑入：偶数列从左、奇数列从右交替滑入，带轻微倾斜
+                // 两侧滑入：左右交替滑进，冲过一点再退回落位
                 val fromLeft = col % 2 == 0
-                translationX = (if (fromLeft) -84f else 84f) * unitPx * remain
-                rotationZ = (if (fromLeft) -5f else 5f) * remain
-                val scale = 0.92f + 0.08f * p
+                val dir = if (fromLeft) -1f else 1f
+                translationX = dir * (96f * remain * remain - 9f * overshoot) * unitPx
+                translationY = -6f * unitPx * bell
+                rotationZ = dir * (6f * remain - 1.6f * overshoot)
+                val scale = 0.9f + 0.1f * p + 0.02f * overshoot
                 scaleX = scale
                 scaleY = scale
             }

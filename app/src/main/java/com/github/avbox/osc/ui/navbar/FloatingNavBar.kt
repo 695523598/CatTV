@@ -59,6 +59,7 @@ import androidx.compose.ui.util.fastCoerceIn
 import androidx.compose.ui.util.fastRoundToInt
 import androidx.compose.ui.util.lerp
 import com.github.avbox.osc.ui.theme.LiquidGlassConfig
+import com.github.avbox.osc.ui.theme.NavCustomState
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
@@ -159,7 +160,7 @@ fun FloatingNavBar(
     val isHorizontal = axis == NavAxis.Horizontal
 
     val accentColor = MaterialTheme.colorScheme.primary
-    // 自定义导航栏色：玻璃模式保留半透明质感但带所选色调，实色模式整色。
+    // 导航栏跟随主题；自选栏色时玻璃模式保留半透明质感但带所选色调，实色模式整色。
     val containerColor = if (barColorArgb != 0) {
         Color(barColorArgb).copy(
             alpha = if (isBlurEnabled) {
@@ -526,13 +527,11 @@ fun FloatingNavBar(
                         val progress = if (isBlurEnabled) dampedDragAnimation.pressProgress else 0f
                         drawRect(
                             if (barColorArgb != 0) {
-                                // 选中胶囊用与栏色对比的深/浅色，保证看得见
-                                if (com.github.avbox.osc.ui.theme.NavCustomState
-                                        .isLightBarColor(barColorArgb)
-                                ) {
+                                // 选中项半透明亮层，用与栏色对比的深/浅色
+                                if (NavCustomState.isLightBarColor(barColorArgb)) {
                                     Color.Black.copy(0.14f)
                                 } else {
-                                    Color.White.copy(0.18f)
+                                    Color.White.copy(0.22f)
                                 }
                             } else if (isLightTheme) {
                                 Color.Black.copy(0.1f)
@@ -672,10 +671,10 @@ private fun NavTabItem(
 ) {
     val scale = LocalNavTabScale.current
     val customColor = if (labelColorArgb != 0) Color(labelColorArgb) else null
-    // 自定义栏色时图标/文字按栏色深浅自动适配（浅底深字、深底白字），
+    // 跟随主题；自选栏色时图标/文字按栏色深浅自动适配（浅底深字、深底白字），
     // 未选中降透明度；用户单独设了文字颜色时以文字颜色为准。
     val onBarColor = if (barColorArgb != 0) {
-        if (com.github.avbox.osc.ui.theme.NavCustomState.isLightBarColor(barColorArgb)) {
+        if (NavCustomState.isLightBarColor(barColorArgb)) {
             Color.Black
         } else {
             Color.White
@@ -684,7 +683,7 @@ private fun NavTabItem(
         null
     }
     val iconColor = customColor ?: onBarColor?.let {
-        if (selected) it else it.copy(alpha = 0.65f)
+        if (selected) it else it.copy(alpha = 0.75f)
     } ?: if (selected) MaterialTheme.colorScheme.onSecondaryContainer
     else MaterialTheme.colorScheme.onSurfaceVariant
     val textColor = customColor ?: onBarColor

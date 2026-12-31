@@ -194,6 +194,13 @@ class KVKeySpec : KVDecoder.TypeRegistry {
             })
             register(KVKeys.LIVE_SUBSCRIBE_LIST, object : TypeToken<ArrayList<String>>() {
             })
+            register(KVKeys.SOURCE_SETS, object : TypeToken<ArrayList<String>>() {
+            })
+            register(KVKeys.SOURCE_SET_ACTIVE, "")
+            register(KVKeys.SOURCE_SET_MEMBERS, object : TypeToken<ArrayList<String>>() {
+            })
+            register(KVKeys.SOURCE_SET_DISABLED, object : TypeToken<ArrayList<String>>() {
+            })
             register(KVKeys.LOCAL_SOURCE_TREES, object : TypeToken<ArrayList<String>>() {
             })
             register(KVKeys.LIVE_GROUP_LIST, TypeToken.get(JsonArray::class.java))
@@ -218,8 +225,6 @@ class KVKeySpec : KVDecoder.TypeRegistry {
             register(KVKeys.PLAY_ROTATE_AUTO_FULLSCREEN, false)
             register(KVKeys.PLAY_SHORT_DRAMA_MODE, false)
             register(KVKeys.PLAY_BACKGROUND_PLAY, false)
-            register(KVKeys.WALLPAPER_BLUR_DP, 0)
-            register(KVKeys.WALLPAPER_DIM_PCT, 0)
             register(KVKeys.DANMU_COLOR_MODE, 0)
             register(KVKeys.DANMU_MARGIN_V, 0)
             register(KVKeys.DANMU_MARGIN_H, 0)

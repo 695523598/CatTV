@@ -12,6 +12,15 @@ import com.github.avbox.osc.ui.page.MainScreen
 import com.github.avbox.osc.ui.theme.AVBoxTheme
 import com.github.avbox.osc.ui.theme.AppThemeState
 import com.github.avbox.osc.util.PermissionHelper
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import com.github.avbox.osc.ui.components.SplashGate
+import com.github.avbox.osc.ui.components.SplashOverlay
 
 private const val PREWARM_ON_RESUME_DELAY_MS = 2000L
 
@@ -47,7 +56,17 @@ class MainActivity : BaseActivity() {
         PermissionHelper.requestNotificationIfNeeded(this)
         findViewById<ComposeView>(R.id.compose_view).setContent {
             AVBoxTheme {
-                MainScreen()
+                Box(modifier = Modifier.fillMaxSize()) {
+                    // 首页照常组合加载，开屏动画只盖在上面播，不堵加载时序。
+                    MainScreen()
+                    var showSplash by remember { mutableStateOf(!SplashGate.played) }
+                    if (showSplash) {
+                        SplashOverlay {
+                            SplashGate.played = true
+                            showSplash = false
+                        }
+                    }
+                }
             }
         }
     }

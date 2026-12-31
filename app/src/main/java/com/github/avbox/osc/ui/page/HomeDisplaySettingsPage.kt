@@ -208,6 +208,12 @@ fun HomeDisplaySettingsScreen(onNavigateBack: () -> Unit) {
                 CardPreviewSection()
             }
 
+            // 评分图标大小/显隐/排序：与「分级与徽章」页同一份状态，
+            // 本页也放一份好找（用户反馈在首页与展示里找不到调节大小）
+            SettingsGroup(title = "评分图标") {
+                RatingIconsSection()
+            }
+
             SettingsGroup(title = "全部分类样式") {
                 CategoryStyleSection(selectedStyle = categoryStyle)
             }
@@ -566,7 +572,7 @@ private fun CategoryStyleGroupCard(
 
 /**
  * 首页 … 菜单「卡片选择」大弹层（照截图「选择视图」）：底部大弹层上拉，
- * 取消+标题、顶部胶囊锚点滚动、28 种样式分组卡真实海报大图预览、
+ * 取消+标题、顶部胶囊锚点滚动、30 种样式分组卡真实海报大图预览、
  * 选中粉色描边，点选即应用（与设置页卡片预览同一份状态）。
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -984,7 +990,13 @@ internal fun PosterFxSheet(
                         }
                     }
                 }
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = tempEffect.desc,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(18.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1457,7 +1469,7 @@ private fun RatingIconGrid(
  * 「卡片预览」一节（照参考图「选择视图」布置）：
  * 自定义首页卡片开关、卡片预览（展开为选择视图）、恢复默认卡片。
  * 选择视图：顶部「取消 / 选择视图」，样式胶囊横滑点按滚动到对应分组；
- * 下面 28 种样式每种一个大圆角分组卡（样式名大标题 + 一行说明 +
+ * 下面 30 种样式每种一个大圆角分组卡（样式名大标题 + 一行说明 +
  * 横滑一排真实海报卡），点分组卡或海报即应用该样式并自动开自定义开关。
  * 海报优先用当前源首页已加载的影片（CardPreviewSamples），
  * 拿不到时用 TMDB 热门片海报兜底，再不行渐变占位。
@@ -1587,13 +1599,13 @@ private fun CardPreviewSection() {
                 }
             }
             Spacer(Modifier.height(14.dp))
-            // 28 种样式：每种一个大圆角分组卡，横滑真实海报排
+            // 30 种样式：每种一个大圆角分组卡，横滑真实海报排
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 CardViewStyleOptions.forEachIndexed { index, option ->
                     CardStyleGroupCard(
                         option = option,
                         selected = cardViewStyle == option.style,
-                        // 每组从海报池不同位置起排，避免 28 组长得一模一样
+                        // 每组从海报池不同位置起排，避免 30 组长得一模一样
                         videos = posterPool.rotated(index * 3)
                             .take(if (option.style.isWidePreview()) 4 else 6),
                         cardSize = cardSize,
@@ -1797,7 +1809,9 @@ internal fun previewCardWidth(
     HomeSettings.CardViewStyle.TicketStub,
     HomeSettings.CardViewStyle.CurtainCinema,
     HomeSettings.CardViewStyle.DualScreen,
-    HomeSettings.CardViewStyle.SlantDuo -> 240.dp
+    HomeSettings.CardViewStyle.SlantDuo,
+    HomeSettings.CardViewStyle.SideInfo,
+    HomeSettings.CardViewStyle.Summary -> 240.dp
     HomeSettings.CardViewStyle.RetroTv,
     HomeSettings.CardViewStyle.CloseUp -> 180.dp
     else -> when (cardSize) {
@@ -1940,6 +1954,16 @@ internal val CardViewStyleOptions = listOf(
         HomeSettings.CardViewStyle.Vertical,
         R.string.settings_card_view_vertical,
         R.string.settings_card_view_vertical_desc,
+    ),
+    CardViewStyleOption(
+        HomeSettings.CardViewStyle.SideInfo,
+        R.string.settings_card_view_side_info,
+        R.string.settings_card_view_side_info_desc,
+    ),
+    CardViewStyleOption(
+        HomeSettings.CardViewStyle.Summary,
+        R.string.settings_card_view_summary,
+        R.string.settings_card_view_summary_desc,
     ),
     CardViewStyleOption(
         HomeSettings.CardViewStyle.Wide,
@@ -3219,13 +3243,19 @@ private fun HomeSectionsSettingsSection() {
     }
     val defaults = remember {
         buildList {
+            // 与首页默认顺序一致：添加的四分区拆开间隔放、不连着排，
+            // 中间穿插 TMDB 栏目（设置页拿不到源站分区，源站分区回首页按默认位置补入）；
+            // 四分区默认关闭，在这里打开才显示
             add("cats" to "全部分类")
             add("rec" to "推荐")
             add(HomeSettings.HomeExtraSection.Platform.key to "播出平台")
+            add(HomeSettings.tmdbSectionDefaults[0])
             add(HomeSettings.HomeExtraSection.Hot.key to "热门榜单")
+            add(HomeSettings.tmdbSectionDefaults[1])
             add(HomeSettings.HomeExtraSection.Studio.key to "影视与动画厂牌")
+            add(HomeSettings.tmdbSectionDefaults[2])
             add(HomeSettings.HomeExtraSection.PlatformHot.key to "平台热榜")
-            addAll(HomeSettings.tmdbSectionDefaults)
+            add(HomeSettings.tmdbSectionDefaults[3])
         }
     }
     val sections = remember(sourceKey, defaults, layoutVersion) {

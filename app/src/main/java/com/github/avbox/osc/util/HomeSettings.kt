@@ -234,8 +234,9 @@ object HomeSettings {
 
     /**
      * 首页新加四分区（播出平台/热门榜单/影视与动画厂牌/平台热榜）：
-     * 可在首页与展示设置里拖动互换位置、可单独隐藏，默认顺序与 1.3.30 一致。
-     * 四分区整体仍在沉浸海报/全部分类/推荐之后、源站分区之前，只互换彼此位置。
+     * 我们添加的卡片栏目，默认关闭，在首页与展示/编辑布局里打开才显示；
+     * 默认位置拆开间隔排（见 HomePage layoutDefaults），不四个凑在一起连着排，
+     * 用户编辑布局存档的顺序/显隐不冲掉。
      */
     enum class HomeExtraSection(val key: String, val label: String) {
         Platform("platform", "播出平台"),
@@ -270,13 +271,28 @@ object HomeSettings {
     val homeExtraSectionOrderFlow: StateFlow<List<HomeExtraSection>> =
         mutableHomeExtraSectionOrder
 
-    /** 隐藏的首页新加分区，默认全显示。 */
+    /**
+     * 隐藏的首页新加分区：四分区默认关闭，从未存过时全隐藏；
+     * 用户手动开过后按存档走（全打开存哨兵 "none"，与从未存过的空串区分），
+     * 只改默认值，不清已有 KV。
+     */
     var homeExtraSectionHidden: Set<HomeExtraSection>
-        get() = parseExtraSections(KV.get(KVKeys.HOME_EXTRA_SECTION_HIDDEN, "")).toSet()
+        get() {
+            val raw = KV.get(KVKeys.HOME_EXTRA_SECTION_HIDDEN, "")
+            return if (raw.isBlank()) {
+                HomeExtraSection.entries.toSet()
+            } else {
+                parseExtraSections(raw).toSet()
+            }
+        }
         set(value) {
             KV.put(
                 KVKeys.HOME_EXTRA_SECTION_HIDDEN,
-                value.joinToString(",") { it.key },
+                if (value.isEmpty()) {
+                    "none"
+                } else {
+                    value.joinToString(",") { it.key }
+                },
             )
             mutableHomeExtraSectionHidden.value = value
         }
@@ -304,10 +320,10 @@ object HomeSettings {
         homeExtraSectionOrder = order
     }
 
-    /** 恢复默认顺序（播出平台→热门榜单→厂牌→平台热榜）且全显示。 */
+    /** 恢复默认顺序（播出平台→热门榜单→厂牌→平台热榜）且默认关闭。 */
     fun resetHomeExtraSections() {
         homeExtraSectionOrder = HomeExtraSection.entries
-        homeExtraSectionHidden = emptySet()
+        homeExtraSectionHidden = HomeExtraSection.entries.toSet()
     }
 
     /**
@@ -344,13 +360,15 @@ object HomeSettings {
     )
 
     /**
-     * 默认隐藏的栏目：电影/电视剧榜单与现有热门榜单口径接近，
-     * 默认隐藏但可在编辑布局打开；热门动漫/热播综艺默认显示。
+     * 默认隐藏的栏目：我们添加的四分区（播出平台/热门榜单/厂牌/平台热榜）
+     * 默认关闭，电影/电视剧榜单与热门榜单口径接近也默认隐藏，
+     * 都可在编辑布局/首页与展示里打开；热门动漫/热播综艺默认显示。
+     * 只影响无存档/新补入的栏目，已有存档的显隐不冲掉。
      */
     val defaultHiddenSectionIds: Set<String> = setOf(
         SECTION_TMDB_MOVIE_CHART,
         SECTION_TMDB_TV_CHART,
-    )
+    ) + HomeExtraSection.entries.map { it.key }
 
     /**
      * 视图样式是否适用于该栏目：全部分类/播出平台/热门榜单/厂牌/平台热榜
@@ -408,34 +426,34 @@ object HomeSettings {
     ): List<HomeLayoutSection> {
         val storedRaw = KV.get(homeLayoutKey(sourceKey), "")
         if (storedRaw.isBlank()) {
+            // 无存档按 defaults 的默认顺序排：四分区在 defaults 里已拆开间隔放，
+            // 不再整块插到第一个四分区位置连着排；四分区彼此相对顺序沿用旧
+            // 「首页分区顺序」设置，依次填进 defaults 给四分区留的间隔位置，
+            // 显隐沿用旧设置（从未存过则四分区默认关闭）。
             val extraOrder = homeExtraSectionOrder
             val extraHidden = homeExtraSectionHidden
             val extraIds = HomeExtraSection.entries.map { it.key }.toSet()
-            val result = mutableListOf<HomeLayoutSection>()
-            var extraInserted = false
-            for ((id, name) in defaults) {
+            var extraIndex = 0
+            return defaults.map { (id, name) ->
                 if (id in extraIds) {
-                    if (!extraInserted) {
-                        extraInserted = true
-                        for (extra in extraOrder) {
-                            val defName = defaults.firstOrNull { it.first == extra.key }?.second
-                                ?: extra.label
-                            result += HomeLayoutSection(
-                                id = extra.key,
-                                name = defName,
-                                hidden = extra in extraHidden,
-                            )
-                        }
+                    val extra = extraOrder.getOrElse(extraIndex) {
+                        HomeExtraSection.entries.first { it.key == id }
                     }
+                    extraIndex += 1
+                    HomeLayoutSection(
+                        id = extra.key,
+                        name = defaults.firstOrNull { it.first == extra.key }?.second
+                            ?: extra.label,
+                        hidden = extra in extraHidden,
+                    )
                 } else {
-                    result += HomeLayoutSection(
+                    HomeLayoutSection(
                         id = id,
                         name = name,
                         hidden = id in defaultHiddenIds,
                     )
                 }
-            }
-            return result
+            }.distinctBy { it.id }
         }
         // 存档格式（制表符分隔，字段已转义）：id / hidden / name /
         // viewStyle key（空=跟随全局）/ showTitle / showYear / cardSize key。
@@ -714,6 +732,8 @@ object HomeSettings {
         CardViewStyle.RetroTv -> "retro_tv"
         CardViewStyle.StarTrail -> "star_trail"
         CardViewStyle.CloseUp -> "close_up"
+        CardViewStyle.SideInfo -> "side_info"
+        CardViewStyle.Summary -> "summary"
     }
 
     /** 未知 key 回 null（栏目存档存坏/旧版不认识的样式按跟随全局处理，不崩）。 */
@@ -750,7 +770,7 @@ object HomeSettings {
     }
 
     /** 首页卡片视图样式（选择视图），Vertical = 默认竖向卡片。 */
-    enum class CardViewStyle { Vertical, Horizontal, Wide, Journal, Arch, DoubleStill, BigHorizontal, SquareGrid, GlassCapsule, SlantDuo, TicketStub, Gallery3D, ArcShelf, ParallaxWide, MirrorLake, Polaroid, CurtainCinema, CorridorMirror, DualScreen, FanShadow, VinylRecord, BlindsLight, ComicPanels, SpotlightStage, HardcoverAlbum, RetroTv, StarTrail, CloseUp }
+    enum class CardViewStyle { Vertical, Horizontal, Wide, Journal, Arch, DoubleStill, BigHorizontal, SquareGrid, GlassCapsule, SlantDuo, TicketStub, Gallery3D, ArcShelf, ParallaxWide, MirrorLake, Polaroid, CurtainCinema, CorridorMirror, DualScreen, FanShadow, VinylRecord, BlindsLight, ComicPanels, SpotlightStage, HardcoverAlbum, RetroTv, StarTrail, CloseUp, SideInfo, Summary }
 
     private const val KEY_CUSTOM_CARD = "home_custom_card"
     private const val KEY_CARD_CORNER = "home_card_corner_dp"

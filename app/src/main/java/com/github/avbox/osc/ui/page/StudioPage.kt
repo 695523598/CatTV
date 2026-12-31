@@ -3,6 +3,7 @@
 package com.github.avbox.osc.ui.page
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -18,9 +19,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,6 +33,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -53,7 +57,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -1971,6 +1974,27 @@ internal fun StudioHomeSections(
     var platforms by remember {
         mutableStateOf(StudioCache.cachedPlatforms().orEmpty())
     }
+    // 播出平台/平台热榜卡片固定打散排法：每次打开顺序都一样，不随机；
+    // 国内/国外平台间隔分开，相似的不挨在一起凑成一堆。
+    // 两栏目排法不同，避免上下两行顺序完全一致。名单外的平台排最后。
+    val shuffledPlatforms = remember(platforms) {
+        val order = listOf(
+            "Netflix", "腾讯视频", "Disney+", "爱奇艺", "HBO Max",
+            "优酷", "Apple TV+", "芒果TV", "Amazon",
+        )
+        platforms.sortedBy {
+            order.indexOf(it.spec.displayName).let { i -> if (i < 0) order.size else i }
+        }
+    }
+    val shuffledPlatformHots = remember(platforms) {
+        val order = listOf(
+            "Disney+", "芒果TV", "Apple TV+", "腾讯视频", "Amazon",
+            "爱奇艺", "Netflix", "优酷", "HBO Max",
+        )
+        platforms.sortedBy {
+            order.indexOf(it.spec.displayName).let { i -> if (i < 0) order.size else i }
+        }
+    }
     // 加载失败与无数据区分：失败显示重试行，无数据/无 key 静默隐藏且不留空距
     var loadFailed by remember { mutableStateOf(false) }
     var loadFinished by remember { mutableStateOf(false) }
@@ -2040,16 +2064,10 @@ internal fun StudioHomeSections(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 itemsIndexed(
-                    platforms,
+                    shuffledPlatforms,
                     key = { _, it -> it.provider.id.toString() + it.region },
                 ) { index, platform ->
-                    Box(
-                        modifier = Modifier.posterEntrance(
-                            index,
-                            2,
-                            "home_platform",
-                        ),
-                    ) {
+                    Box {
                     HomePlatformCard(
                         platform = platform,
                         widthScale = sizeScale(
@@ -2089,9 +2107,7 @@ internal fun StudioHomeSections(
             ) {
                 if (hotMovies.isNotEmpty()) {
                     item(key = "hot_movie") {
-                        Box(
-                            modifier = Modifier.posterEntrance(0, 2, "home_hot"),
-                        ) {
+                        Box {
                         HomeRankCard(
                             title = stringResource(R.string.home_hot_movie_card),
                             hits = hotMovies.take(3),
@@ -2113,9 +2129,7 @@ internal fun StudioHomeSections(
                 }
                 if (hotAll.isNotEmpty()) {
                     item(key = "hot_all") {
-                        Box(
-                            modifier = Modifier.posterEntrance(1, 2, "home_hot"),
-                        ) {
+                        Box {
                         HomeRankCard(
                             title = stringResource(R.string.home_hot_tmdb_card),
                             hits = hotAll.take(3),
@@ -2151,9 +2165,7 @@ internal fun StudioHomeSections(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             itemsIndexed(STUDIOS, key = { _, it -> it.companyQuery }) { index, studio ->
-                Box(
-                    modifier = Modifier.posterEntrance(index, 2, "home_studio"),
-                ) {
+                Box {
                 HomeStudioCard(
                     studio = studio,
                     ready = ready,
@@ -2183,16 +2195,10 @@ internal fun StudioHomeSections(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 itemsIndexed(
-                    platforms,
+                    shuffledPlatformHots,
                     key = { _, it -> "hot_" + it.provider.id + it.region },
                 ) { index, platform ->
-                    Box(
-                        modifier = Modifier.posterEntrance(
-                            index,
-                            2,
-                            "home_platform_hot",
-                        ),
-                    ) {
+                    Box {
                     HomeRankCard(
                         title = stringResource(
                             R.string.home_platform_hot_card,
@@ -2213,6 +2219,7 @@ internal fun StudioHomeSections(
                             )
                         },
                         onFilmClick = onFilmClick,
+                        platformStyle = true,
                     )
                     }
                 }
@@ -2365,21 +2372,26 @@ private fun HomeStudioCard(
             StudioCache.putCompanyLogo(studio.companyQuery, logoPath)
         }
     }
+    // 自家样式「猫爪拱门卡」：竖版拱门顶 + 底部信息台 + 猫爪圆点，不照抄模板排版
     Box(
         modifier = Modifier
-            .width(homeBigCardWidth(widthScale))
-            .aspectRatio(16f / 10f)
-            .clip(RoundedCornerShape(16.dp))
+            .width(homeBigCardWidth(widthScale) * 0.58f)
+            .aspectRatio(3f / 4.1f)
+            .clip(RoundedCornerShape(topStart = 72.dp, topEnd = 72.dp, bottomStart = 18.dp, bottomEnd = 18.dp))
             .background(
-                Brush.linearGradient(
+                Brush.verticalGradient(
                     listOf(Color(studio.colorStart), Color(studio.colorEnd)),
                 ),
+            )
+            .border(
+                1.dp,
+                Color.White.copy(alpha = 0.16f),
+                RoundedCornerShape(topStart = 72.dp, topEnd = 72.dp, bottomStart = 18.dp, bottomEnd = 18.dp),
             )
             .cardPressEffect { onClick() },
     ) {
         if (backdrop.isNotBlank()) {
             AsyncImage(
-                // 背景图后到淡入，不再渐变底上硬闪换图
                 model = ImageRequest.Builder(context)
                     .data(TmdbImages.backdropUrl(backdrop))
                     .crossfade(true)
@@ -2394,14 +2406,21 @@ private fun HomeStudioCard(
                     .background(
                         Brush.verticalGradient(
                             listOf(
-                                Color.Black.copy(alpha = 0.25f),
+                                Color.Black.copy(alpha = 0.18f),
                                 Color.Transparent,
-                                Color.Black.copy(alpha = 0.72f),
+                                Color.Black.copy(alpha = 0.55f),
+                                Color.Black.copy(alpha = 0.88f),
                             ),
                         ),
                     ),
             )
         }
+        PawDots(
+            color = Color.White.copy(alpha = 0.55f),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 26.dp, end = 14.dp),
+        )
         if (logoPath.isNotBlank() && !logoFailed) {
             AsyncImage(
                 model = ImageRequest.Builder(context)
@@ -2413,30 +2432,34 @@ private fun HomeStudioCard(
                 onError = { logoFailed = true },
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .fillMaxWidth(0.62f)
-                    .height(58.dp)
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                    .fillMaxWidth(0.72f)
+                    .height(46.dp)
+                    .padding(horizontal = 12.dp)
+                    .offset(y = (-34).dp),
             )
         } else Text(
             text = studio.logoText,
             color = Color.White,
-            fontSize = 24.sp,
+            fontSize = 19.sp,
             fontWeight = FontWeight.ExtraBold,
             textAlign = TextAlign.Center,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .align(Alignment.Center)
-                .padding(horizontal = 16.dp, vertical = 24.dp),
+                .padding(horizontal = 14.dp)
+                .offset(y = (-34).dp),
         )
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(14.dp),
+                .fillMaxWidth()
+                .padding(start = 13.dp, end = 13.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Text(
                 text = studio.nameCn,
-                fontSize = 15.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = Color.White,
                 maxLines = 1,
@@ -2444,10 +2467,49 @@ private fun HomeStudioCard(
             )
             Text(
                 text = studio.tagline,
-                fontSize = 12.sp,
+                fontSize = 11.sp,
                 color = Color.White.copy(alpha = 0.82f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+            )
+            if (studio.categories.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.18f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = studio.categories.take(2).joinToString(" · "),
+                        fontSize = 10.sp,
+                        color = Color.White.copy(alpha = 0.92f),
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 猫爪圆点：自家四栏目统一小标记（一大三小圆点），纯静态装饰。 */
+@Composable
+private fun PawDots(color: Color, modifier: Modifier = Modifier) {
+    Box(modifier = modifier.size(width = 26.dp, height = 20.dp)) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .size(width = 13.dp, height = 10.dp)
+                .clip(CircleShape)
+                .background(color),
+        )
+        listOf(0.dp to 4.dp, 8.dp to 0.dp, 17.dp to 4.dp).forEach { (x, y) ->
+            Box(
+                modifier = Modifier
+                    .offset(x = x, y = y)
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(color),
             )
         }
     }
@@ -2459,61 +2521,120 @@ private fun HomePlatformCard(
     widthScale: Float = 1f,
     onClick: () -> Unit,
 ) {
+    // 自家样式「猫爪票根卡」：左品牌票面 + 虚线打孔 + 右海报阶梯排，不照抄模板斜拼贴
     Box(
         modifier = Modifier
             .width(homeBigCardWidth(widthScale))
             .aspectRatio(16f / 10f)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(
                 Brush.linearGradient(
                     listOf(Color(platform.spec.colorStart), Color(platform.spec.colorEnd)),
                 ),
             )
+            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(20.dp))
             .cardPressEffect { onClick() },
     ) {
-        // 右侧代表作海报拼贴（斜排三张）
-        Row(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy((-14).dp),
-        ) {
-            platform.works.take(3).forEachIndexed { index, hit ->
-                if (hit.posterPath.isNotBlank()) {
-                    AsyncImage(
-                        model = TmdbImages.imageUrl(hit.posterPath, false),
-                        contentDescription = hit.title,
-                        contentScale = ContentScale.Crop,
+        Row(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .weight(1.12f)
+                    .fillMaxHeight()
+                    .padding(start = 16.dp, top = 14.dp, bottom = 12.dp, end = 6.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Box(
                         modifier = Modifier
-                            .width(62.dp)
-                            .aspectRatio(2f / 3f)
-                            .rotate((index - 1) * 7f)
-                            .clip(RoundedCornerShape(8.dp)),
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.18f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            text = "正在热播",
+                            fontSize = 10.sp,
+                            color = Color.White.copy(alpha = 0.92f),
+                            maxLines = 1,
+                        )
+                    }
+                    Text(
+                        text = platform.spec.logoText,
+                        color = Color.White,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = platform.spec.displayName,
+                        fontSize = 12.sp,
+                        color = Color.White.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    PawDots(color = Color.White.copy(alpha = 0.65f))
+                    platform.works.firstOrNull()?.let { first ->
+                        Spacer(modifier = Modifier.width(7.dp))
+                        Text(
+                            text = first.title,
+                            fontSize = 11.sp,
+                            color = Color.White.copy(alpha = 0.78f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            // 票根打孔虚线
+            Column(
+                modifier = Modifier
+                    .width(12.dp)
+                    .fillMaxHeight()
+                    .padding(vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                repeat(7) {
+                    Box(
+                        modifier = Modifier
+                            .size(4.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.38f)),
                     )
                 }
             }
-        }
-        Column(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = 16.dp, end = 120.dp),
-        ) {
-            Text(
-                text = platform.spec.logoText,
-                color = Color.White,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.ExtraBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = platform.spec.displayName,
-                fontSize = 13.sp,
-                color = Color.White.copy(alpha = 0.85f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            // 右侧海报阶梯：正放、高低错落、描白边
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .padding(end = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy((-10).dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                platform.works.take(3).forEachIndexed { index, hit ->
+                    Box(
+                        modifier = Modifier
+                            .width(56.dp)
+                            .aspectRatio(2f / 3f)
+                            .offset(y = listOf(10.dp, (-8).dp, 6.dp)[index])
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(Color.Black.copy(alpha = 0.35f))
+                            .border(1.dp, Color.White.copy(alpha = 0.55f), RoundedCornerShape(9.dp)),
+                    ) {
+                        if (hit.posterPath.isNotBlank()) {
+                            AsyncImage(
+                                model = TmdbImages.imageUrl(hit.posterPath, false),
+                                contentDescription = hit.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -2525,8 +2646,11 @@ private fun HomeRankCard(
     widthScale: Float = 1f,
     onOpenList: () -> Unit,
     onFilmClick: (TmdbSearchHit) -> Unit,
+    platformStyle: Boolean = false,
 ) {
-    // 整卡共享按压状态：标题/海报拼贴/片名任一处按下，整卡缩小+高光，点开放大淡出再跳
+    // 自家样式「领奖台卡」：第 1 名大行带横图，2/3 名小行带竖海报；
+    // 热门榜单金色、平台热榜青色区分。整卡共享按压状态，点开放大淡出再跳。
+    val accent = if (platformStyle) Color(0xFF2EC4B6) else Color(0xFFF0A500)
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val opening = remember { Animatable(0f) }
@@ -2536,7 +2660,6 @@ private fun HomeRankCard(
         animationSpec = tween(120),
         label = "rankCardPressScale",
     )
-    // 防双击：整卡三处点击区共用一个开启动画窗标记
     var openingInProgress by remember { mutableStateOf(false) }
     fun openWithEffect(action: () -> Unit) {
         if (openingInProgress) return
@@ -2563,133 +2686,170 @@ private fun HomeRankCard(
                 scaleY = scale
                 alpha = 1f - 0.25f * open
                 shadowElevation = (if (pressed) 14f else 6f) + 10f * open
-                shape = RoundedCornerShape(16.dp)
+                shape = RoundedCornerShape(20.dp)
             }
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                RoundedCornerShape(20.dp),
+            )
             .drawWithContent {
                 drawContent()
                 val highlight = (if (pressed) 0.14f else 0f) + 0.10f * opening.value
                 if (highlight > 0f) {
                     drawRect(Color.White.copy(alpha = highlight))
                 }
-            }
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            },
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(accent, accent.copy(alpha = 0.15f)),
+                    ),
+                ),
+        )
+        Column(
+            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = interactionSource,
+                        indication = ripple(),
+                    ) { openWithEffect(onOpenList) },
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(accent.copy(alpha = 0.16f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = if (platformStyle) "平台热播" else "TOP 3",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = accent,
+                        maxLines = 1,
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                PawDots(color = accent.copy(alpha = 0.55f))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = title,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            hits.forEachIndexed { index, hit ->
+                val meta = listOf(
+                    hit.year.takeIf { it > 0 }?.toString().orEmpty(),
+                    hit.genreText(),
+                ).filter { it.isNotBlank() }.joinToString(" · ")
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (index == 0) {
+                                accent.copy(alpha = 0.10f)
+                            } else {
+                                Color.Transparent
+                            },
+                        )
                         .clickable(
                             interactionSource = interactionSource,
                             indication = ripple(),
-                        ) { openWithEffect(onOpenList) },
+                        ) { openWithEffect { onFilmClick(hit) } }
+                        .padding(horizontal = 6.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "🏆 $title",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = title,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-                hits.forEachIndexed { index, hit ->
-                    Row(
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(
-                                interactionSource = interactionSource,
-                                indication = ripple(),
-                            ) { openWithEffect { onFilmClick(hit) } },
-                        verticalAlignment = Alignment.CenterVertically,
+                            .size(if (index == 0) 26.dp else 22.dp)
+                            .clip(CircleShape)
+                            .background(rankColor(index + 1).copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = "${index + 1}",
-                            fontSize = 16.sp,
+                            fontSize = if (index == 0) 14.sp else 12.sp,
                             fontWeight = FontWeight.ExtraBold,
                             fontStyle = FontStyle.Italic,
                             color = rankColor(index + 1),
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.width(20.dp),
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = hit.title,
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val meta = listOf(
-                                hit.year.takeIf { it > 0 }?.toString().orEmpty(),
-                                hit.genreText(),
-                            ).filter { it.isNotBlank() }.joinToString(" · ")
-                            if (meta.isNotBlank()) {
-                                Text(
-                                    text = meta,
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        if (hit.voteAverage > 0) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "★ %.1f".format(hit.voteAverage),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFFF0A500),
-                            )
-                        }
                     }
-                }
-            }
-            Spacer(modifier = Modifier.width(10.dp))
-            // 右侧三张海报斜拼（点开榜单列表）
-            Row(
-                modifier = Modifier.clickable(
-                    interactionSource = interactionSource,
-                    indication = ripple(),
-                ) { openWithEffect(onOpenList) },
-                horizontalArrangement = Arrangement.spacedBy((-16).dp),
-            ) {
-                hits.forEachIndexed { index, hit ->
+                    Spacer(modifier = Modifier.width(8.dp))
                     Box(
                         modifier = Modifier
-                            .width(58.dp)
-                            .aspectRatio(2f / 3f)
-                            .rotate((index - 1) * 7f)
+                            .width(if (index == 0) 76.dp else 30.dp)
+                            .aspectRatio(if (index == 0) 16f / 10f else 2f / 3f)
                             .clip(RoundedCornerShape(8.dp))
                             .background(MaterialTheme.colorScheme.surfaceContainer),
                     ) {
-                        if (hit.posterPath.isNotBlank()) {
+                        val imagePath = if (index == 0) {
+                            hit.backdropPath?.takeIf { it.isNotBlank() } ?: hit.posterPath
+                        } else {
+                            hit.posterPath
+                        }
+                        if (imagePath.isNotBlank()) {
                             AsyncImage(
-                                model = TmdbImages.imageUrl(hit.posterPath, false),
+                                model = TmdbImages.imageUrl(imagePath, index == 0),
                                 contentDescription = hit.title,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
+                    }
+                    Spacer(modifier = Modifier.width(9.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = hit.title,
+                            fontSize = if (index == 0) 14.sp else 13.sp,
+                            fontWeight = if (index == 0) {
+                                FontWeight.SemiBold
+                            } else {
+                                FontWeight.Normal
+                            },
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (meta.isNotBlank()) {
+                            Text(
+                                text = meta,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (hit.voteAverage > 0) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "★ %.1f".format(hit.voteAverage),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFF0A500),
+                        )
                     }
                 }
             }

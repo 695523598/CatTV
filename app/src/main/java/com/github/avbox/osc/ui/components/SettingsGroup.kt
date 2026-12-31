@@ -24,11 +24,38 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.OndemandVideo
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Widgets
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -160,7 +187,17 @@ fun SettingsRow(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 模板样式：行左侧不放装饰图标（leadingIconRes/leading/iconRes 参数保留兼容调用方，不再渲染）
+        // 行左彩色圆角方块图标（照原作者版截图）：调用方给了 leading/图标就用给的，
+        // 没给按标题自动配图标和颜色，每行都有
+        when {
+            leading != null -> {
+                leading()
+                Spacer(Modifier.width(12.dp))
+            }
+            leadingIconRes != null -> RowLeadingIcon(leadingIconRes, enabled)
+            iconRes != null -> RowLeadingIcon(iconRes, enabled)
+            else -> SettingsAutoIconBadge(title, enabled)
+        }
         Column(modifier = Modifier.weight(1f)) {
             RowTitle(title = title, enabled = enabled)
             if (subtitle != null) {
@@ -222,7 +259,11 @@ fun SettingsSliderRow(
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            leadingIconRes?.let { RowLeadingIcon(it, enabled = true) }
+            if (leadingIconRes != null) {
+                RowLeadingIcon(leadingIconRes, enabled = true)
+            } else {
+                SettingsAutoIconBadge(title, enabled = true)
+            }
             RowTitle(title = title, enabled = true, modifier = Modifier.weight(1f))
             if (valueText != null) {
                 Spacer(Modifier.width(16.dp))
@@ -305,7 +346,11 @@ fun SettingsSwitchRow(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        leadingIconRes?.let { RowLeadingIcon(it, enabled) }
+        if (leadingIconRes != null) {
+            RowLeadingIcon(leadingIconRes, enabled)
+        } else {
+            SettingsAutoIconBadge(title, enabled)
+        }
         Column(modifier = Modifier.weight(1f)) {
             RowTitle(title = title, enabled = enabled)
             if (subtitle != null) {
@@ -351,9 +396,126 @@ fun SettingsOptionRow(
     }
 }
 
+/**
+ * 设置行左彩色图标：圆角方块彩色底 + 白色图标（照原作者版截图），
+ * 字号不动。enabled=false 时底色变淡。
+ */
+@Composable
+fun SettingsColorIconBadge(icon: ImageVector, color: Color, enabled: Boolean = true) {
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (enabled) color else color.copy(alpha = 0.35f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+    Spacer(Modifier.width(12.dp))
+}
+
 @Composable
 internal fun RowLeadingIcon(@DrawableRes iconRes: Int, enabled: Boolean) {
-    // 模板样式：设置行左侧装饰图标全部去掉，保留函数签名兼容各页调用
+    val palette = listOf(
+        Color(0xFF2E7CF6), Color(0xFFE5484D), Color(0xFF0FA3A3),
+        Color(0xFF22B573), Color(0xFFF59E0B), Color(0xFFEC4899),
+        Color(0xFF8B5CF6), Color(0xFF6366F1),
+    )
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                palette[(iconRes and Int.MAX_VALUE) % palette.size]
+                    .let { if (enabled) it else it.copy(alpha = 0.35f) },
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+    Spacer(Modifier.width(12.dp))
+}
+
+/** 没传图标的设置行按标题关键词自动配彩色图标，每行都有、颜色照截图口径。 */
+@Composable
+internal fun SettingsAutoIconBadge(title: String, enabled: Boolean) {
+    val (icon, color) = when {
+        title.contains("点播") || title.contains("订阅") || title.contains("接口") ->
+            Icons.Filled.OndemandVideo to Color(0xFF2E7CF6)
+        title.contains("直播") || title.contains("频道") || title.contains("换台") ->
+            Icons.Filled.LiveTv to Color(0xFFE5484D)
+        title.contains("TMDB", ignoreCase = true) || title.contains("海报") ||
+            title.contains("刮削") ->
+            Icons.Filled.Movie to Color(0xFF0FA3A3)
+        title.contains("Emby", ignoreCase = true) || title.contains("媒体库") ->
+            Icons.Filled.Storage to Color(0xFF22B573)
+        title.contains("字幕") ->
+            Icons.Filled.Subtitles to Color(0xFFEC4899)
+        title.contains("音轨") || title.contains("音频") || title.contains("AAC") ->
+            Icons.Filled.Audiotrack to Color(0xFFEC4899)
+        title.contains("弹幕") ->
+            Icons.Filled.ChatBubble to Color(0xFF06B6D4)
+        title.contains("播放偏好") || title.contains("偏好") ->
+            Icons.Filled.Tune to Color(0xFFF59E0B)
+        title.contains("播放") || title.contains("内核") || title.contains("解码") ||
+            title.contains("渲染") || title.contains("倍速") || title.contains("缓冲") ->
+            Icons.Filled.PlayCircle to Color(0xFF22B573)
+        title.contains("主题") || title.contains("外观") || title.contains("颜色") ||
+            title.contains("深色") || title.contains("液态玻璃") ->
+            Icons.Filled.Palette to Color(0xFF8B5CF6)
+        title.contains("首页") || title.contains("栏目") || title.contains("分类") ||
+            title.contains("布局") || title.contains("卡片") ->
+            Icons.Filled.GridView to Color(0xFFEC4899)
+        title.contains("评分") || title.contains("徽章") || title.contains("分级") ->
+            Icons.Filled.Star to Color(0xFFF59E0B)
+        title.contains("网络") || title.contains("DNS", ignoreCase = true) ||
+            title.contains("代理") || title.contains("DoH", ignoreCase = true) ->
+            Icons.Filled.Wifi to Color(0xFF0FA3A3)
+        title.contains("缓存") || title.contains("存储") || title.contains("清除") ->
+            Icons.Filled.Delete to Color(0xFFF97316)
+        title.contains("历史") ->
+            Icons.Filled.History to Color(0xFF64748B)
+        title.contains("搜索") ->
+            Icons.Filled.Search to Color(0xFF2E7CF6)
+        title.contains("收藏") || title.contains("追剧") ->
+            Icons.Filled.Favorite to Color(0xFFE5484D)
+        title.contains("导航") || title.contains("图标") || title.contains("控件") ->
+            Icons.Filled.Widgets to Color(0xFF6366F1)
+        title.contains("组件") || title.contains("Node", ignoreCase = true) ||
+            title.contains("Python", ignoreCase = true) ->
+            Icons.Filled.Extension to Color(0xFF0E7490)
+        title.contains("下载") ->
+            Icons.Filled.Download to Color(0xFF22B573)
+        title.contains("更新") || title.contains("升级") ->
+            Icons.Filled.SystemUpdate to Color(0xFF2E7CF6)
+        title.contains("语言") ->
+            Icons.Filled.Language to Color(0xFF6366F1)
+        title.contains("隐私") || title.contains("无痕") || title.contains("手势") ->
+            Icons.Filled.Lock to Color(0xFF64748B)
+        title.contains("高级") || title.contains("代码") ->
+            Icons.Filled.Code to Color(0xFF6366F1)
+        title.contains("关于") || title.contains("版本") ->
+            Icons.Filled.Info to Color(0xFF94A3B8)
+        title.contains("反馈") || title.contains("联系") ->
+            Icons.Filled.ChatBubble to Color(0xFF2E7CF6)
+        title.contains("默认") || title.contains("启动") ->
+            Icons.Filled.Home to Color(0xFF6366F1)
+        title.contains("电影") || title.contains("影视") || title.contains("动漫") ||
+            title.contains("综艺") || title.contains("榜单") || title.contains("厂牌") ->
+            Icons.Filled.Movie to Color(0xFF8B5CF6)
+        else -> Icons.Filled.Settings to Color(0xFF64748B)
+    }
+    SettingsColorIconBadge(icon = icon, color = color, enabled = enabled)
 }
 
 @Composable

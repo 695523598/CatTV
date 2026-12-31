@@ -24,12 +24,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -139,6 +141,7 @@ fun ConfigManageScreen(onNavigateBack: () -> Unit, initialMode: String? = null) 
     val vm: ConfigManageViewModel = viewModel(factory = ConfigManageViewModel.defaultFactory())
     var mode by rememberSaveable { mutableStateOf(runCatching { ConfigMode.valueOf(initialMode ?: "") }.getOrDefault(ConfigMode.Vod)) }
     var addDialogOpen by remember { mutableStateOf(false) }
+    var customSheetOpen by remember { mutableStateOf(false) }
     var repoSheetOpen by remember { mutableStateOf(false) }
     var category by rememberSaveable { mutableStateOf(SourceCategory.All) }
     var sortMode by rememberSaveable { mutableStateOf(0) } // 0默认 1名称 2延迟
@@ -156,6 +159,9 @@ fun ConfigManageScreen(onNavigateBack: () -> Unit, initialMode: String? = null) 
     val manageMode by vm.manageMode.collectAsState()
     val editTarget by vm.editTarget.collectAsState()
     val toastEvent by vm.toastEvent.collectAsState()
+    val sourceSets by vm.sourceSets.collectAsState()
+    val activeSetId by vm.activeSetId.collectAsState()
+    val setDisabledUrls by vm.setDisabledUrls.collectAsState()
     val tmdbState by vm.tmdbState().collectAsState()
     val tmdbTesting by vm.tmdbTesting().collectAsState()
 
@@ -299,7 +305,7 @@ fun ConfigManageScreen(onNavigateBack: () -> Unit, initialMode: String? = null) 
                 ) {
                     Surface(
                         modifier = Modifier.weight(1f).clip(RoundedCornerShape(28.dp))
-                            .clickable { addDialogOpen = true },
+                            .clickable { customSheetOpen = true },
                         shape = RoundedCornerShape(28.dp),
                         color = MaterialTheme.colorScheme.primary,
                     ) {
@@ -545,6 +551,22 @@ fun ConfigManageScreen(onNavigateBack: () -> Unit, initialMode: String? = null) 
                 }
             }
         }
+    }
+
+    if (customSheetOpen) {
+        CustomSourceSheet(
+            vm = vm,
+            items = vodItems,
+            sourceSets = sourceSets,
+            activeSetId = activeSetId,
+            setDisabledUrls = setDisabledUrls,
+            onDismiss = { customSheetOpen = false },
+            onEditItem = { vm.openEdit(it) },
+            onPickFiles = { onResult, onDone ->
+                (context as? ConfigManageActivity)?.launchBatchLocalConfig(onResult, onDone)
+                    ?: onDone()
+            },
+        )
     }
 
     val editing = editTarget
@@ -904,6 +926,439 @@ private fun AddSubscribeDialog(
                 onClick = { dismissThen { onSave(name.trim(), url.trim()) } },
                 enabled = url.isNotBlank(),
             ) { Text(stringResource(R.string.common_save)) }
+        },
+    )
+}
+
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun CustomSourceSheet(
+    vm: ConfigManageViewModel,
+    items: List<String>,
+    sourceSets: List<SourceSet>,
+    activeSetId: String,
+    setDisabledUrls: Set<String>,
+    onDismiss: () -> Unit,
+    onEditItem: (SubscribeSource) -> Unit,
+    onPickFiles: (
+        onResult: (name: String, api: String, ok: Boolean) -> Unit,
+        onDone: () -> Unit,
+    ) -> Unit,
+) {
+    var category by remember { mutableStateOf(SourceCategory.All) }
+    var batchOpen by remember { mutableStateOf(false) }
+    var newSetOpen by remember { mutableStateOf(false) }
+    var manageSet by remember { mutableStateOf<SourceSet?>(null) }
+    var renameSet by remember { mutableStateOf<SourceSet?>(null) }
+    var deleteSet by remember { mutableStateOf<SourceSet?>(null) }
+
+    val customItems = items.map { parseSubscribe(it) }
+        .filter { sourceCategory(it) == SourceCategory.Py || sourceCategory(it) == SourceCategory.Js }
+    val pyCount = customItems.count { sourceCategory(it) == SourceCategory.Py }
+    val jsCount = customItems.count { sourceCategory(it) == SourceCategory.Js }
+    val shown = when (category) {
+        SourceCategory.Py -> customItems.filter { sourceCategory(it) == SourceCategory.Py }
+        SourceCategory.Js -> customItems.filter { sourceCategory(it) == SourceCategory.Js }
+        else -> customItems
+    }
+    val enabledCount = customItems.count { it.url !in setDisabledUrls }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+            Spacer(Modifier.height(20.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = stringResource(R.string.config_custom_source_title),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                Surface(
+                    modifier = Modifier.clip(RoundedCornerShape(28.dp)).clickable { batchOpen = true },
+                    shape = RoundedCornerShape(28.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                ) {
+                    Text(
+                        text = stringResource(R.string.config_batch_import),
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = stringResource(R.string.config_custom_source_hint),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                sourceSets.forEach { set ->
+                    val selectedSet = set.id == activeSetId
+                    Surface(
+                        modifier = Modifier.clip(RoundedCornerShape(28.dp))
+                            .combinedClickable(
+                                onClick = { vm.switchSourceSet(set.id) },
+                                onLongClick = { manageSet = set },
+                            ),
+                        shape = RoundedCornerShape(28.dp),
+                        color = if (selectedSet) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceBright
+                        },
+                    ) {
+                        Text(
+                            text = if (selectedSet) {
+                                set.name + " · " + stringResource(R.string.config_source_set_in_use)
+                            } else {
+                                set.name
+                            },
+                            color = if (selectedSet) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                        )
+                    }
+                }
+                Surface(
+                    modifier = Modifier.clip(RoundedCornerShape(28.dp)).clickable { newSetOpen = true },
+                    shape = RoundedCornerShape(28.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                ) {
+                    Text(
+                        text = stringResource(R.string.config_source_set_new),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                listOf(
+                    SourceCategory.All to (stringResource(R.string.config_cat_all) + " " + customItems.size),
+                    SourceCategory.Py to (stringResource(R.string.config_cat_py) + " " + pyCount),
+                    SourceCategory.Js to (stringResource(R.string.config_cat_js) + " " + jsCount),
+                ).forEach { (cat, label) ->
+                    val selectedCat = category == cat
+                    Surface(
+                        modifier = Modifier.clip(RoundedCornerShape(28.dp)).clickable { category = cat },
+                        shape = RoundedCornerShape(28.dp),
+                        color = if (selectedCat) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceBright
+                        },
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (selectedCat) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            if (shown.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.config_custom_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 32.dp),
+                )
+            }
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(shown, key = { it.url }) { item ->
+                    val isPy = sourceCategory(item) == SourceCategory.Py
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.cardContainer,
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                            ) {
+                                Text(
+                                    text = if (isPy) "PY" else "JS",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = item.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
+                                    .clickable { onEditItem(item) }
+                                    .padding(vertical = 6.dp),
+                            )
+                            Text(
+                                text = "↑",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.clip(CircleShape)
+                                    .clickable { vm.moveSetItemUp(item.url) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                            SettingsSwitch(
+                                checked = item.url !in setDisabledUrls,
+                                onCheckedChange = { vm.toggleSetItemEnabled(item.url, it) },
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(
+                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(28.dp)).clickable { onDismiss() },
+                    shape = RoundedCornerShape(28.dp),
+                    color = MaterialTheme.colorScheme.surfaceBright,
+                ) {
+                    Text(
+                        text = stringResource(R.string.common_cancel),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.titleMedium,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.padding(vertical = 16.dp),
+                    )
+                }
+                Surface(
+                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(28.dp)).clickable {
+                        val firstEnabled = customItems.firstOrNull { it.url !in setDisabledUrls }
+                        if (firstEnabled != null) vm.requestSwitch(firstEnabled, true)
+                        onDismiss()
+                    },
+                    shape = RoundedCornerShape(28.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                ) {
+                    Text(
+                        text = stringResource(R.string.config_custom_save_use, enabledCount),
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        style = MaterialTheme.typography.titleMedium,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.padding(vertical = 16.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    if (batchOpen) {
+        BatchImportDialog(
+            vm = vm,
+            onDismiss = { batchOpen = false },
+            onPickFiles = onPickFiles,
+        )
+    }
+    if (newSetOpen) {
+        SetNameDialog(
+            title = stringResource(R.string.config_source_set_new_title),
+            initialName = "",
+            onDismiss = { newSetOpen = false },
+            onSave = { name ->
+                vm.createSourceSet(name)
+                newSetOpen = false
+            },
+        )
+    }
+    manageSet?.let { set ->
+        AVBoxAlertDialog(
+            onDismissRequest = { manageSet = null },
+            title = { Text(set.name) },
+            text = { Text(stringResource(R.string.config_custom_source_hint)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    manageSet = null
+                    renameSet = set
+                }) { Text(stringResource(R.string.config_source_set_rename)) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    manageSet = null
+                    deleteSet = set
+                }) { Text(stringResource(R.string.config_source_set_delete)) }
+            },
+        )
+    }
+    renameSet?.let { set ->
+        SetNameDialog(
+            title = stringResource(R.string.config_source_set_rename),
+            initialName = set.name,
+            onDismiss = { renameSet = null },
+            onSave = { name ->
+                vm.renameSourceSet(set.id, name)
+                renameSet = null
+            },
+        )
+    }
+    deleteSet?.let { set ->
+        AVBoxAlertDialog(
+            onDismissRequest = { deleteSet = null },
+            title = { Text(stringResource(R.string.config_source_set_delete)) },
+            text = { Text(stringResource(R.string.config_source_set_delete_message, set.name)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.deleteSourceSet(set.id)
+                    deleteSet = null
+                }) { Text(stringResource(R.string.common_delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteSet = null }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SetNameDialog(
+    title: String,
+    initialName: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    var name by remember { mutableStateOf(initialName) }
+    AVBoxAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text(stringResource(R.string.config_source_set_name_hint)) },
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(name.trim()) }) {
+                Text(stringResource(R.string.common_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+        },
+    )
+}
+
+@Composable
+private fun BatchImportDialog(
+    vm: ConfigManageViewModel,
+    onDismiss: () -> Unit,
+    onPickFiles: (
+        onResult: (name: String, api: String, ok: Boolean) -> Unit,
+        onDone: () -> Unit,
+    ) -> Unit,
+) {
+    var text by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<BatchImportResult>>(emptyList()) }
+    var picking by remember { mutableStateOf(false) }
+    val failedText = stringResource(R.string.config_batch_import_failed)
+    AVBoxAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.config_batch_import_title)) },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = stringResource(R.string.config_custom_source_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp, max = 180.dp),
+                    label = { Text(stringResource(R.string.config_batch_import_paste_hint)) },
+                )
+                if (results.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    Column(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        results.forEach { result ->
+                            Text(
+                                text = (if (result.ok) "✓ " else "✗ ") + result.name +
+                                    if (result.message.isEmpty()) "" else " · " + result.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (result.ok) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Row {
+                TextButton(
+                    enabled = !picking,
+                    onClick = {
+                        picking = true
+                        onPickFiles(
+                            { name, api, ok ->
+                                results = results + if (ok) {
+                                    vm.batchImportOne(name, api)
+                                } else {
+                                    BatchImportResult(failedText, "", false, failedText)
+                                }
+                            },
+                            { picking = false },
+                        )
+                    },
+                ) { Text(stringResource(R.string.config_batch_import_files)) }
+                TextButton(
+                    enabled = text.isNotBlank(),
+                    onClick = {
+                        results = results + vm.batchImportText(text)
+                        text = ""
+                    },
+                ) { Text(stringResource(R.string.config_batch_import_paste)) }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
         },
     )
 }
