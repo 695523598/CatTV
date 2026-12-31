@@ -2352,7 +2352,7 @@ private fun AgeRatingSettingsSection() {
     SettingsCard(SettingsCardPosition.MIDDLE) {
         SettingsSwitchRow(
             title = "点播分级角标",
-            subtitle = "仅在点播画面右下角显示，缺少分级时显示未分级",
+            subtitle = "仅在点播画面右下角显示，没有分级时不显示",
             checked = cornerBadge,
             enabled = ageStyle != HomeSettings.AgeRatingStyle.Hidden,
             onCheckedChange = { HomeSettings.ageRatingCornerBadge = it },

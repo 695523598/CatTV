@@ -203,21 +203,18 @@ internal fun AgeRatingBadge(ageRating: String, mediaType: String? = null) {
 }
 
 /**
- * 点播画面右下角分级角标：样式跟随分级标识设置，缺分级显示「未分级」。
+ * 点播画面右下角分级角标：样式跟随分级标识设置。
+ * 没有分级或认不出写法时直接不显示，不显示「未分级」。
  * 选「不显示」时不渲染；开关与显示时长由播放页控制。
  */
 @Composable
 fun AgeRatingCornerBadge(ageRating: String?, mediaType: String? = null) {
     val ageStyle by HomeSettings.ageRatingStyleFlow.collectAsStateWithLifecycle()
     if (ageStyle == HomeSettings.AgeRatingStyle.Hidden) return
+    if (!isRecognizedAgeRating(ageRating)) return
     // 角标比徽章行略大一点保证播放画面可读，固定倍数不随评分图标滑杆
     val metrics = BadgeMetrics(1.25f)
-    if (!isRecognizedAgeRating(ageRating)) {
-        // 缺分级或认不出的写法都显示「未分级」，不把英文原串甩到播放画面上
-        UsAgeRatingBadge(text = "未分级", metrics = metrics)
-    } else {
-        AgeRatingBadge(ageRating = ageRating.orEmpty(), mediaType = mediaType, metrics = metrics)
-    }
+    AgeRatingBadge(ageRating = ageRating.orEmpty(), mediaType = mediaType, metrics = metrics)
 }
 
 /**
@@ -332,7 +329,7 @@ private fun Modifier.gradientBadge(
  * 现在全部先归一到台式年龄段 0/6/12/15/18 再按所选样式渲染：
  * 台湾样式显示「12+ 辅12级」，美国样式由年龄段映射 PG-13/TV-14 等，
  * 原始美式写法保留精确值（PG-13 不降成 PG）。实在认不出返回 null，
- * 界面不显示（角标显示「未分级」），绝不原样甩英文串混搭。
+ * 界面不显示（角标也不显示「未分级」），绝不原样甩英文串混搭。
  * 近似映射说明：港 IIA≈6、IIB≈15；澳 M≈15；加 14A≈12、18A≈15；
  * 数字年龄按台式区间吸附（13→12、16/17→15、19/21→18）。
  */
