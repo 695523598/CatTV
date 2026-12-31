@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" width="160" alt="星影图标" />
+  <img src="docs/icon.svg" width="160" alt="星影图标" />
 </p>
 
 <h1 align="center">星影</h1>
