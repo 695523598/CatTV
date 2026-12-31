@@ -170,7 +170,7 @@ class SortLoader(
                 val semaphore = spiderHomeSemaphores.computeIfAbsent(sourceKey) {
                     java.util.concurrent.Semaphore(1)
                 }
-                semaphore.acquireInterruptibly()
+                semaphore.acquire()
                 try {
                     val sp = ApiConfig.get().getCSP(sourceBean)
                     SpiderReaper.track(sp) { sp.homeContent(true) }
