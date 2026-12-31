@@ -547,6 +547,23 @@ internal class PlayerActionsDelegate(private val host: VideoPlayerController) : 
                 "vi", "vie" -> parts.add("Vietnamese")
             }
         }
+        // 全部音轨/字幕轨真实名称与语言也喂匹配：多音轨、多字幕、
+        // 字幕格式等徽章尽量多出，拿不到不编造。
+        runCatching {
+            val tracks = exo.getTrackInfo()
+            tracks.audio.forEach { track ->
+                track.name?.takeIf { it.isNotBlank() }?.let { parts.add(it) }
+                track.language?.takeIf { it.isNotBlank() }?.let { parts.add(it) }
+            }
+            if (tracks.subtitle.isNotEmpty()) parts.add("字幕 Subtitles")
+            tracks.subtitle.forEach { track ->
+                track.name?.takeIf { it.isNotBlank() }?.let { parts.add(it) }
+                track.language?.takeIf { it.isNotBlank() }?.let { parts.add(it) }
+                if (track.bitmapSubtitle) parts.add("PGS")
+            }
+            if (tracks.audio.size > 1) parts.add("多音轨 Multi Audio")
+            if (tracks.subtitle.size > 1) parts.add("多字幕 Multi Subtitles")
+        }
         return parts.distinct().joinToString(" ")
     }
 }

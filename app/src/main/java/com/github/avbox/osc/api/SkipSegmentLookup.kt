@@ -242,10 +242,21 @@ object SkipSegmentLookup {
         val root = JSONObject(String(response.body, Charsets.UTF_8))
         val result = mutableListOf<PlaySkipSegment>()
         if (recognizeOpening) {
-            pickSegment(root.optJSONArray("intro"), durationMs) { _, end ->
-                end in 1..OPENING_MAX_END_MS
-            }?.let { (start, end) ->
-                result.add(PlaySkipSegment(PlaySkipSegment.TYPE_OPENING, start, end))
+            // 片头 + 前情提要（recap）都算开头段：TheIntroDB 有 recap 时一并跳，
+            // 两段重叠/相邻时合并成一段，避免胶囊弹两次
+            val opening = listOf("intro", "recap").mapNotNull { key ->
+                pickSegment(root.optJSONArray(key), durationMs) { _, end ->
+                    end in 1..OPENING_MAX_END_MS
+                }
+            }
+            if (opening.isNotEmpty()) {
+                result.add(
+                    PlaySkipSegment(
+                        PlaySkipSegment.TYPE_OPENING,
+                        opening.minOf { it.first },
+                        opening.maxOf { it.second },
+                    )
+                )
             }
         }
         if (recognizeEnding) {
