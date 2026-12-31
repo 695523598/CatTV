@@ -26,6 +26,7 @@ class KVKeySpec : KVDecoder.TypeRegistry {
         fun typeOfDynamic(key: String): Type? {
             if (key.startsWith(KVKeys.LIVE_GROUP_INDEX)) return TYPES[KVKeys.LIVE_GROUP_INDEX]
             if (key.startsWith(KVKeys.HOME_LAYOUT_SECTIONS_PREFIX)) return TYPES[KVKeys.API_URL]
+            if (key.startsWith(KVKeys.HOME_LAYOUT_DISPERSED_PREFIX)) return TYPES[KVKeys.API_URL]
             if (key.startsWith(JS_RUNTIME_PREFIX) || key.startsWith(CACHE_PREFIX)) return TYPES[KVKeys.API_URL]
             return null
         }

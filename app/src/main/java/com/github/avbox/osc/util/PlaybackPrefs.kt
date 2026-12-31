@@ -68,11 +68,11 @@ enum class OpenEffect(val id: String, val label: String, val category: String) {
     POSTER_VINYL("poster_vinyl", "海报唱片", "海报动效"),
     FLIP_CARD("flip_card", "立体翻卡", "海报动效"),
     FILMSTRIP("filmstrip", "胶片连拍", "海报动效"),
-    CAT_SHADOW("cat_shadow", "猫影开场", "CatTV精选"),
-    AURORA("aurora", "极光流幕", "CatTV精选"),
-    STARFIELD("starfield", "星海穿梭", "CatTV精选"),
-    INK("ink", "水墨挥毫", "CatTV精选"),
-    APERTURE("aperture", "镜头光圈", "CatTV精选"),
+    CAT_SHADOW("cat_shadow", "猫影开场", "星影精选"),
+    AURORA("aurora", "极光流幕", "星影精选"),
+    STARFIELD("starfield", "星海穿梭", "星影精选"),
+    INK("ink", "水墨挥毫", "星影精选"),
+    APERTURE("aperture", "镜头光圈", "星影精选"),
     CINEMA("cinema", "银幕开场", "电影感"),
     SOFT_FOCUS("soft_focus", "柔焦叠化", "电影感"),
     FILM_LEAK("film_leak", "胶片漏光", "电影感"),
@@ -92,7 +92,7 @@ enum class OpenEffect(val id: String, val label: String, val category: String) {
     ;
 
     companion object {
-        val CATEGORIES = listOf("海报动效", "CatTV精选", "动态", "电影感", "经典")
+        val CATEGORIES = listOf("海报动效", "星影精选", "动态", "电影感", "经典")
         fun byId(id: String): OpenEffect = entries.firstOrNull { it.id == id } ?: INK
     }
 }

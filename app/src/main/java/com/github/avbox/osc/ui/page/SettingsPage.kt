@@ -342,7 +342,7 @@ fun SettingsPage(
                     openExternalUrl(context, GITHUB_RELEASES_URL)
                 }
             },
-            entry(R.string.settings_entry_about_cattv, "关于 版本 cattv", Icons.Filled.Info, Color(0xFF94A3B8)) {
+            entry(R.string.settings_entry_about_cattv, "关于 版本 星影", Icons.Filled.Info, Color(0xFF94A3B8)) {
                 ColorSettingsRow(it, valueText = versionName) { aboutSheet = true }
             },
         ),
@@ -377,7 +377,7 @@ fun SettingsPage(
         ) {
             Spacer(Modifier.height(topPad - 20.dp))
 
-            // 顶部：CatTV + 版本号（照参考视频）
+            // 顶部：星影 + 版本号（照参考视频）
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // 应用内图标：自定义图片优先，其次当前预置图标
                 val iconKey by AppIconState.currentKey.collectAsState()
@@ -404,7 +404,7 @@ fun SettingsPage(
                 Spacer(Modifier.width(12.dp))
                 Column {
                     Text(
-                        text = "CatTV",
+                        text = "星影",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,

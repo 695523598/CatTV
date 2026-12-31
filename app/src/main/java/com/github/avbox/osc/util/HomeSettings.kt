@@ -234,9 +234,11 @@ object HomeSettings {
 
     /**
      * 首页新加四分区（播出平台/热门榜单/影视与动画厂牌/平台热榜）：
-     * 我们添加的卡片栏目，默认关闭，在首页与展示/编辑布局里打开才显示；
-     * 默认位置拆开间隔排（见 HomePage layoutDefaults），不四个凑在一起连着排，
-     * 用户编辑布局存档的顺序/显隐不冲掉。
+     * 我们添加的卡片栏目，其中播出平台/热门榜单/平台热榜默认关闭，
+     * 厂牌默认开启；关闭的在首页与展示/编辑布局里打开才显示；
+     * 默认位置拆开间隔排（见 HomePage layoutDefaults），不四个凑在一起连着排；
+     * 旧默认连排存档升级时一次性拆开（见 homeLayoutSections 迁移），
+     * 手动保存过的布局不再迁移、不冲掉。
      */
     enum class HomeExtraSection(val key: String, val label: String) {
         Platform("platform", "播出平台"),
@@ -271,16 +273,23 @@ object HomeSettings {
     val homeExtraSectionOrderFlow: StateFlow<List<HomeExtraSection>> =
         mutableHomeExtraSectionOrder
 
+    /** 默认隐藏的新加分区：播出平台/热门榜单/平台热榜；厂牌不在其中，默认开启。 */
+    val defaultHiddenExtraSections: Set<HomeExtraSection> = setOf(
+        HomeExtraSection.Platform,
+        HomeExtraSection.Hot,
+        HomeExtraSection.PlatformHot,
+    )
+
     /**
-     * 隐藏的首页新加分区：四分区默认关闭，从未存过时全隐藏；
-     * 用户手动开过后按存档走（全打开存哨兵 "none"，与从未存过的空串区分），
-     * 只改默认值，不清已有 KV。
+     * 隐藏的首页新加分区：从未存过时按默认隐藏集合（厂牌默认开启）；
+     * 用户手动设置过后按存档走（全打开存哨兵 "none"，与从未存过的空串区分），
+     * 只改默认值，不清已有 KV，已手动开/关的不冲掉。
      */
     var homeExtraSectionHidden: Set<HomeExtraSection>
         get() {
             val raw = KV.get(KVKeys.HOME_EXTRA_SECTION_HIDDEN, "")
             return if (raw.isBlank()) {
-                HomeExtraSection.entries.toSet()
+                defaultHiddenExtraSections
             } else {
                 parseExtraSections(raw).toSet()
             }
@@ -320,10 +329,10 @@ object HomeSettings {
         homeExtraSectionOrder = order
     }
 
-    /** 恢复默认顺序（播出平台→热门榜单→厂牌→平台热榜）且默认关闭。 */
+    /** 恢复默认顺序（播出平台→热门榜单→厂牌→平台热榜）；三分区默认关闭、厂牌默认开启。 */
     fun resetHomeExtraSections() {
         homeExtraSectionOrder = HomeExtraSection.entries
-        homeExtraSectionHidden = HomeExtraSection.entries.toSet()
+        homeExtraSectionHidden = defaultHiddenExtraSections
     }
 
     /**
@@ -370,8 +379,8 @@ object HomeSettings {
     )
 
     /**
-     * 默认隐藏的栏目：我们添加的四分区（播出平台/热门榜单/厂牌/平台热榜）
-     * 默认关闭，电影/电视剧榜单与热门榜单口径接近也默认隐藏，
+     * 默认隐藏的栏目：我们添加的播出平台/热门榜单/平台热榜默认关闭，
+     * 厂牌默认开启（不在本集合）；电影/电视剧榜单与热门榜单口径接近也默认隐藏，
      * 都可在编辑布局/首页与展示里打开；热门动漫/热播综艺默认显示。
      * 只影响无存档/新补入的栏目，已有存档的显隐不冲掉。
      */
@@ -381,7 +390,7 @@ object HomeSettings {
         SECTION_TMDB_ANIME_FILTER,
         SECTION_TMDB_MOVIE_CHART,
         SECTION_TMDB_TV_CHART,
-    ) + HomeExtraSection.entries.map { it.key }
+    ) + defaultHiddenExtraSections.map { it.key }
 
     /**
      * 视图样式是否适用于该栏目：全部分类/播出平台/热门榜单/厂牌/平台热榜
@@ -396,9 +405,83 @@ object HomeSettings {
     /** 编辑布局保存/恢复后递增，首页据此重读分区顺序。 */
     val homeLayoutVersionFlow: StateFlow<Int> = mutableHomeLayoutVersion
 
+    private fun homeLayoutSourceHash(sourceKey: String): String =
+        sourceKey.ifBlank { "default" }.hashCode().toUInt().toString(16)
+
     private fun homeLayoutKey(sourceKey: String): String =
-        KVKeys.HOME_LAYOUT_SECTIONS_PREFIX +
-            (sourceKey.ifBlank { "default" }.hashCode().toUInt().toString(16))
+        KVKeys.HOME_LAYOUT_SECTIONS_PREFIX + homeLayoutSourceHash(sourceKey)
+
+    private fun homeLayoutDispersedKey(sourceKey: String): String =
+        KVKeys.HOME_LAYOUT_DISPERSED_PREFIX + homeLayoutSourceHash(sourceKey)
+
+    private fun encodeHomeLayoutSections(sections: List<HomeLayoutSection>): String =
+        sections.joinToString("\n") { section ->
+            listOf(
+                escapeLayoutField(section.id),
+                if (section.hidden) "1" else "0",
+                escapeLayoutField(section.name),
+                section.viewStyle?.let { cardViewStyleKey(it) }.orEmpty(),
+                if (section.showTitle) "1" else "0",
+                if (section.showYear) "1" else "0",
+                cardSizeKey(section.cardSize),
+            ).joinToString("\t")
+        }
+
+    /**
+     * 把连排的添加四分区拆开间隔：非添加栏目相对顺序、改名、显隐、风格全保留，
+     * 每个添加栏目插到它在默认顺序里的前一个非添加栏目之后
+     * （播出平台在热播剧集后、热门榜单在热门动漫后、厂牌在热播综艺后、
+     * 平台热榜在热门电影后）；锚点不在存档里时按默认位置比例插入，
+     * 并避开与另一个添加栏目相邻。
+     */
+    private fun disperseExtraSections(
+        stored: List<HomeLayoutSection>,
+        defaults: List<Pair<String, String>>,
+    ): List<HomeLayoutSection> {
+        val extraIds = HomeExtraSection.entries.map { it.key }.toSet()
+        val defaultIds = defaults.map { it.first }
+        // 按默认相对顺序（播出平台→热门榜单→厂牌→平台热榜）逐个插入
+        val extras = stored.filter { it.id in extraIds }
+            .sortedBy { section ->
+                defaultIds.indexOf(section.id).let { if (it < 0) Int.MAX_VALUE else it }
+            }
+        val result = stored.filterNot { it.id in extraIds }.toMutableList()
+        var lastInsertedIndex = -10
+        extras.forEach { extra ->
+            val anchor = defaultIds.takeWhile { it != extra.id }
+                .lastOrNull { it !in extraIds }
+            val anchorIndex = result.indexOfFirst { it.id == anchor }
+            var insertAt = if (anchorIndex >= 0) {
+                anchorIndex + 1
+            } else {
+                val defaultIndex = defaultIds.indexOf(extra.id)
+                if (defaultIndex < 0 || defaultIds.isEmpty()) {
+                    result.size
+                } else {
+                    result.size * (defaultIndex + 1) / (defaultIds.size + 1)
+                }
+            }
+            // 与上一个添加栏目至少隔一个栏目，相对顺序不乱
+            if (insertAt < lastInsertedIndex + 2) insertAt = lastInsertedIndex + 2
+            // 不与已插入的添加栏目相邻：前后是添加栏目就越过它找间隔位
+            while (insertAt < result.size && result[insertAt].id in extraIds) {
+                insertAt += 1
+            }
+            if (insertAt > 0 && insertAt <= result.size &&
+                result[insertAt - 1].id in extraIds &&
+                insertAt < result.size
+            ) {
+                insertAt += 1
+                while (insertAt < result.size && result[insertAt].id in extraIds) {
+                    insertAt += 1
+                }
+            }
+            val finalIndex = insertAt.coerceIn(0, result.size)
+            result.add(finalIndex, extra)
+            lastInsertedIndex = finalIndex
+        }
+        return result
+    }
 
     private fun escapeLayoutField(text: String): String = text
         .replace("\\", "\\\\")
@@ -439,10 +522,15 @@ object HomeSettings {
     ): List<HomeLayoutSection> {
         val storedRaw = KV.get(homeLayoutKey(sourceKey), "")
         if (storedRaw.isBlank()) {
+            // 无存档默认顺序已拆开间隔，标记迁移已检查；
+            // 之后手动保存的布局（含手动排在一起）不再被迁移改动
+            if (KV.get(homeLayoutDispersedKey(sourceKey), "") != "1") {
+                KV.put(homeLayoutDispersedKey(sourceKey), "1")
+            }
             // 无存档按 defaults 的默认顺序排：四分区在 defaults 里已拆开间隔放，
             // 不再整块插到第一个四分区位置连着排；四分区彼此相对顺序沿用旧
             // 「首页分区顺序」设置，依次填进 defaults 给四分区留的间隔位置，
-            // 显隐沿用旧设置（从未存过则四分区默认关闭）。
+            // 显隐沿用旧设置（从未存过则三分区默认关闭、厂牌默认开启）。
             val extraOrder = homeExtraSectionOrder
             val extraHidden = homeExtraSectionHidden
             val extraIds = HomeExtraSection.entries.map { it.key }.toSet()
@@ -486,11 +574,35 @@ object HomeSettings {
                 cardSize = cardSizeFromKey(parts.getOrNull(6).orEmpty()),
             )
         }.distinctBy { it.id }
+        // 一次性连排迁移：旧默认把添加的四分区连着排（存档里三个以上相邻），
+        // 升级后第一次读存档时拆开间隔排并落盘，改名/显隐/风格/其他栏目顺序保留。
+        // 只做一次并打标记；手动保存过的布局在 saveHomeLayoutSections 里打标记，
+        // 之后用户自己排在一起也不会再被拆。恢复默认走默认顺序，本身就是分散的。
+        var effectiveStored = stored
+        if (KV.get(homeLayoutDispersedKey(sourceKey), "") != "1") {
+            val extraIds = HomeExtraSection.entries.map { it.key }.toSet()
+            var run = 0
+            var maxRun = 0
+            stored.forEach { section ->
+                if (section.id in extraIds) {
+                    run += 1
+                    if (run > maxRun) maxRun = run
+                } else {
+                    run = 0
+                }
+            }
+            if (maxRun >= 3) {
+                effectiveStored = disperseExtraSections(stored, defaults)
+                // 落盘的是完整存档行（含 defaults 里没有的源站分区行），不丢行
+                KV.put(homeLayoutKey(sourceKey), encodeHomeLayoutSections(effectiveStored))
+            }
+            KV.put(homeLayoutDispersedKey(sourceKey), "1")
+        }
         val defaultIds = defaults.map { it.first }.toSet()
         val kept = if (keepUnknownStored) {
-            stored
+            effectiveStored
         } else {
-            stored.filter { it.id in defaultIds }
+            effectiveStored.filter { it.id in defaultIds }
         }
         val keptIds = kept.map { it.id }.toSet()
         // 新分区按其默认下标插入，避免一律堆到末尾打乱用户顺序；
@@ -512,23 +624,15 @@ object HomeSettings {
     }
 
     fun saveHomeLayoutSections(sourceKey: String, sections: List<HomeLayoutSection>) {
-        val raw = sections.joinToString("\n") { section ->
-            listOf(
-                escapeLayoutField(section.id),
-                if (section.hidden) "1" else "0",
-                escapeLayoutField(section.name),
-                section.viewStyle?.let { cardViewStyleKey(it) }.orEmpty(),
-                if (section.showTitle) "1" else "0",
-                if (section.showYear) "1" else "0",
-                cardSizeKey(section.cardSize),
-            ).joinToString("\t")
-        }
-        KV.put(homeLayoutKey(sourceKey), raw)
+        KV.put(homeLayoutKey(sourceKey), encodeHomeLayoutSections(sections))
+        // 手动保存 = 用户自己的排法（含恢复默认保存的分散顺序），连排迁移不再动它
+        KV.put(homeLayoutDispersedKey(sourceKey), "1")
         mutableHomeLayoutVersion.value += 1
     }
 
     fun resetHomeLayoutSections(sourceKey: String) {
         KV.put(homeLayoutKey(sourceKey), "")
+        KV.put(homeLayoutDispersedKey(sourceKey), "1")
         mutableHomeLayoutVersion.value += 1
     }
 
@@ -649,7 +753,7 @@ object HomeSettings {
 
     /**
      * 首页栏目筛选按钮显隐（…菜单→首页显示），默认显示。
-     * 口径：源站分区标题右侧「全部›」胶囊与 TMDB/平台/榜单栏目 › 入口；
+     * 口径：TMDB/平台/榜单栏目标题右侧 › 入口（源站分区/推荐已统一简单 › 箭头）；
      * 关掉只藏入口，栏目内容与点卡播放不变。
      */
     var showFilterButton: Boolean
