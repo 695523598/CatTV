@@ -320,7 +320,7 @@ private fun NativeBadge(
                         listOf(base.darken(0.28f), base2.darken(0.32f)),
                     ),
                 )
-                .border(1.5.dp, base.lighten(0.2f), shape)
+                .border(2.dp, base.lighten(0.2f), shape)
         }
         "gold" -> {
             // 典藏：本组色压暗打底 + 金字金边，不再整包一个黑金样
@@ -396,7 +396,7 @@ private fun NativeBadge(
                         text = "♛",
                         color = Color(0xFFFBBF24),
                         fontSize = (height.value * 0.34f * fontScale).sp,
-                        fontWeight = FontWeight.ExtraBold,
+                        fontWeight = FontWeight.Black,
                         modifier = Modifier.graphicsLayer {
                             rotationZ = -14f
                             translationY = -height.value * 0.10f
@@ -413,12 +413,12 @@ private fun NativeBadge(
                             },
                         ) {
                             // 粗黑描边：四向错位垫底
-                            listOf(-2f to 0f, 2f to 0f, 0f to -2f, 0f to 2f).forEach { (dx, dy) ->
+                            listOf(-2.8f to 0f, 2.8f to 0f, 0f to -2.8f, 0f to 2.8f, -2f to -2f, 2f to -2f, -2f to 2f, 2f to 2f).forEach { (dx, dy) ->
                                 Text(
                                     text = ch.toString(),
                                     color = Color.Black.copy(alpha = 0.9f),
                                     fontSize = charSize,
-                                    fontWeight = FontWeight.ExtraBold,
+                                    fontWeight = FontWeight.Black,
                                     fontStyle = FontStyle.Italic,
                                     modifier = Modifier.graphicsLayer {
                                         translationX = dx
@@ -431,7 +431,7 @@ private fun NativeBadge(
                                 text = ch.toString(),
                                 color = palette[index % palette.size],
                                 fontSize = charSize,
-                                fontWeight = FontWeight.ExtraBold,
+                                fontWeight = FontWeight.Black,
                                 fontStyle = FontStyle.Italic,
                                 maxLines = 1,
                             )
@@ -443,7 +443,7 @@ private fun NativeBadge(
                         text = sub,
                         color = Color.White.copy(alpha = 0.92f),
                         fontSize = (height.value * 0.28f * fontScale).sp,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.Black,
                         style = TextStyle(
                             shadow = Shadow(Color.Black.copy(alpha = 0.8f), Offset(1f, 1f), 0f),
                         ),
@@ -499,7 +499,14 @@ private fun NativeBadge(
                 text = label,
                 color = textColor,
                 fontSize = labelSize,
-                fontWeight = FontWeight.ExtraBold,
+                // 镂空描边（neon）稍微粗体，涂鸦也粗体
+                fontWeight = if (rule.badgeStyle == "neon" ||
+                    rule.badgeStyle == "graffiti"
+                ) {
+                    FontWeight.Black
+                } else {
+                    FontWeight.ExtraBold
+                },
                 fontStyle = if (rule.badgeStyle == "graffiti") {
                     FontStyle.Italic
                 } else {
@@ -609,13 +616,13 @@ private fun WordmarkBadge(
                 if (isCodec) {
                     Text(
                         "⌜", color = accent, fontSize = subSize,
-                        fontWeight = FontWeight.ExtraBold, maxLines = 1,
+                        fontWeight = FontWeight.Black, maxLines = 1,
                     )
                 }
                 Text(
                     text = label,
                     fontSize = mainSize,
-                    fontWeight = FontWeight.ExtraBold,
+                    fontWeight = FontWeight.Black,
                     fontStyle = if (label.all { it.code < 128 }) {
                         FontStyle.Italic
                     } else {
@@ -625,14 +632,14 @@ private fun WordmarkBadge(
                         brush = Brush.horizontalGradient(
                             listOf(Color.White, accent.lighten(0.45f), Color.White),
                         ),
-                        shadow = Shadow(Color.Black.copy(alpha = 0.75f), Offset(0f, 1.5f), 3f),
+                        shadow = Shadow(Color.Black.copy(alpha = 0.85f), Offset(0f, 1.5f), 3.5f),
                     ),
                     maxLines = 1,
                 )
                 if (isCodec) {
                     Text(
                         "⌟", color = accent2, fontSize = subSize,
-                        fontWeight = FontWeight.ExtraBold, maxLines = 1,
+                        fontWeight = FontWeight.Black, maxLines = 1,
                     )
                 }
             }
@@ -660,14 +667,14 @@ private fun WordmarkBadge(
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         Box(
-                            Modifier.width(8.dp).height(1.5.dp)
+                            Modifier.width(8.dp).height(2.dp)
                                 .background(accent.copy(alpha = 0.9f)),
                         )
                         Text(
                             text = effectiveSub,
                             color = accent2,
                             fontSize = subSize,
-                            fontWeight = FontWeight.ExtraBold,
+                            fontWeight = FontWeight.Black,
                             style = TextStyle(
                                 shadow = Shadow(
                                     Color.Black.copy(alpha = 0.7f), Offset(0f, 1f), 2f,
@@ -676,7 +683,7 @@ private fun WordmarkBadge(
                             maxLines = 1,
                         )
                         Box(
-                            Modifier.width(8.dp).height(1.5.dp)
+                            Modifier.width(8.dp).height(2.dp)
                                 .background(accent2.copy(alpha = 0.9f)),
                         )
                     }
@@ -686,7 +693,7 @@ private fun WordmarkBadge(
                     Box(
                         Modifier
                             .width(height * 1.1f)
-                            .height(2.5.dp)
+                            .height(3.dp)
                             .clip(RoundedCornerShape(1.dp))
                             .background(Brush.horizontalGradient(listOf(accent, accent2))),
                     )
