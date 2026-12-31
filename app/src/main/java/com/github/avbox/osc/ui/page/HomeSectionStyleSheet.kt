@@ -55,7 +55,7 @@ import kotlinx.coroutines.launch
 /**
  * 栏目独立换风格两步弹层（照模板）：
  * 第一步「选择视图」：顶部胶囊（宽幕选映/电影手记/拱窗海报/双排剧照快捷定位）+
- * 分组样式卡（横向 16:9 / 竖向 2:3 / 宽幕 / 手记 / 拱窗 / 双排，其余 22 种
+ * 分组样式卡（横向 16:9 / 竖向 2:3 / 宽幕 / 手记 / 拱窗 / 双排，其余 24 种
  * 归入横向/竖向组），每种带真实海报预览（复用设置页 CardStyleGroupCard 与
  * CardPreviewSamples 样本池），选中描边；另有「跟随全局样式」清掉栏目独立风格。
  * 第二步「选择数据源」：顶部该视图真实海报预览、显示标题/年份开关、小中大、
@@ -101,13 +101,15 @@ private data class SectionStyleGroup(
     val styles: List<HomeSettings.CardViewStyle>,
 )
 
-// 28 种分组：六类主推各成组（横向/竖向/宽幕/手记/拱窗/双排），
-// 其余 22 种按横竖归入横向/竖向组，不丢样式
+// 30 种分组：六类主推各成组（横向/竖向/宽幕/手记/拱窗/双排），
+// 其余 24 种按横竖归入横向/竖向组，不丢样式
 private val SectionStyleGroups = listOf(
     SectionStyleGroup(
         "横向卡片 16:9",
         listOf(
             HomeSettings.CardViewStyle.Horizontal,
+            HomeSettings.CardViewStyle.SideInfo,
+            HomeSettings.CardViewStyle.Summary,
             HomeSettings.CardViewStyle.BigHorizontal,
             HomeSettings.CardViewStyle.SlantDuo,
             HomeSettings.CardViewStyle.TicketStub,

@@ -243,7 +243,7 @@ internal fun RatingBadgeIcon(kind: HomeSettings.RatingBadgeKind) {
         style.circle -> Box(
             modifier = Modifier
                 .size(metrics.height)
-                .gradientBadge(style.badgeColor, metrics, circle = true),
+                .gradientBadge(style.badgeColor, metrics, circle = true, end = style.endColor),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -257,7 +257,7 @@ internal fun RatingBadgeIcon(kind: HomeSettings.RatingBadgeKind) {
         else -> Box(
             modifier = Modifier
                 .height(metrics.height)
-                .gradientBadge(style.badgeColor, metrics)
+                .gradientBadge(style.badgeColor, metrics, end = style.endColor)
                 .padding(horizontal = metrics.labelPadding),
             contentAlignment = Alignment.Center,
         ) {
@@ -276,28 +276,49 @@ internal fun RatingBadgeIcon(kind: HomeSettings.RatingBadgeKind) {
  * 渐变质感：同色系上亮下深 + 顶部细高光边，仿参考截图标签块的细腻渐变。
  * 只换底色画法，尺寸/对齐/缩放逻辑不变。
  */
-private fun gradientBrush(base: Color): Brush = Brush.verticalGradient(
+private fun gradientBrush(base: Color, end: Color = base): Brush = Brush.linearGradient(
     colorStops = arrayOf(
-        0f to lerp(base, Color.White, 0.28f),
-        0.45f to base,
-        1f to lerp(base, Color.Black, 0.18f),
+        0f to lerp(base, Color.White, 0.5f),
+        0.3f to lerp(base, Color.White, 0.16f),
+        0.52f to base.copy(alpha = 0.94f),
+        1f to lerp(end, Color.Black, 0.16f),
     ),
+    start = Offset(0f, 0f),
+    end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY),
 )
 
 /** 标签块修饰：轻阴影 + 圆角裁切 + 渐变底 + 顶部高光细边。 */
-private fun Modifier.gradientBadge(base: Color, metrics: BadgeMetrics, circle: Boolean = false): Modifier {
+private fun Modifier.gradientBadge(
+    base: Color,
+    metrics: BadgeMetrics,
+    circle: Boolean = false,
+    end: Color = base,
+): Modifier {
     val shape = if (circle) CircleShape else RoundedCornerShape(metrics.corner)
     return this
         .shadow(elevation = metrics.shadowElevation, shape = shape, clip = false)
         .clip(shape)
-        .background(gradientBrush(base))
+        .background(gradientBrush(base, end))
+        // 玻璃高光：上半截一道斜向白色反光带，压在渐变底上
+        .background(
+            Brush.linearGradient(
+                colorStops = arrayOf(
+                    0f to Color.White.copy(alpha = 0.34f),
+                    0.42f to Color.White.copy(alpha = 0.1f),
+                    0.55f to Color.Transparent,
+                    1f to Color.Transparent,
+                ),
+                start = Offset(0f, 0f),
+                end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY),
+            ),
+        )
         .border(
             width = metrics.highlightWidth,
             brush = Brush.verticalGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = 0.55f),
-                    Color.White.copy(alpha = 0.08f),
-                    Color.Black.copy(alpha = 0.12f),
+                    Color.White.copy(alpha = 0.7f),
+                    Color.White.copy(alpha = 0.14f),
+                    Color.Black.copy(alpha = 0.14f),
                 ),
             ),
             shape = shape,
@@ -585,14 +606,20 @@ private class RatingBadgeStyle(
     val labelColor: Color,
     val circle: Boolean = false,
     val emoji: Boolean = false,
+    // 渐变尾色（双色渐变用，如 TMDB 青→绿、Trakt 紫→粉），默认同色
+    val endColor: Color = badgeColor,
 )
 
 /** 品牌色块：同色系上下渐变底 + 对比色字，和参考截图一致。 */
 private fun ratingBadgeStyle(label: String): RatingBadgeStyle = when (label) {
     "IMDb" -> RatingBadgeStyle("IMDb", Color(0xFFF5C518), Color.Black)
-    "TMDB" -> RatingBadgeStyle("TMDB", Color(0xFF01B4E4), Color.Black)
+    "TMDB" -> RatingBadgeStyle(
+        "TMDB", Color(0xFF01B4E4), Color.Black, endColor = Color(0xFF90CEA1),
+    )
     "豆瓣" -> RatingBadgeStyle("豆", Color(0xFF00B51D), Color.White)
-    "Trakt" -> RatingBadgeStyle("✓", Color(0xFF9B4DCA), Color.White, circle = true)
+    "Trakt" -> RatingBadgeStyle(
+        "✓", Color(0xFF7B2FF7), Color.White, circle = true, endColor = Color(0xFFF107A3),
+    )
     "烂番茄" -> RatingBadgeStyle("🍅", Color.Transparent, Color.White, emoji = true)
     "爆米花" -> RatingBadgeStyle("🍿", Color.Transparent, Color.White, emoji = true)
     "MC" -> RatingBadgeStyle("MC", Color(0xFF66CC33), Color.White)
@@ -623,7 +650,7 @@ private fun SolidRatingBadge(badge: MdbListApi.Rating, metrics: BadgeMetrics) {
             style.circle -> Box(
                 modifier = Modifier
                     .size(metrics.height)
-                    .gradientBadge(style.badgeColor, metrics, circle = true),
+                    .gradientBadge(style.badgeColor, metrics, circle = true, end = style.endColor),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -638,7 +665,7 @@ private fun SolidRatingBadge(badge: MdbListApi.Rating, metrics: BadgeMetrics) {
             else -> Box(
                 modifier = Modifier
                     .height(metrics.height)
-                    .gradientBadge(style.badgeColor, metrics)
+                    .gradientBadge(style.badgeColor, metrics, end = style.endColor)
                     .padding(horizontal = metrics.labelPadding),
                 contentAlignment = Alignment.Center,
             ) {

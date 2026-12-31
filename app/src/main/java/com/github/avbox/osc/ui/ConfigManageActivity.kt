@@ -57,6 +57,56 @@ class ConfigManageActivity : BaseActivity() {
             }
         }
 
+    private var batchImportCallback: ((name: String, api: String, ok: Boolean) -> Unit)? = null
+    private var batchImportDone: (() -> Unit)? = null
+
+    private val batchLocalConfigLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            val callback = batchImportCallback
+            val done = batchImportDone
+            batchImportCallback = null
+            batchImportDone = null
+            if (callback == null || uris.isNullOrEmpty()) {
+                done?.invoke()
+                return@registerForActivityResult
+            }
+            importBatchSequentially(uris, 0, callback, done)
+        }
+
+    /** 批量导入多个 .py/.js 文件，逐个回调成功/失败，互不影响。 */
+    fun launchBatchLocalConfig(
+        onResult: (name: String, api: String, ok: Boolean) -> Unit,
+        onDone: () -> Unit,
+    ) {
+        batchImportCallback = onResult
+        batchImportDone = onDone
+        batchLocalConfigLauncher.launch(arrayOf("*/*"))
+    }
+
+    private fun importBatchSequentially(
+        uris: List<Uri>,
+        index: Int,
+        callback: (name: String, api: String, ok: Boolean) -> Unit,
+        done: (() -> Unit)?,
+    ) {
+        if (index >= uris.size) {
+            done?.invoke()
+            return
+        }
+        importLocalSource(
+            this,
+            uris[index],
+            onImported = { name, api ->
+                callback(name, api, true)
+                importBatchSequentially(uris, index + 1, callback, done)
+            },
+            onFailed = {
+                callback("", "", false)
+                importBatchSequentially(uris, index + 1, callback, done)
+            },
+        )
+    }
+
     private val sourceTreeLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             handleLocalSourceTreeResult(this, uri)

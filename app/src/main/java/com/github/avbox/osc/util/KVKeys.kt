@@ -154,6 +154,10 @@ object KVKeys {
     const val SOURCE_NAME_CACHE = "source_name_cache"
     const val SUBSCRIBE_LIST = "subscribe_list"
     const val LIVE_SUBSCRIBE_LIST = "live_subscribe_list"
+    const val SOURCE_SETS = "source_sets"
+    const val SOURCE_SET_ACTIVE = "source_set_active"
+    const val SOURCE_SET_MEMBERS = "source_set_members"
+    const val SOURCE_SET_DISABLED = "source_set_disabled"
     const val THEME_SOURCE = "theme_source"
     const val THEME_MODE = "theme_mode"
     const val THEME_SEED = "theme_seed"
@@ -216,8 +220,6 @@ object KVKeys {
     const val PLAY_BACKGROUND_PLAY = "play_background_play"
     const val APP_ICON_ALIAS = "app_icon_alias"
     const val APP_ICON_CUSTOM = "app_icon_custom"
-    const val WALLPAPER_BLUR_DP = "wallpaper_blur_dp"
-    const val WALLPAPER_DIM_PCT = "wallpaper_dim_pct"
     // 字幕与音轨（第五组）：字幕位置偏移百分比 -50..50（5 一档，0 居中/默认位置）、
     // AAC 优先（与旧 play_prefer_aac 双写，见 PlaybackSettingsState）、字幕画面调节
     // （字号缩放百分比/文字颜色 ARGB/描边开关与粗细/背景透明度百分比/延迟毫秒）。

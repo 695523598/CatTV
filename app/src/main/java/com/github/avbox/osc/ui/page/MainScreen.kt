@@ -56,7 +56,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableFloatStateOf
@@ -90,9 +89,6 @@ import com.github.avbox.osc.R
 import com.github.avbox.osc.server.ControlManager
 import com.github.avbox.osc.ui.LivePlayActivity
 import com.github.avbox.osc.ui.SearchActivity
-import com.github.avbox.osc.ui.components.AppWallpaper
-import com.github.avbox.osc.ui.components.LocalWallpaperActive
-import com.github.avbox.osc.util.WallpaperState
 import com.github.avbox.osc.ui.components.LocalTopBarGlassPauseRecording
 import com.github.avbox.osc.ui.components.LocalSheetHost
 import com.github.avbox.osc.ui.components.SheetHost
@@ -139,7 +135,7 @@ private fun NavEntry.toTab(): AppTab? = when (this) {
 @Composable
 private fun SearchCircleButton(sizeDp: Int, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    // 与导航栏同色：自定义栏色时搜索圆按钮跟随，图标按深浅适配。
+    // 与导航栏同色：跟随主题，自选栏色时搜索圆按钮跟随自选色，图标按深浅适配。
     val barColorArgb = NavCustomState.config.barColorArgb
     val containerColor = if (barColorArgb != 0) {
         Color(barColorArgb).copy(alpha = 0.92f)
@@ -184,7 +180,7 @@ private fun MainContent() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val navCustom = NavCustomState.config
-    // 自定义导航栏色（0 = 跟随主题）：实色栏/侧栏整色，图标文字按深浅适配。
+    // 导航栏跟随主题（0 = 跟随主题）；自选栏色时整色，图标文字按深浅适配。
     val navBarColor = if (navCustom.barColorArgb != 0) Color(navCustom.barColorArgb) else null
     val navOnBarColor = navBarColor?.let {
         if (NavCustomState.isLightBarColor(navCustom.barColorArgb)) Color.Black else Color.White
@@ -194,9 +190,9 @@ private fun MainContent() {
             selectedIconColor = navOnBarColor,
             selectedTextColorTopIconPosition = navOnBarColor,
             selectedTextColorStartIconPosition = navOnBarColor,
-            selectedIndicatorColor = navOnBarColor.copy(alpha = 0.18f),
-            unselectedIconColor = navOnBarColor.copy(alpha = 0.65f),
-            unselectedTextColor = navOnBarColor.copy(alpha = 0.65f),
+            selectedIndicatorColor = navOnBarColor.copy(alpha = 0.22f),
+            unselectedIconColor = navOnBarColor.copy(alpha = 0.75f),
+            unselectedTextColor = navOnBarColor.copy(alpha = 0.75f),
         )
     } else {
         ShortNavigationBarItemDefaults.colors()
@@ -205,9 +201,9 @@ private fun MainContent() {
         NavigationRailItemDefaults.colors(
             selectedIconColor = navOnBarColor,
             selectedTextColor = navOnBarColor,
-            indicatorColor = navOnBarColor.copy(alpha = 0.18f),
-            unselectedIconColor = navOnBarColor.copy(alpha = 0.65f),
-            unselectedTextColor = navOnBarColor.copy(alpha = 0.65f),
+            indicatorColor = navOnBarColor.copy(alpha = 0.22f),
+            unselectedIconColor = navOnBarColor.copy(alpha = 0.75f),
+            unselectedTextColor = navOnBarColor.copy(alpha = 0.75f),
         )
     } else {
         NavigationRailItemDefaults.colors()
@@ -288,18 +284,10 @@ private fun MainContent() {
         val index = pageTabs.indexOf(AppTab.STUDIO)
         if (index >= 0) selectTab(index) else studioOverlay = true
     }
-    // 应用壁纸：启动读一次，之后主题设置页改动经 StateFlow 即时生效
-    LaunchedEffect(Unit) { WallpaperState.refresh(context) }
-    val wallpaper by WallpaperState.config.collectAsStateWithLifecycle()
     val liquidGlassConfig = LiquidGlassState.config
     val liquidGlassEnabled = liquidGlassConfig.navbarEnabled &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    // 有壁纸时玻璃录制底色透明，折射的是壁纸而不是一块实色
-    val liquidBackdropBgColor = if (wallpaper.active) {
-        Color.Transparent
-    } else {
-        MaterialTheme.colorScheme.surfaceContainer
-    }
+    val liquidBackdropBgColor = MaterialTheme.colorScheme.surfaceContainer
     val liquidBackdropOnDraw: ContentDrawScope.() -> Unit =
         remember(liquidBackdropBgColor) {
             { drawRect(liquidBackdropBgColor); drawContent() }
@@ -420,18 +408,11 @@ private fun MainContent() {
     CompositionLocalProvider(
         LocalSheetHost provides sheetHost,
         LocalTopBarGlassPauseRecording provides pauseTopBarRecording,
-        LocalWallpaperActive provides wallpaper.active,
         LocalBarsVisible provides (navVisible || railMode),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // 壁纸垫最底层，各页容器色半透明罩在上面（见 AppTopBarScaffold）
-            AppWallpaper()
             Scaffold(
-                containerColor = if (wallpaper.active) {
-                    Color.Transparent
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainer
-                },
+                containerColor = MaterialTheme.colorScheme.surfaceContainer,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 bottomBar = {
                     if (surfaceNavVisible && !railMode) {
@@ -449,11 +430,7 @@ private fun MainContent() {
                         ShortNavigationBar(
                             modifier = Modifier.weight(1f),
                             containerColor = navBarColor?.copy(alpha = 0.92f)
-                                ?: if (wallpaper.active) {
-                                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHigh
-                                },
+                                ?: MaterialTheme.colorScheme.surfaceContainerHigh,
                         ) {
                             navCustom.entries.forEach { entry ->
                                 if (entry == NavEntry.LIVE) {

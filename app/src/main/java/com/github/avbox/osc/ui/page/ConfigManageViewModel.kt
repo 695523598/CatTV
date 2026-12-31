@@ -33,6 +33,12 @@ import kotlinx.coroutines.launch
 
 data class SubscribeSource(val name: String, val url: String)
 
+data class SourceSet(val id: String, val name: String)
+
+data class BatchImportResult(val name: String, val url: String, val ok: Boolean, val message: String)
+
+internal const val DEFAULT_SOURCE_SET_ID = "default"
+
 data class PendingSwitch(val item: SubscribeSource, val vod: Boolean)
 
 enum class ConfigMode { Vod, Tmdb, Live }
@@ -100,14 +106,78 @@ internal fun parseSubscribe(value: String): SubscribeSource {
 
 internal const val SUBSCRIBE_SPLIT = "\t"
 
-internal fun vodSubscribes(): List<SubscribeSource> =
-    KV.get(KVKeys.SUBSCRIBE_LIST, ArrayList<String>()).map { parseSubscribe(it) }
+internal fun loadSourceSets(): List<SourceSet> =
+    KV.get(KVKeys.SOURCE_SETS, ArrayList<String>()).mapNotNull { entry ->
+        val index = entry.indexOf(SUBSCRIBE_SPLIT)
+        if (index <= 0) null else SourceSet(entry.substring(0, index), entry.substring(index + 1))
+    }
+
+internal fun activeSourceSetId(): String =
+    KV.get(KVKeys.SOURCE_SET_ACTIVE, DEFAULT_SOURCE_SET_ID).ifEmpty { DEFAULT_SOURCE_SET_ID }
+
+internal fun sourceSetMemberUrls(setId: String): List<String> =
+    KV.get(KVKeys.SOURCE_SET_MEMBERS, ArrayList<String>())
+        .filter { it.startsWith(setId + SUBSCRIBE_SPLIT) }
+        .map { it.substring(setId.length + SUBSCRIBE_SPLIT.length) }
+
+internal fun sourceSetDisabledUrls(setId: String): Set<String> =
+    KV.get(KVKeys.SOURCE_SET_DISABLED, ArrayList<String>())
+        .filter { it.startsWith(setId + SUBSCRIBE_SPLIT) }
+        .map { it.substring(setId.length + SUBSCRIBE_SPLIT.length) }
+        .toSet()
+
+/** 旧数据自动归入默认套装；无成员关系的站源补进默认套装。 */
+internal fun ensureSourceSets(defaultName: String) {
+    var sets = loadSourceSets()
+    if (sets.none { it.id == DEFAULT_SOURCE_SET_ID }) {
+        sets = listOf(SourceSet(DEFAULT_SOURCE_SET_ID, defaultName)) + sets
+        KV.put(KVKeys.SOURCE_SETS, ArrayList(sets.map { it.id + SUBSCRIBE_SPLIT + it.name }))
+    }
+    if (sets.none { it.id == activeSourceSetId() }) {
+        KV.put(KVKeys.SOURCE_SET_ACTIVE, DEFAULT_SOURCE_SET_ID)
+    }
+    val members = ArrayList(KV.get(KVKeys.SOURCE_SET_MEMBERS, ArrayList<String>()))
+    val knownUrls = members.map { it.substringAfter(SUBSCRIBE_SPLIT) }.toSet()
+    var changed = false
+    KV.get(KVKeys.SUBSCRIBE_LIST, ArrayList<String>()).forEach { value ->
+        val url = parseSubscribe(value).url
+        if (url.isNotEmpty() && url !in knownUrls) {
+            members.add(DEFAULT_SOURCE_SET_ID + SUBSCRIBE_SPLIT + url)
+            changed = true
+        }
+    }
+    if (changed) KV.put(KVKeys.SOURCE_SET_MEMBERS, members)
+}
+
+/** 当前套装内的点播接口（按套装顺序，含已停用的，页面开关用）。 */
+internal fun filteredVodSubscribeValues(): List<String> {
+    val all = KV.get(KVKeys.SUBSCRIBE_LIST, ArrayList<String>()).toList()
+    if (loadSourceSets().isEmpty()) return all
+    val byUrl = all.associateBy { parseSubscribe(it).url }
+    return sourceSetMemberUrls(activeSourceSetId()).mapNotNull { byUrl[it] }
+}
+
+internal fun vodSubscribes(): List<SubscribeSource> {
+    val all = KV.get(KVKeys.SUBSCRIBE_LIST, ArrayList<String>()).map { parseSubscribe(it) }
+    if (loadSourceSets().isEmpty()) return all
+    val disabled = sourceSetDisabledUrls(activeSourceSetId())
+    val byUrl = all.associateBy { it.url }
+    return sourceSetMemberUrls(activeSourceSetId())
+        .filter { it !in disabled }
+        .mapNotNull { byUrl[it] }
+}
 
 class ConfigManageViewModel(
     private val tmdbClientFactory: () -> TmdbApi.TmdbClient,
 ) : ViewModel() {
 
-    private val _vodItems = MutableStateFlow(loadSubscribes(SubscribeMode.Vod))
+    private val _sourceSets = MutableStateFlow<List<SourceSet>>(emptyList())
+    val sourceSets = _sourceSets.asStateFlow()
+    private val _activeSetId = MutableStateFlow(DEFAULT_SOURCE_SET_ID)
+    val activeSetId = _activeSetId.asStateFlow()
+    private val _setDisabledUrls = MutableStateFlow<Set<String>>(emptySet())
+    val setDisabledUrls = _setDisabledUrls.asStateFlow()
+    private val _vodItems = MutableStateFlow<List<String>>(emptyList())
     val vodItems = _vodItems.asStateFlow()
     private val _liveItems = MutableStateFlow(loadSubscribes(SubscribeMode.Live))
     val liveItems = _liveItems.asStateFlow()
@@ -143,6 +213,8 @@ class ConfigManageViewModel(
     private val copyCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     init {
+        ensureSourceSets(str(R.string.config_source_set_default).ifEmpty { "默认套装" })
+        refreshSets()
         viewModelScope.launch {
             ApiLineSignal.version.collect { refreshActiveSnapshot() }
         }
@@ -425,14 +497,22 @@ class ConfigManageViewModel(
 
     fun deleteSelected(mode: SubscribeMode) {
         val vod = mode == SubscribeMode.Vod
-        val items = if (vod) _vodItems.value else _liveItems.value
+        val items = if (vod) loadSubscribes(SubscribeMode.Vod) else _liveItems.value
         val target = _selected.value.filterNot { isInUse(parseSubscribe(it).url, vod) }
         if (target.size != _selected.value.size) {
             _toastEvent.value = str(R.string.toast_source_in_use)
         }
-        val remaining = items.filterNot { it in target }
+        val targetUrls = target.map { parseSubscribe(it).url }
+        // 点播删除只移出当前套装；在其他套装里还有的站源本体保留
+        val otherSetUrls = if (vod) {
+            loadSourceSets().filterNot { it.id == activeSourceSetId() }
+                .flatMap { sourceSetMemberUrls(it.id) }.toSet()
+        } else {
+            emptySet()
+        }
+        val removedUrls = if (vod) targetUrls.filter { it !in otherSetUrls } else targetUrls
+        val remaining = items.filterNot { parseSubscribe(it).url in removedUrls }
         KV.put(subscribeKeyOf(mode), ArrayList(remaining))
-        val removedUrls = target.map { parseSubscribe(it).url }
         BootGuard.forgetSources(removedUrls)
         _disabledUrls.value = _disabledUrls.value - removedUrls
         val copyUrls = removedUrls.filterNot {
@@ -442,7 +522,8 @@ class ConfigManageViewModel(
             copyCleanupScope.launch { copyUrls.forEach { removeLocalCopy(it) } }
         }
         if (vod) {
-            _vodItems.value = remaining
+            removeSetMemberships(activeSourceSetId(), targetUrls)
+            refreshSets()
             if (remaining.isEmpty()) {
                 ApiConfig.get().clearVodConfig()
                 _activeUrl.value = ""
@@ -462,17 +543,222 @@ class ConfigManageViewModel(
     fun commitAdd(vod: Boolean, name: String, url: String) {
         val mode = if (vod) SubscribeMode.Vod else SubscribeMode.Live
         val newItems = saveSubscribe(mode, name, url)
-        if (vod) _vodItems.value = newItems else _liveItems.value = newItems
-        if (newItems.size == 1) {
-            val item = parseSubscribe(newItems.first())
-            if (vod) switchToVod(item) else switchToLive(item)
+        if (vod) {
+            addToActiveSet(url)
+            refreshSets()
+            if (_vodItems.value.size == 1) switchToVod(parseSubscribe(_vodItems.value.first()))
+        } else {
+            _liveItems.value = newItems
+            if (newItems.size == 1) switchToLive(parseSubscribe(newItems.first()))
         }
     }
 
     fun addLocalSource(name: String, url: String): Boolean {
         val existed = loadSubscribes(SubscribeMode.Vod).any { parseSubscribe(it).url == url }
-        _vodItems.value = saveSubscribe(SubscribeMode.Vod, name, url)
+        saveSubscribe(SubscribeMode.Vod, name, url)
+        addToActiveSet(url)
+        refreshSets()
         return existed
+    }
+
+    // ---- 多套自定义站源 ----
+
+    private fun refreshSets() {
+        _sourceSets.value = loadSourceSets()
+        _activeSetId.value = activeSourceSetId()
+        _setDisabledUrls.value = sourceSetDisabledUrls(_activeSetId.value)
+        _vodItems.value = filteredVodSubscribeValues()
+    }
+
+    private fun addToActiveSet(url: String) {
+        val setId = activeSourceSetId()
+        val members = ArrayList(KV.get(KVKeys.SOURCE_SET_MEMBERS, ArrayList<String>()))
+        val entry = setId + SUBSCRIBE_SPLIT + url
+        if (entry !in members) {
+            members.add(entry)
+            KV.put(KVKeys.SOURCE_SET_MEMBERS, members)
+        }
+        val disabled = ArrayList(KV.get(KVKeys.SOURCE_SET_DISABLED, ArrayList<String>()))
+        if (disabled.remove(entry)) KV.put(KVKeys.SOURCE_SET_DISABLED, disabled)
+    }
+
+    private fun removeSetMemberships(setId: String, urls: List<String>) {
+        if (urls.isEmpty()) return
+        val prefix = setId + SUBSCRIBE_SPLIT
+        val members = KV.get(KVKeys.SOURCE_SET_MEMBERS, ArrayList<String>())
+            .filterNot { it.startsWith(prefix) && it.substringAfter(SUBSCRIBE_SPLIT) in urls }
+        KV.put(KVKeys.SOURCE_SET_MEMBERS, ArrayList(members))
+        val disabled = KV.get(KVKeys.SOURCE_SET_DISABLED, ArrayList<String>())
+            .filterNot { it.startsWith(prefix) && it.substringAfter(SUBSCRIBE_SPLIT) in urls }
+        KV.put(KVKeys.SOURCE_SET_DISABLED, ArrayList(disabled))
+    }
+
+    fun createSourceSet(name: String) {
+        val sets = loadSourceSets()
+        val cleanName = sanitizeConfigText(name).ifEmpty {
+            str(R.string.config_source_set_numbered, sets.size + 1)
+        }
+        val id = "set_" + System.currentTimeMillis()
+        KV.put(
+            KVKeys.SOURCE_SETS,
+            ArrayList((sets + SourceSet(id, cleanName)).map { it.id + SUBSCRIBE_SPLIT + it.name }),
+        )
+        switchSourceSet(id)
+    }
+
+    fun renameSourceSet(id: String, name: String) {
+        val cleanName = sanitizeConfigText(name)
+        if (cleanName.isEmpty()) return
+        val sets = loadSourceSets().map { if (it.id == id) it.copy(name = cleanName) else it }
+        KV.put(KVKeys.SOURCE_SETS, ArrayList(sets.map { it.id + SUBSCRIBE_SPLIT + it.name }))
+        refreshSets()
+    }
+
+    fun deleteSourceSet(id: String) {
+        if (id == DEFAULT_SOURCE_SET_ID || id == activeSourceSetId()) {
+            _toastEvent.value = str(R.string.config_source_set_delete_denied)
+            return
+        }
+        val sets = loadSourceSets().filterNot { it.id == id }
+        KV.put(KVKeys.SOURCE_SETS, ArrayList(sets.map { it.id + SUBSCRIBE_SPLIT + it.name }))
+        val memberUrls = sourceSetMemberUrls(id)
+        val otherUrls = sets.flatMap { sourceSetMemberUrls(it.id) }.toSet()
+        val exclusive = memberUrls.filter { it !in otherUrls && it != _activeUrl.value }
+        val remaining = loadSubscribes(SubscribeMode.Vod)
+            .filterNot { parseSubscribe(it).url in exclusive }
+        KV.put(KVKeys.SUBSCRIBE_LIST, ArrayList(remaining))
+        removeSetMemberships(id, memberUrls)
+        BootGuard.forgetSources(exclusive)
+        _disabledUrls.value = _disabledUrls.value - exclusive.toSet()
+        val copyUrls = exclusive.filterNot {
+            activeInEitherMode(it) || referencedBySubscribes(it) || referencedByRepo(it)
+        }
+        if (copyUrls.isNotEmpty()) {
+            copyCleanupScope.launch { copyUrls.forEach { removeLocalCopy(it) } }
+        }
+        refreshSets()
+    }
+
+    fun switchSourceSet(id: String) {
+        if (loadSourceSets().none { it.id == id }) return
+        KV.put(KVKeys.SOURCE_SET_ACTIVE, id)
+        refreshSets()
+        val enabled = _vodItems.value
+            .map { parseSubscribe(it) }
+            .filter { it.url !in _setDisabledUrls.value }
+        when {
+            enabled.isEmpty() -> {
+                if (_activeUrl.value.isNotEmpty()) {
+                    ApiConfig.get().clearVodConfig()
+                    _activeUrl.value = ""
+                    AppBootstrap.retry()
+                }
+            }
+            enabled.none { it.url == _activeUrl.value } -> switchToVod(enabled.first())
+        }
+    }
+
+    fun toggleSetItemEnabled(url: String, enabled: Boolean) {
+        val entry = activeSourceSetId() + SUBSCRIBE_SPLIT + url
+        val disabled = ArrayList(KV.get(KVKeys.SOURCE_SET_DISABLED, ArrayList<String>()))
+        if (enabled) disabled.remove(entry) else if (entry !in disabled) disabled.add(entry)
+        KV.put(KVKeys.SOURCE_SET_DISABLED, disabled)
+        refreshSets()
+    }
+
+    fun moveSetItemUp(url: String) {
+        val setId = activeSourceSetId()
+        val members = ArrayList(KV.get(KVKeys.SOURCE_SET_MEMBERS, ArrayList<String>()))
+        val indices = members.indices.filter { members[it].startsWith(setId + SUBSCRIBE_SPLIT) }
+        val position = indices.indexOfFirst {
+            members[it].substring(setId.length + SUBSCRIBE_SPLIT.length) == url
+        }
+        if (position <= 0) return
+        val a = indices[position]
+        val b = indices[position - 1]
+        val tmp = members[a]
+        members[a] = members[b]
+        members[b] = tmp
+        KV.put(KVKeys.SOURCE_SET_MEMBERS, members)
+        refreshSets()
+    }
+
+    /** 保存并使用：切到当前套装第一个启用的站源（当前已启用则保持）。 */
+    fun saveAndUseActiveSet(): Int {
+        val enabled = _vodItems.value
+            .map { parseSubscribe(it) }
+            .filter { it.url !in _setDisabledUrls.value }
+        if (enabled.isNotEmpty() && enabled.none { it.url == _activeUrl.value }) {
+            switchToVod(enabled.first())
+        }
+        return enabled.size
+    }
+
+    // ---- 批量导入 ----
+
+    fun batchImportOne(name: String, url: String): BatchImportResult {
+        val cleanUrl = sanitizeConfigText(url)
+        if (!isSupportedSourceUrl(cleanUrl)) {
+            return BatchImportResult(name, cleanUrl, false, str(R.string.config_batch_import_bad_url))
+        }
+        val existed = loadSubscribes(SubscribeMode.Vod).any { parseSubscribe(it).url == cleanUrl }
+        saveSubscribe(SubscribeMode.Vod, name.ifEmpty { deriveSourceName(cleanUrl) }, cleanUrl)
+        addToActiveSet(cleanUrl)
+        refreshSets()
+        if (_activeUrl.value.isEmpty()) {
+            switchToVod(parseSubscribe(_vodItems.value.firstOrNull { parseSubscribe(it).url == cleanUrl } ?: return BatchImportResult(name, cleanUrl, true, "")))
+        }
+        return BatchImportResult(
+            name.ifEmpty { deriveSourceName(cleanUrl) },
+            cleanUrl,
+            true,
+            str(if (existed) R.string.config_batch_import_existed else R.string.config_batch_import_ok),
+        )
+    }
+
+    fun batchImportText(text: String): List<BatchImportResult> {
+        val results = ArrayList<BatchImportResult>()
+        text.lines().forEach { rawLine ->
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) return@forEach
+            val parsed = parseBatchLine(line)
+            if (parsed == null) {
+                results.add(BatchImportResult(line, line, false, str(R.string.config_batch_import_bad_url)))
+            } else {
+                results.add(batchImportOne(parsed.name, parsed.url))
+            }
+        }
+        return results
+    }
+
+    private fun isSupportedSourceUrl(url: String): Boolean =
+        url.startsWith("http://") || url.startsWith("https://") ||
+            url.startsWith("clan://") || url.startsWith("file://")
+
+    private fun deriveSourceName(url: String): String {
+        val tail = url.substringBefore('?').substringBefore(';').trimEnd('/')
+            .substringAfterLast('/')
+        val base = tail.substringBeforeLast('.').ifEmpty { tail }
+        return base.ifEmpty { url.substringAfter("://").substringBefore('/') }
+    }
+
+    private fun parseBatchLine(line: String): SubscribeSource? {
+        val separators = listOf(SUBSCRIBE_SPLIT, "|", ",")
+        for (separator in separators) {
+            val index = line.indexOf(separator)
+            if (index > 0) {
+                val name = sanitizeConfigText(line.substring(0, index))
+                val url = sanitizeConfigText(line.substring(index + separator.length))
+                if (isSupportedSourceUrl(url)) return SubscribeSource(name, url)
+                val swappedName = sanitizeConfigText(line.substring(index + separator.length))
+                val swappedUrl = sanitizeConfigText(line.substring(0, index))
+                if (isSupportedSourceUrl(swappedUrl)) return SubscribeSource(swappedName, swappedUrl)
+            }
+        }
+        val parts = line.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val urlPart = parts.firstOrNull { isSupportedSourceUrl(it) } ?: return null
+        val name = parts.filter { it != urlPart }.joinToString(" ")
+        return SubscribeSource(name.ifEmpty { deriveSourceName(urlPart) }, urlPart)
     }
 
     fun commitEdit(vod: Boolean, target: SubscribeSource, name: String, url: String) {
@@ -481,7 +767,21 @@ class ConfigManageViewModel(
         val newValue = (name.ifEmpty { url }) + SUBSCRIBE_SPLIT + url
         val oldValue = _selected.value.firstOrNull { parseSubscribe(it).url == target.url }
         val updated = updateSubscribe(mode, target, name, url)
-        if (vod) _vodItems.value = updated else _liveItems.value = updated
+        if (vod) {
+            if (target.url != url) {
+                listOf(KVKeys.SOURCE_SET_MEMBERS, KVKeys.SOURCE_SET_DISABLED).forEach { key ->
+                    val entries = KV.get(key, ArrayList<String>()).map { entry ->
+                        val setId = entry.substringBefore(SUBSCRIBE_SPLIT)
+                        val entryUrl = entry.substringAfter(SUBSCRIBE_SPLIT)
+                        if (entryUrl == target.url) setId + SUBSCRIBE_SPLIT + url else entry
+                    }
+                    KV.put(key, ArrayList(entries.distinct()))
+                }
+            }
+            refreshSets()
+        } else {
+            _liveItems.value = updated
+        }
         if (oldValue != null) _selected.value = _selected.value - oldValue + newValue
         closeEdit()
         val item = parseSubscribe(newValue)

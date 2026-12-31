@@ -133,6 +133,10 @@ fun VodCard(
                 StarTrailCard(video, onClick, onLongClick, modifier, corner, titleLines, showBadge)
             HomeSettings.CardViewStyle.CloseUp ->
                 CloseUpCard(video, onClick, onLongClick, modifier, corner, titleLines, showBadge)
+            HomeSettings.CardViewStyle.SideInfo ->
+                SideInfoCard(video, onClick, onLongClick, modifier, corner, titleLines, showBadge)
+            HomeSettings.CardViewStyle.Summary ->
+                SummaryCard(video, onClick, onLongClick, modifier, corner, titleLines, showBadge)
             HomeSettings.CardViewStyle.Vertical ->
                 VerticalCard(
                     video, onClick, onLongClick, modifier, corner, titleLines, showBadge,
@@ -201,6 +205,137 @@ private fun videoMeta(video: Movie.Video): String = buildString {
     if (!video.area.isNullOrBlank()) {
         if (isNotEmpty()) append(" / ")
         append(video.area)
+    }
+}
+
+
+/** 侧边信息卡：左侧 2:3 海报，右侧标题/年份地区/备注信息，整卡底色。 */
+@Composable
+private fun SideInfoCard(
+    video: Movie.Video,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier,
+    corner: androidx.compose.ui.unit.Dp,
+    titleLines: Int,
+    showBadge: Boolean,
+) {
+    PressableCard(
+        onClick = onClick,
+        onLongClick = onLongClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(corner),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceContainer),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.34f)
+                    .aspectRatio(2f / 3f),
+            ) {
+                CardPoster(video)
+                if (showBadge) RatingBadge(video, Modifier.align(Alignment.TopEnd))
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    text = video.name ?: "",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = titleLines,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val meta = videoMeta(video)
+                if (meta.isNotEmpty()) {
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (!video.note.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = video.note.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 图文摘要：16:9 横版封面，下方标题/年份地区/备注信息区。 */
+@Composable
+private fun SummaryCard(
+    video: Movie.Video,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier,
+    corner: androidx.compose.ui.unit.Dp,
+    titleLines: Int,
+    showBadge: Boolean,
+) {
+    PressableCard(
+        onClick = onClick,
+        onLongClick = onLongClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(corner),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceContainer),
+        ) {
+            Box(modifier = Modifier.aspectRatio(16f / 9f)) {
+                CardPoster(video)
+                if (showBadge) RatingBadge(video, Modifier.align(Alignment.TopEnd))
+            }
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = video.name ?: "",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = titleLines,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val meta = listOf(videoMeta(video), video.note.orEmpty())
+                    .filter { it.isNotBlank() }
+                    .joinToString(" · ")
+                if (meta.isNotEmpty()) {
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
     }
 }
 

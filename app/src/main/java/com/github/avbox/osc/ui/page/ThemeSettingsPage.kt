@@ -63,6 +63,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -71,7 +74,6 @@ import com.github.avbox.osc.R
 import com.github.avbox.osc.ui.AppIconActivity
 import com.github.avbox.osc.ui.components.AppTopBarScaffold
 import com.github.avbox.osc.ui.components.CapsuleSegmentedButton
-import com.github.avbox.osc.ui.components.PhoneMockupPreview
 import com.github.avbox.osc.ui.components.RowLeadingIcon
 import com.github.avbox.osc.ui.components.SegmentOption
 import com.github.avbox.osc.ui.components.SettingsCard
@@ -90,15 +92,7 @@ import com.github.avbox.osc.ui.theme.PresetSeeds
 import com.github.avbox.osc.ui.theme.ThemeMode
 import com.github.avbox.osc.ui.theme.ThemeSource
 import com.github.avbox.osc.ui.theme.filterChipColors
-import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.layout.ContentScale
-import com.github.avbox.osc.ui.components.AppWallpaper
-import com.github.avbox.osc.ui.components.LocalWallpaperActive
 import com.github.avbox.osc.util.AppIconState
-import com.github.avbox.osc.util.WallpaperState
 import com.materialkolor.PaletteStyle
 import java.io.File
 import kotlin.math.roundToInt
@@ -125,14 +119,7 @@ fun ThemeSettingsScreen(onNavigateBack: () -> Unit) {
     var translucencyValue by remember(glassConfig.translucency) { mutableStateOf((glassConfig.translucency * 20f).roundToInt() / 20f) }
 
     val listState = rememberScrollState()
-    val wallpaperContext = LocalContext.current
-    val wallpaper by WallpaperState.config.collectAsState()
-    LaunchedEffect(Unit) { WallpaperState.refresh(wallpaperContext) }
 
-    // 本页也垫壁纸，调模糊/暗化时边调边看效果
-    Box(modifier = Modifier.fillMaxSize()) {
-        AppWallpaper()
-        CompositionLocalProvider(LocalWallpaperActive provides wallpaper.active) {
     AppTopBarScaffold(
         titleContent = {
             Text(
@@ -154,17 +141,6 @@ fun ThemeSettingsScreen(onNavigateBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(28.dp),
         ) {
             Spacer(Modifier.height(topPad - 20.dp))
-
-            SettingsCard(SettingsCardPosition.SINGLE) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 24.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    PhoneMockupPreview()
-                }
-            }
 
             // 应用图标（照模板视频顶部一行）：六个预置图标 + 自定义图片
             SettingsCard(SettingsCardPosition.SINGLE) {
@@ -215,13 +191,6 @@ fun ThemeSettingsScreen(onNavigateBack: () -> Unit) {
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                }
-            }
-
-            // 壁纸：选自己相册图片当应用背景，模糊/暗化即时生效
-            SettingsGroup(title = stringResource(R.string.theme_wallpaper)) {
-                SettingsCard(SettingsCardPosition.SINGLE) {
-                    WallpaperSection()
                 }
             }
 
@@ -444,7 +413,7 @@ fun ThemeSettingsScreen(onNavigateBack: () -> Unit) {
             initialColor = if (NavCustomState.config.barColorArgb != 0) {
                 NavCustomState.config.barColorArgb
             } else {
-                0xFF6750A4.toInt()
+                MaterialTheme.colorScheme.primaryContainer.toArgb()
             },
             onConfirm = { argb ->
                 NavCustomState.barColorArgb = argb
@@ -462,8 +431,6 @@ fun ThemeSettingsScreen(onNavigateBack: () -> Unit) {
             },
             onDismiss = { seedPickerOpen = false },
         )
-    }
-        }
     }
 }
 
@@ -891,19 +858,30 @@ private fun NavCustomEditor() {
         }
         Spacer(Modifier.height(10.dp))
 
-        // 预览胶囊：点选位置；直接横向拖按钮实时跟手，拖过邻居中心邻居平滑让位，松手落位保存
+        // 预览胶囊：跟随主题色深色底白图标白字（如红色+深色+鲜艳呈深红底），
+        // 其他地方保持浅粉不变；不写死颜色，用户自选栏色时用自选色。
+        // primaryContainer 在个别配色风格下仍可能偏浅，亮度过高时压暗保底，
+        // 确保深色底+白字对比。点选位置；直接横向拖按钮实时跟手。
+        val themeCapsule = MaterialTheme.colorScheme.primaryContainer
         val capsuleColor = if (config.barColorArgb != 0) {
             Color(config.barColorArgb)
+        } else if (themeCapsule.luminance() > 0.18f) {
+            lerp(themeCapsule, Color.Black, 0.55f)
         } else {
-            MaterialTheme.colorScheme.primary
+            themeCapsule
         }
-        val onCapsule = if (config.barColorArgb != 0 && NavCustomState.isLightBarColor(config.barColorArgb)) {
-            Color.Black
-        } else if (config.barColorArgb != 0) {
+        val onCapsule = if (config.barColorArgb != 0) {
+            if (NavCustomState.isLightBarColor(config.barColorArgb)) {
+                Color.Black
+            } else {
+                Color.White
+            }
+        } else {
             Color.White
-        } else {
-            MaterialTheme.colorScheme.onPrimary
         }
+        // 功能格子选中态：同样跟随主题色，自选栏色时跟自选色。
+        val selectedCellColor = capsuleColor
+        val onSelectedCell = onCapsule
         Surface(
             shape = RoundedCornerShape(32.dp),
             color = capsuleColor,
@@ -956,7 +934,7 @@ private fun NavCustomEditor() {
                                     .clip(RoundedCornerShape(24.dp))
                                     .background(
                                         if (isSelected) {
-                                            onCapsule.copy(alpha = 0.28f)
+                                            onCapsule.copy(alpha = 0.22f)
                                         } else {
                                             Color.Transparent
                                         }
@@ -1115,7 +1093,7 @@ private fun NavCustomEditor() {
                             .clip(RoundedCornerShape(16.dp))
                             .background(
                                 if (cellSelected) {
-                                    MaterialTheme.colorScheme.primary
+                                    selectedCellColor
                                 } else {
                                     MaterialTheme.colorScheme.surfaceContainerHigh
                                 }
@@ -1141,7 +1119,7 @@ private fun NavCustomEditor() {
                             painter = painterResource(entry.iconRes()),
                             contentDescription = stringResource(entry.labelRes()),
                             tint = if (cellSelected) {
-                                MaterialTheme.colorScheme.onPrimary
+                                onSelectedCell
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },
@@ -1152,7 +1130,7 @@ private fun NavCustomEditor() {
                             text = stringResource(entry.labelRes()),
                             style = MaterialTheme.typography.bodyMedium,
                             color = if (cellSelected) {
-                                MaterialTheme.colorScheme.onPrimary
+                                onSelectedCell
                             } else {
                                 MaterialTheme.colorScheme.onSurface
                             },
@@ -1377,119 +1355,6 @@ private fun NavBarColorRow(onCustomClick: () -> Unit) {
             }
             TextButton(onClick = onCustomClick) {
                 Text(stringResource(R.string.theme_custom_color))
-            }
-        }
-    }
-}
-
-/**
- * 壁纸一节：预览小图 + 选图/换一张 + 模糊滑杆 + 暗化滑杆 + 恢复默认。
- * 滑杆拖动即时写 WallpaperState（StateFlow），本页和首页背景立刻跟着变。
- */
-@Composable
-private fun WallpaperSection() {
-    val context = LocalContext.current
-    val wallpaper by WallpaperState.config.collectAsState()
-    var blurValue by remember(wallpaper.blurDp) { mutableFloatStateOf(wallpaper.blurDp.toFloat()) }
-    var dimValue by remember(wallpaper.dimPct) { mutableFloatStateOf(wallpaper.dimPct.toFloat()) }
-
-    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) {
-            val ok = WallpaperState.saveImage(context, uri)
-            Toast.makeText(
-                context,
-                if (ok) R.string.theme_wallpaper_saved else R.string.theme_wallpaper_failed,
-                Toast.LENGTH_SHORT,
-            ).show()
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            val path = wallpaper.path
-            if (path != null) {
-                AsyncImage(
-                    model = File(path.substringBefore("?")),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(width = 54.dp, height = 96.dp)
-                        .clip(RoundedCornerShape(12.dp)),
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(width = 54.dp, height = 96.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = stringResource(R.string.theme_wallpaper_none),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 6.dp),
-                    )
-                }
-            }
-            Spacer(Modifier.width(16.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.theme_wallpaper),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = stringResource(R.string.theme_wallpaper_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(8.dp))
-                TextButton(onClick = { pickImage.launch("image/*") }) {
-                    Text(
-                        stringResource(
-                            if (wallpaper.active) {
-                                R.string.theme_wallpaper_change
-                            } else {
-                                R.string.theme_wallpaper_pick
-                            },
-                        ),
-                    )
-                }
-            }
-        }
-        GlassSliderRow(
-            title = stringResource(R.string.theme_wallpaper_blur),
-            value = blurValue,
-            valueRange = 0f..WallpaperState.MAX_BLUR_DP.toFloat(),
-            steps = WallpaperState.MAX_BLUR_DP / 2 - 1,
-            onValueChange = {
-                blurValue = ((it / 2f).roundToInt() * 2).toFloat()
-                WallpaperState.setBlurDp(blurValue.roundToInt())
-            },
-            onValueChangeFinished = { WallpaperState.setBlurDp(blurValue.roundToInt()) },
-            valueText = "${blurValue.roundToInt()}dp",
-        )
-        GlassSliderRow(
-            title = stringResource(R.string.theme_wallpaper_dim),
-            value = dimValue,
-            valueRange = 0f..WallpaperState.MAX_DIM_PCT.toFloat(),
-            steps = WallpaperState.MAX_DIM_PCT / 5 - 1,
-            onValueChange = {
-                dimValue = ((it / 5f).roundToInt() * 5).toFloat()
-                WallpaperState.setDimPct(dimValue.roundToInt())
-            },
-            onValueChangeFinished = { WallpaperState.setDimPct(dimValue.roundToInt()) },
-            valueText = "${dimValue.roundToInt()}%",
-        )
-        if (wallpaper.active) {
-            TextButton(onClick = { WallpaperState.clear(context) }) {
-                Text(stringResource(R.string.theme_wallpaper_reset))
             }
         }
     }

@@ -243,18 +243,34 @@ fun HomePage(
         catsTitle, recTitle, platformTitle, hotTitle, studioTitle, platformHotTitle,
     ) {
         buildList {
+            // 我们添加的四分区（播出平台/热门榜单/厂牌/平台热榜）拆开间隔放，
+            // 不四个凑在一起连着排：中间穿插 TMDB 栏目与源站分区；
+            // 四分区默认关闭（见 HomeSettings），在编辑布局/首页与展示里打开才显示。
+            // 这只是默认顺序，用户编辑布局存档的顺序不冲掉。
             add("cats" to catsTitle)
             add("rec" to recTitle)
             add(HomeSettings.HomeExtraSection.Platform.key to platformTitle)
+            add(
+                HomeSettings.SECTION_TMDB_ANIME to
+                    HomeSettings.tmdbSectionDefaults[0].second,
+            )
             add(HomeSettings.HomeExtraSection.Hot.key to hotTitle)
-            add(HomeSettings.HomeExtraSection.Studio.key to studioTitle)
-            add(HomeSettings.HomeExtraSection.PlatformHot.key to platformHotTitle)
-            // TMDB 真数据栏目：热门动漫/热播综艺默认显示，
-            // 电影/电视剧榜单默认隐藏（编辑布局可打开），无 TMDB key 静默不渲染
-            addAll(HomeSettings.tmdbSectionDefaults)
-            partitions.forEach { partition ->
+            // 源站第一个分区隔在热门榜单与厂牌之间（无分区时靠 TMDB 栏目间隔）
+            partitions.firstOrNull()?.let { partition ->
                 add(homeSortSectionId(partition.sort) to (partition.sort.name ?: ""))
             }
+            add(HomeSettings.HomeExtraSection.Studio.key to studioTitle)
+            add(
+                HomeSettings.SECTION_TMDB_VARIETY to
+                    HomeSettings.tmdbSectionDefaults[1].second,
+            )
+            add(HomeSettings.HomeExtraSection.PlatformHot.key to platformHotTitle)
+            // 其余源站分区排在平台热榜之后
+            partitions.drop(1).forEach { partition ->
+                add(homeSortSectionId(partition.sort) to (partition.sort.name ?: ""))
+            }
+            // TMDB 电影/电视剧榜单默认隐藏（编辑布局可打开），排末尾
+            addAll(HomeSettings.tmdbSectionDefaults.drop(2))
         }.distinctBy { it.first }
     }
     val layoutSections = remember(layoutSourceKey, layoutDefaults, layoutVersion) {
@@ -317,9 +333,7 @@ fun HomePage(
     var backdropSeed by remember { mutableStateOf<Int?>(null) }
     var backdropPic by remember { mutableStateOf("") }
     // 双层氛围背景关时不渲染模糊海报层，只剩主色单层背景，沉浸海报自带渐隐到主色。
-    // 设了应用壁纸时也不渲染模糊海报层（会把壁纸盖严实），氛围主色改半透明罩在壁纸上。
-    val wallpaper by com.github.avbox.osc.util.WallpaperState.config.collectAsStateWithLifecycle()
-    val heroBackdropEnabled = immersiveHero && dualAmbience && !wallpaper.active &&
+    val heroBackdropEnabled = immersiveHero && dualAmbience &&
         homeLayout == HomeSettings.HomeLayout.Horizontal &&
         homeHeroBackdropSupported
     val darkTheme = AppThemeState.isDark(isSystemInDarkTheme())
@@ -1940,8 +1954,10 @@ internal fun homeCardStyleWidthFactor(
     HomeSettings.CardViewStyle.DoubleStill,
     HomeSettings.CardViewStyle.CurtainCinema,
     HomeSettings.CardViewStyle.DualScreen,
+    HomeSettings.CardViewStyle.Summary,
     HomeSettings.CardViewStyle.SlantDuo -> 2f
     HomeSettings.CardViewStyle.BigHorizontal,
+    HomeSettings.CardViewStyle.SideInfo,
     HomeSettings.CardViewStyle.TicketStub -> 2.2f
     HomeSettings.CardViewStyle.SquareGrid,
     HomeSettings.CardViewStyle.Gallery3D,

@@ -96,6 +96,7 @@ import com.github.avbox.osc.ui.components.SettingsCard
 import com.github.avbox.osc.ui.components.SettingsCardPosition
 import com.github.avbox.osc.ui.components.SettingsGroup
 import com.github.avbox.osc.ui.components.SettingsOptionMenuRow
+import com.github.avbox.osc.ui.components.SettingsColorIconBadge
 import com.github.avbox.osc.ui.components.SettingsRow
 import com.github.avbox.osc.ui.settings.UiSettingsState
 import coil3.compose.AsyncImage
@@ -489,6 +490,8 @@ private fun ColorSettingsRow(
     SettingsRow(
         title = stringResource(e.titleRes),
         valueText = valueText,
+        // 行左彩色圆角方块图标加回来（点播蓝/直播红/TMDB 青/播放器绿等，照截图）
+        leading = { SettingsColorIconBadge(icon = e.icon, color = e.color) },
         onClick = onClick,
     )
 }
