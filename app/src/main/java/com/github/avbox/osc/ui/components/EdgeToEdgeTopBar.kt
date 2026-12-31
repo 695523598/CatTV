@@ -72,14 +72,7 @@ fun AppTopBarScaffold(
     val glassConfig = LiquidGlassState.config
     val glassEnabled = glassConfig.controlsEnabled &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    // 底下有应用壁纸时容器色改半透明：壁纸透出来，氛围色/主题底色只作一层罩子，
-    // 层级不打架；没壁纸的界面 LocalWallpaperActive=false，完全保持原样。
-    val wallpaperActive = LocalWallpaperActive.current
-    val effectiveContainerColor = if (wallpaperActive) {
-        containerColor.copy(alpha = containerColor.alpha * 0.35f)
-    } else {
-        containerColor
-    }
+    val effectiveContainerColor = containerColor
     val glassColor by rememberUpdatedState(effectiveContainerColor)
     val glassOnDraw: ContentDrawScope.() -> Unit = remember {
         { drawRect(glassColor); drawContent() }
