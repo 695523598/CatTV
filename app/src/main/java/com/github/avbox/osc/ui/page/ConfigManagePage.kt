@@ -444,6 +444,17 @@ fun ConfigManageScreen(onNavigateBack: () -> Unit, initialMode: String? = null) 
                     val ordered = remember(configItems, activeUrl, liveActiveUrl, liveFollow, vodMode, category, sortMode, latencies.toMap()) {
                         val filtered = if (vodMode && category != SourceCategory.All) {
                             configItems.filter { sourceCategory(parseSubscribe(it)) == category }
+                        } else if (vodMode && configItems.any {
+                                val parsed = parseSubscribe(it)
+                                "合集" in parsed.name && "combined_" in parsed.url
+                            }
+                        ) {
+                            // 已有合集站源时，全部列表只留合集一个入口，
+                            // 单独的 PY/JS 线路收进自定义站源里管理。
+                            configItems.filter {
+                                val cat = sourceCategory(parseSubscribe(it))
+                                cat != SourceCategory.Py && cat != SourceCategory.Js
+                            }
                         } else {
                             configItems
                         }
@@ -947,6 +958,7 @@ private fun CustomSourceSheet(
     ) -> Unit,
 ) {
     var category by remember { mutableStateOf(SourceCategory.All) }
+    var linesExpanded by remember { mutableStateOf(false) }
     var batchOpen by remember { mutableStateOf(false) }
     var newSetOpen by remember { mutableStateOf(false) }
     var manageSet by remember { mutableStateOf<SourceSet?>(null) }
@@ -1084,11 +1096,44 @@ private fun CustomSourceSheet(
                     modifier = Modifier.padding(vertical = 32.dp),
                 )
             }
+            if (customItems.isNotEmpty()) {
+                // 多个 PY/JS 不再一个个列：合成一个合集入口，里面是线路，点开才展开。
+                Surface(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                        .clickable { linesExpanded = !linesExpanded },
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.config_custom_combined_title, enabledCount),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                            Text(
+                                text = stringResource(R.string.config_custom_combined_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                        Text(
+                            text = if (linesExpanded) "⌃" else "›",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+            }
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(shown, key = { it.url }) { item ->
+                items(if (linesExpanded) shown else emptyList(), key = { it.url }) { item ->
                     val isPy = sourceCategory(item) == SourceCategory.Py
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -1157,8 +1202,10 @@ private fun CustomSourceSheet(
                 }
                 Surface(
                     modifier = Modifier.weight(1f).clip(RoundedCornerShape(28.dp)).clickable {
-                        val firstEnabled = customItems.firstOrNull { it.url !in setDisabledUrls }
-                        if (firstEnabled != null) vm.requestSwitch(firstEnabled, true)
+                        // 启用的线路合成一个合集站源使用，不再只用第一个。
+                        vm.saveAndUseCombinedCustom(
+                            customItems.filter { it.url !in setDisabledUrls },
+                        )
                         onDismiss()
                     },
                     shape = RoundedCornerShape(28.dp),

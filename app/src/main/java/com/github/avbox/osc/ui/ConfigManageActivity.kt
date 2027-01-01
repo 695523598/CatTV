@@ -16,6 +16,7 @@ import com.github.avbox.osc.io.cancelLocalConfig
 import com.github.avbox.osc.io.handleLocalConfigResult
 import com.github.avbox.osc.io.handleLocalSourceTreeResult
 import com.github.avbox.osc.io.importLocalSource
+import com.github.avbox.osc.io.importLocalSourcesCombined
 import com.github.avbox.osc.io.startLocalConfig
 import com.github.avbox.osc.ui.components.SheetHostScaffold
 import com.github.avbox.osc.api.AppBootstrap
@@ -70,10 +71,22 @@ class ConfigManageActivity : BaseActivity() {
                 done?.invoke()
                 return@registerForActivityResult
             }
-            importBatchSequentially(uris, 0, callback, done)
+            // 多个 PY/JS 合成一个合集站源，每个文件是里面一条线路，不再一个文件一个站源。
+            importLocalSourcesCombined(
+                this,
+                uris,
+                onImported = { name, api ->
+                    callback(name, api, true)
+                    done?.invoke()
+                },
+                onFailed = {
+                    callback("", "", false)
+                    done?.invoke()
+                },
+            )
         }
 
-    /** 批量导入多个 .py/.js 文件，逐个回调成功/失败，互不影响。 */
+    /** 批量导入多个 .py/.js 文件，合成一个合集站源回调一次。 */
     fun launchBatchLocalConfig(
         onResult: (name: String, api: String, ok: Boolean) -> Unit,
         onDone: () -> Unit,
@@ -81,30 +94,6 @@ class ConfigManageActivity : BaseActivity() {
         batchImportCallback = onResult
         batchImportDone = onDone
         batchLocalConfigLauncher.launch(arrayOf("*/*"))
-    }
-
-    private fun importBatchSequentially(
-        uris: List<Uri>,
-        index: Int,
-        callback: (name: String, api: String, ok: Boolean) -> Unit,
-        done: (() -> Unit)?,
-    ) {
-        if (index >= uris.size) {
-            done?.invoke()
-            return
-        }
-        importLocalSource(
-            this,
-            uris[index],
-            onImported = { name, api ->
-                callback(name, api, true)
-                importBatchSequentially(uris, index + 1, callback, done)
-            },
-            onFailed = {
-                callback("", "", false)
-                importBatchSequentially(uris, index + 1, callback, done)
-            },
-        )
     }
 
     private val sourceTreeLauncher =

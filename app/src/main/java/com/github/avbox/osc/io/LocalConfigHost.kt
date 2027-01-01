@@ -160,6 +160,128 @@ fun importLocalSource(
     }
 }
 
+/**
+ * 批量导入多个 PY/JS：不再一个文件一个站源，全部合成一个合集站源，
+ * 每个文件是合集里的一条线路（一个站点），搜索聚合、详情换源即换线路。
+ */
+fun importLocalSourcesCombined(
+    activity: Activity,
+    uris: List<Uri>,
+    onImported: (name: String, api: String) -> Unit,
+    onFailed: () -> Unit,
+) {
+    val context = activity.applicationContext ?: activity
+    importWorker.execute {
+        val result = try {
+            importCombinedSpiders(context, uris)
+        } catch (th: Throwable) {
+            AppLog.e("LocalConfigHelper", th)
+            null
+        }
+        onMain {
+            if (activity.isFinishing || activity.isDestroyed) return@onMain
+            if (result == null) onFailed() else onImported(result.first, result.second)
+        }
+    }
+}
+
+private fun importCombinedSpiders(context: Context, uris: List<Uri>): Pair<String, String>? {
+    val storageRoot = Environment.getExternalStorageDirectory().absolutePath
+    val combinedDigest = MD5.encode(uris.joinToString("\n") { it.toString() }) ?: return null
+    val dir = File(File(FileUtils.externalFilesPath(), "config"), "combined_" + combinedDigest.take(12))
+    val sites = ArrayList<PySourcePack.CombinedSite>()
+    for (uri in uris) {
+        val displayName = safeFileName(getDisplayName(context, uri))
+        if (!isLocalSpiderName(displayName)) continue
+        val isJs = displayName.endsWith(".js", ignoreCase = true)
+        val data = readBytes(context, uri, MAX_CONFIG_SIZE) ?: continue
+        val digest = MD5.encode(uri.toString()) ?: continue
+        val fileName = "spider_" + digest.take(8) + if (isJs) ".js" else ".py"
+        val file = File(dir, fileName)
+        if (!writeBytes(file, data)) continue
+        val api = if (isJs) {
+            toClanApi(file.absolutePath, storageRoot) ?: continue
+        } else {
+            "./" + fileName
+        }
+        sites.add(
+            PySourcePack.CombinedSite(
+                key = (if (isJs) "js_" else "py_") + digest.take(8),
+                name = localSourceName(displayName),
+                api = api,
+                isJs = isJs,
+            ),
+        )
+    }
+    if (sites.isEmpty()) return null
+    val configFile = File(dir, "combined.json")
+    if (!writeBytes(configFile, PySourcePack.packCombined(sites).toByteArray(Charsets.UTF_8))) return null
+    val api = toClanApi(configFile.absolutePath, storageRoot) ?: return null
+    val name = combinedSourceName(sites.size, sites.any { it.isJs }, sites.any { !it.isJs })
+    AppLog.i("echo-local-src combined lines=" + sites.size + " api=" + api)
+    return name to api
+}
+
+internal fun combinedSourceName(count: Int, hasJs: Boolean, hasPy: Boolean): String = when {
+    hasPy && hasJs -> "自定义合集 · ${count}条线路"
+    hasJs -> "JS合集 · ${count}条线路"
+    else -> "PY合集 · ${count}条线路"
+}
+
+/**
+ * 把已经单独导入的 PY/JS 站源（旧的一条条订阅）合成一个合集站源。
+ * items 为 (名称, 订阅地址)：地址是 .py/.js 直链的直接用；
+ * 是本地 spider_xxx.json 的，找同目录的 spider_xxx.py/.js 当线路。
+ * 返回 (合集名, 合集配置地址)，一条都合不了返回 null。
+ */
+fun buildCombinedCustomConfig(
+    items: List<Pair<String, String>>,
+): Pair<String, String>? {
+    val storageRoot = Environment.getExternalStorageDirectory().absolutePath
+    val sites = ArrayList<PySourcePack.CombinedSite>()
+    for ((name, url) in items) {
+        val clean = url.substringBefore(';').trim()
+        val lower = clean.lowercase().substringBefore('?')
+        val digest = MD5.encode(clean) ?: continue
+        when {
+            lower.endsWith(".py") -> sites.add(
+                PySourcePack.CombinedSite("py_" + digest.take(8), name, clean, isJs = false),
+            )
+            lower.endsWith(".js") -> sites.add(
+                PySourcePack.CombinedSite("js_" + digest.take(8), name, clean, isJs = true),
+            )
+            lower.endsWith(".json") && clean.startsWith("clan://localhost/") -> {
+                val jsonPath = storageRoot + "/" + clean.removePrefix("clan://localhost/")
+                val base = jsonPath.removeSuffix(".json").removeSuffix(".JSON")
+                val pyFile = File(base + ".py")
+                val jsFile = File(base + ".js")
+                when {
+                    pyFile.isFile -> sites.add(
+                        PySourcePack.CombinedSite(
+                            "py_" + digest.take(8), name,
+                            toClanApi(pyFile.absolutePath, storageRoot) ?: continue, isJs = false,
+                        ),
+                    )
+                    jsFile.isFile -> sites.add(
+                        PySourcePack.CombinedSite(
+                            "js_" + digest.take(8), name,
+                            toClanApi(jsFile.absolutePath, storageRoot) ?: continue, isJs = true,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+    if (sites.isEmpty()) return null
+    val combinedDigest = MD5.encode(items.joinToString("\n") { it.second }) ?: return null
+    val dir = File(File(FileUtils.externalFilesPath(), "config"), "combined_" + combinedDigest.take(12))
+    val configFile = File(dir, "combined.json")
+    if (!writeBytes(configFile, PySourcePack.packCombined(sites).toByteArray(Charsets.UTF_8))) return null
+    val api = toClanApi(configFile.absolutePath, storageRoot) ?: return null
+    AppLog.i("echo-local-src combined-existing lines=" + sites.size + " api=" + api)
+    return combinedSourceName(sites.size, sites.any { it.isJs }, sites.any { !it.isJs }) to api
+}
+
 fun handleLocalSourceTreeResult(activity: Activity, tree: Uri?) {
     val callback = LocalConfigHost.pending
     val name = LocalConfigHost.pendingName

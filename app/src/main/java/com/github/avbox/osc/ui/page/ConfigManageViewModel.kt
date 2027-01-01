@@ -11,6 +11,7 @@ import com.github.avbox.osc.R
 import com.github.avbox.osc.api.AppBootstrap
 import com.github.avbox.osc.api.ApiConfig
 import com.github.avbox.osc.api.ConfigRepository
+import com.github.avbox.osc.io.buildCombinedCustomConfig
 import com.github.avbox.osc.io.removeLocalCopy
 import com.github.avbox.osc.util.ApiLineSignal
 import com.github.avbox.osc.boot.BootGuard
@@ -683,6 +684,25 @@ class ConfigManageViewModel(
         refreshSets()
     }
 
+    /**
+     * 保存并使用自定义站源：启用的 PY/JS 全部合成一个合集站源再切过去，
+     * 每个 PY/JS 是合集里的一条线路，不再一个个单独用。合不了才退回第一个。
+     */
+    fun saveAndUseCombinedCustom(enabledItems: List<SubscribeSource>): Boolean {
+        if (enabledItems.isEmpty()) return false
+        val combined = buildCombinedCustomConfig(enabledItems.map { it.name to it.url })
+        if (combined == null) {
+            requestSwitch(enabledItems.first(), true)
+            return false
+        }
+        val (name, api) = combined
+        saveSubscribe(SubscribeMode.Vod, name, api)
+        addToActiveSet(api)
+        refreshSets()
+        switchToVod(SubscribeSource(name, api))
+        return true
+    }
+
     /** 保存并使用：切到当前套装第一个启用的站源（当前已启用则保持）。 */
     fun saveAndUseActiveSet(): Int {
         val enabled = _vodItems.value
@@ -718,6 +738,7 @@ class ConfigManageViewModel(
 
     fun batchImportText(text: String): List<BatchImportResult> {
         val results = ArrayList<BatchImportResult>()
+        val spiderLines = ArrayList<SubscribeSource>()
         text.lines().forEach { rawLine ->
             val line = rawLine.trim()
             if (line.isEmpty() || line.startsWith("#")) return@forEach
@@ -725,7 +746,21 @@ class ConfigManageViewModel(
             if (parsed == null) {
                 results.add(BatchImportResult(line, line, false, str(R.string.config_batch_import_bad_url)))
             } else {
-                results.add(batchImportOne(parsed.name, parsed.url))
+                val lower = parsed.url.lowercase().substringBefore('?').substringBefore(';')
+                if (lower.endsWith(".py") || lower.endsWith(".js")) {
+                    spiderLines.add(parsed)
+                } else {
+                    results.add(batchImportOne(parsed.name, parsed.url))
+                }
+            }
+        }
+        // 粘贴的多个 PY/JS 地址也合成一个合集站源，每条是一条线路。
+        if (spiderLines.isNotEmpty()) {
+            val combined = buildCombinedCustomConfig(spiderLines.map { it.name to it.url })
+            if (combined == null) {
+                spiderLines.forEach { results.add(batchImportOne(it.name, it.url)) }
+            } else {
+                results.add(batchImportOne(combined.first, combined.second))
             }
         }
         return results

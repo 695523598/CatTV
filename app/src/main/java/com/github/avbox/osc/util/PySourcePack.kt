@@ -21,6 +21,29 @@ object PySourcePack {
     fun packLocalJs(jsApi: String, siteName: String, key: String): String =
         build(key, siteName, jsApi, filterable = 0, fallbackName = "JS源")
 
+    /** 合集里的一条线路：一个 PY/JS 文件就是一个站点，详情里换源即换线路。 */
+    data class CombinedSite(val key: String, val name: String, val api: String, val isJs: Boolean = false)
+
+    /** 多个 PY/JS 合成一个站源配置：一个入口，里面每条线路一个站点。 */
+    @JvmStatic
+    fun packCombined(sites: List<CombinedSite>): String {
+        val seenKeys = HashSet<String>()
+        val seenNames = HashMap<String, Int>()
+        val body = sites.joinToString(",") { site ->
+            var key = site.key.ifBlank { "py_line" }
+            var suffix = 2
+            while (!seenKeys.add(key)) key = site.key + "_" + suffix++
+            val baseName = site.name.ifBlank { if (site.isJs) "JS源" else "Python源" }
+            val count = (seenNames[baseName] ?: 0) + 1
+            seenNames[baseName] = count
+            val name = if (count > 1) "$baseName ($count)" else baseName
+            "{\"key\":\"${jsonEscape(key)}\",\"name\":\"${jsonEscape(name)}\"," +
+                "\"type\":3,\"api\":\"${jsonEscape(site.api)}\",\"searchable\":1,\"quickSearch\":1," +
+                "\"filterable\":${if (site.isJs) 0 else 1}}"
+        }
+        return "{\"sites\":[$body]}"
+    }
+
     private fun build(
         key: String,
         name: String,
