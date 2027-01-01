@@ -1,20 +1,11 @@
 package com.github.avbox.osc.ui.music
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,12 +14,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -38,7 +29,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.annotation.DrawableRes
 import androidx.compose.material.icons.Icons
@@ -51,12 +41,12 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -65,30 +55,25 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Outline
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.platform.LocalContext
-import android.content.Context
-import android.media.AudioManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.github.avbox.osc.R
 import com.github.avbox.osc.ui.player.CastSheet
@@ -96,7 +81,6 @@ import com.github.avbox.osc.ui.components.AVBoxBottomSheet
 import com.github.avbox.osc.ui.components.ImagePalette
 import com.github.avbox.osc.ui.components.LocalTopBarGlassBackdrop
 import com.github.avbox.osc.ui.components.PosterBackdrop
-import com.github.avbox.osc.ui.components.ScallopShape
 import com.github.avbox.osc.ui.components.TopBarActionBox
 import com.github.avbox.osc.ui.components.glassTopBarSurface
 import com.github.avbox.osc.ui.player.PlayerTipState
@@ -104,11 +88,15 @@ import com.github.avbox.osc.ui.theme.AppThemeState
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.PI
-import kotlin.math.sin
 
+/**
+ * 音乐播放页（照用户三张截图）：模糊封面氛围背景 + 大黑胶唱片与唱针，
+ * 播放时唱片旋转、唱针落下，暂停停转抬起；右滑呈现居中歌词、左滑回唱片；
+ * 标题行带睡眠定时与收藏，底部循环/上一首/播放暂停/下一首/播放列表五控制。
+ */
 @Composable
 fun MusicPlayerScreen(
     state: MusicPlayerState,
@@ -123,14 +111,33 @@ fun MusicPlayerScreen(
     onCast: () -> Unit,
 ) {
     var queueVisible by remember { mutableStateOf(false) }
+    var timerVisible by remember { mutableStateOf(false) }
     var showLyrics by remember { mutableStateOf(false) }
     var seed by remember { mutableStateOf<Int?>(null) }
+    // 睡眠定时（真功能）：选分钟数后倒计时，到时若还在播放就暂停
+    var sleepMinutes by remember { mutableIntStateOf(0) }
+    var sleepLeftSec by remember { mutableIntStateOf(0) }
+    LaunchedEffect(sleepMinutes) {
+        if (sleepMinutes <= 0) {
+            sleepLeftSec = 0
+            return@LaunchedEffect
+        }
+        sleepLeftSec = sleepMinutes * 60
+        while (sleepLeftSec > 0) {
+            delay(1000L)
+            sleepLeftSec -= 1
+        }
+        if (state.playing) onTogglePlay()
+        sleepMinutes = 0
+    }
     val darkTheme = AppThemeState.isDark(isSystemInDarkTheme())
     val colorScheme = seed?.let { argb ->
         remember(argb, darkTheme) {
             AppThemeState.customScheme(argb, darkTheme, AppThemeState.config.style)
         }
     } ?: MaterialTheme.colorScheme
+    val hasLyrics = state.lyrics.isNotEmpty()
+    val lyricsShown = showLyrics && hasLyrics
 
     MaterialTheme(colorScheme = colorScheme) {
         val backdrop = rememberLayerBackdrop(onDraw = { drawContent() })
@@ -138,6 +145,20 @@ fun MusicPlayerScreen(
             Box(modifier = Modifier.fillMaxSize().layerBackdrop(backdrop)) {
                 PosterBackdrop(state.artwork)
             }
+            // 压暗渐变，保证歌词与标题在亮封面上也看得清
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.Black.copy(alpha = 0.18f),
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.42f),
+                            ),
+                        ),
+                    ),
+            )
 
             Column(
                 modifier = Modifier
@@ -148,103 +169,145 @@ fun MusicPlayerScreen(
                 CompositionLocalProvider(LocalTopBarGlassBackdrop provides backdrop) {
                     MusicTopBar(
                         sourceName = state.sourceName,
-                        onBack = onBack,
+                        onBack = { if (lyricsShown) showLyrics = false else onBack() },
+                        onCast = onCast,
                     )
                 }
 
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(horizontal = 28.dp, vertical = 8.dp)
-                        .pointerInput(state.lyrics.isNotEmpty(), showLyrics) {
-                            var totalDrag = 0f
-                            detectHorizontalDragGestures(
-                                onDragStart = { totalDrag = 0f },
-                                onDragEnd = {
-                                    // 向右滑动呈现歌词，向左滑动回到封面
-                                    if (totalDrag > 80f && state.lyrics.isNotEmpty()) {
-                                        showLyrics = true
-                                    } else if (totalDrag < -80f) {
-                                        showLyrics = false
-                                    }
-                                },
-                                onHorizontalDrag = { change, dragAmount ->
-                                    totalDrag += dragAmount
-                                    if (kotlin.math.abs(totalDrag) > 24f) change.consume()
-                                },
-                            )
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (showLyrics && state.lyrics.isNotEmpty()) {
+                if (lyricsShown) {
+                    // 歌词页：标题在顶部，歌词区在下面居中滚动，互不重叠
+                    MusicInfo(
+                        title = state.title,
+                        subtitle = state.subtitle,
+                        collected = state.collected,
+                        sleepLeftSec = sleepLeftSec,
+                        onOpenTimer = { timerVisible = true },
+                        onToggleCollect = onToggleCollect,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp)
+                            .swipeLyrics(hasLyrics) { show -> showLyrics = show },
+                    ) {
                         MusicLyrics(
                             lines = state.lyrics,
                             positionMs = state.positionMs,
                             onSeekLine = onSeek,
                             modifier = Modifier.fillMaxSize(),
                         )
-                    } else {
-                        val side = minOf(maxWidth * 0.92f, maxHeight)
-                        MusicCover(
+                    }
+                } else {
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 4.dp)
+                            .swipeLyrics(hasLyrics) { show -> showLyrics = show },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        // 右边给唱针留位置，唱片略左移
+                        val side = minOf(maxWidth - 34.dp, maxHeight)
+                        MusicVinyl(
                             artwork = state.artwork,
                             side = side,
                             playing = state.playing,
                             onSeed = { argb -> if (argb != null) seed = argb },
+                            onTap = { if (hasLyrics) showLyrics = true },
+                            modifier = Modifier.offset(x = (-14).dp),
                         )
                     }
+                    // 当前与下一句歌词（制作人名单那两行就是歌词行），单层文字不重影
+                    MusicLyricPeek(
+                        lines = state.lyrics,
+                        positionMs = state.positionMs,
+                    )
+                    MusicInfo(
+                        title = state.title,
+                        subtitle = state.subtitle,
+                        collected = state.collected,
+                        sleepLeftSec = sleepLeftSec,
+                        onOpenTimer = { timerVisible = true },
+                        onToggleCollect = onToggleCollect,
+                    )
                 }
 
-                MusicInfo(title = state.title, subtitle = state.subtitle)
-
-
-                MusicWaveProgress(
+                MusicProgress(
                     positionMs = state.positionMs,
                     durationMs = state.durationMs,
-                    waveSeed = state.waveSeed,
-                    playing = state.playing,
                     onSeek = onSeek,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 24.dp)
-                        .padding(top = 12.dp),
+                        .padding(top = 10.dp),
                 )
 
                 MusicControls(
                     playing = state.playing,
                     buffering = state.buffering,
+                    playMode = state.playMode,
                     onTogglePlay = onTogglePlay,
                     onPrevious = onPrevious,
                     onNext = onNext,
+                    onCyclePlayMode = onCyclePlayMode,
+                    onOpenQueue = { queueVisible = true },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 16.dp),
+                        .padding(horizontal = 16.dp)
+                        .padding(top = 8.dp, bottom = 20.dp),
                 )
-
-                MusicVolumeBar(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 36.dp).padding(top = 14.dp),
-                )
-
-                Spacer(Modifier.height(18.dp))
-
-                CompositionLocalProvider(LocalTopBarGlassBackdrop provides backdrop) {
-                    MusicBottomActions(
-                        playMode = state.playMode,
-                        collected = state.collected,
-                        onCyclePlayMode = onCyclePlayMode,
-                        onToggleCollect = onToggleCollect,
-                        onCast = onCast,
-                        onOpenQueue = { queueVisible = true },
-                        lyricsActive = showLyrics && state.lyrics.isNotEmpty(),
-                        hasLyrics = state.lyrics.isNotEmpty(),
-                        onToggleLyrics = { if (state.lyrics.isNotEmpty()) showLyrics = !showLyrics },
-                    )
-                }
-
-                Spacer(Modifier.height(16.dp))
             }
 
             MusicTipOverlay(state.tip)
+        }
+
+        if (timerVisible) {
+            AVBoxBottomSheet(
+                onDismissRequest = { timerVisible = false },
+                title = "睡眠定时",
+                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                isScrollable = false,
+            ) {
+                Column(modifier = Modifier.padding(bottom = 16.dp)) {
+                    listOf(0, 15, 30, 45, 60).forEach { minutes ->
+                        val selected = sleepMinutes == minutes
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    sleepMinutes = minutes
+                                    timerVisible = false
+                                }
+                                .padding(horizontal = 20.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (minutes == 0) {
+                                    "关闭定时"
+                                } else {
+                                    "$minutes 分钟后暂停"
+                                },
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (selected && minutes > 0) {
+                                Text(
+                                    text = "还剩 " + formatDuration(sleepLeftSec * 1000L),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         if (queueVisible) {
@@ -310,6 +373,26 @@ fun MusicPlayerScreen(
     }
 }
 
+/** 向右滑动呈现歌词，向左滑动回到唱片（之前定版的方向，不改）。 */
+private fun Modifier.swipeLyrics(hasLyrics: Boolean, onShow: (Boolean) -> Unit): Modifier =
+    pointerInput(hasLyrics) {
+        var totalDrag = 0f
+        detectHorizontalDragGestures(
+            onDragStart = { totalDrag = 0f },
+            onDragEnd = {
+                if (totalDrag > 80f && hasLyrics) {
+                    onShow(true)
+                } else if (totalDrag < -80f) {
+                    onShow(false)
+                }
+            },
+            onHorizontalDrag = { change, dragAmount ->
+                totalDrag += dragAmount
+                if (kotlin.math.abs(totalDrag) > 24f) change.consume()
+            },
+        )
+    }
+
 @Composable
 private fun MusicCastOverlay(state: MusicPlayerState) {
     state.castSheet?.let { sheet ->
@@ -318,7 +401,7 @@ private fun MusicCastOverlay(state: MusicPlayerState) {
 }
 
 @Composable
-private fun MusicTopBar(sourceName: String, onBack: () -> Unit) {
+private fun MusicTopBar(sourceName: String, onBack: () -> Unit, onCast: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -326,10 +409,16 @@ private fun MusicTopBar(sourceName: String, onBack: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TopBarActionBox(R.drawable.ic_arrow_left, stringResource(R.string.common_back), onClick = onBack)
+        Spacer(Modifier.weight(1f))
         if (sourceName.isNotEmpty()) {
-            Spacer(Modifier.weight(1f))
             MusicSourcePill(sourceName)
+            Spacer(Modifier.width(10.dp))
         }
+        TopBarActionBox(
+            R.drawable.ic_detail_cast,
+            stringResource(R.string.common_cast),
+            onClick = onCast,
+        )
     }
 }
 
@@ -353,94 +442,204 @@ private fun MusicSourcePill(sourceName: String) {
     }
 }
 
+/**
+ * 黑胶唱片：银灰盘面纹理 + 中心圆形封面，播放时整盘旋转；
+ * 右侧唱针播放时落下、暂停时抬起。点唱片（有歌词时）进歌词页。
+ */
 @Composable
-private fun MusicBottomActions(
-    playMode: MusicPlayMode,
-    collected: Boolean,
-    onCyclePlayMode: () -> Unit,
-    onToggleCollect: () -> Unit,
-    onCast: () -> Unit,
-    onOpenQueue: () -> Unit,
-    lyricsActive: Boolean = false,
-    hasLyrics: Boolean = false,
-    onToggleLyrics: () -> Unit = {},
+private fun MusicVinyl(
+    artwork: String,
+    side: Dp,
+    playing: Boolean,
+    onSeed: (Int?) -> Unit,
+    onTap: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val modeIcon = when (playMode) {
-        MusicPlayMode.SINGLE -> R.drawable.ic_repeat_one
-        MusicPlayMode.LIST -> R.drawable.ic_repeat
-        MusicPlayMode.ORDER -> R.drawable.ic_order_play
+    val scope = rememberCoroutineScope()
+    var angle by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(playing) {
+        if (!playing) return@LaunchedEffect
+        var last = withFrameNanos { it }
+        while (true) {
+            val now = withFrameNanos { it }
+            // 约 14 秒一圈，慢转有唱片感；暂停即停在当前角度
+            angle = (angle + (now - last) / 1_000_000f * 360f / 14_000f) % 360f
+            last = now
+        }
     }
-    val segmentCount = 5
+    val armAngle by animateFloatAsState(
+        targetValue = if (playing) 0f else -26f,
+        animationSpec = tween(durationMillis = 600),
+        label = "tonearm",
+    )
     Box(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier
+            .size(side)
+            .clickable(onClick = onTap),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
-                .width(PlaybackControlsWidth)
-                .height(52.dp)
-                .padding(horizontal = 8.dp),
+                .fillMaxSize()
+                .rotate(angle)
+                .shadow(28.dp, CircleShape)
+                .clip(CircleShape),
+            contentAlignment = Alignment.Center,
         ) {
-            Row(
-                modifier = Modifier.fillMaxSize(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val radius = size.minDimension / 2f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFF3A3A3E),
+                            Color(0xFF8E8E93),
+                            Color(0xFFD8D2CC),
+                            Color(0xFF9A938C),
+                            Color(0xFFE6E0D8),
+                        ),
+                        center = center,
+                        radius = radius,
+                    ),
+                    radius = radius,
+                )
+                // 盘面纹理圈
+                var ring = radius * 0.96f
+                while (ring > radius * 0.46f) {
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.10f),
+                        radius = ring,
+                        style = Stroke(width = 1.2f),
+                    )
+                    ring -= radius * 0.045f
+                }
+                // 中心黑圈衬底，封面压在上面
+                drawCircle(color = Color(0xFF111113), radius = radius * 0.44f)
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.25f),
+                    radius = radius * 0.44f,
+                    style = Stroke(width = 1.5f),
+                )
+            }
+            val coverSide = side * 0.42f
+            Box(
+                modifier = Modifier
+                    .size(coverSide)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                contentAlignment = Alignment.Center,
             ) {
-                BottomActionItem(
-                    iconRes = modeIcon,
-                    label = stringResource(playMode.labelRes),
-                    active = playMode != MusicPlayMode.ORDER,
-                    activeColor = MaterialTheme.colorScheme.primary,
-                    onActiveColor = MaterialTheme.colorScheme.onPrimary,
-                    shape = segmentShape(index = 0, count = segmentCount),
-                    onClick = onCyclePlayMode,
-                    modifier = Modifier.weight(1f),
-                )
-                BottomActionItem(
-                    iconRes = if (collected) R.drawable.ic_tab_collect_filled else R.drawable.ic_tab_collect,
-                    label = stringResource(if (collected) R.string.detail_uncollect else R.string.common_collect),
-                    active = collected,
-                    activeColor = MaterialTheme.colorScheme.tertiary,
-                    onActiveColor = MaterialTheme.colorScheme.onTertiary,
-                    shape = segmentShape(index = 1, count = segmentCount),
-                    onClick = onToggleCollect,
-                    modifier = Modifier.weight(1f),
-                )
-                BottomActionItem(
-                    iconRes = R.drawable.ic_detail_cast,
-                    label = stringResource(R.string.common_cast),
-                    active = false,
-                    activeColor = MaterialTheme.colorScheme.primary,
-                    onActiveColor = MaterialTheme.colorScheme.onPrimary,
-                    shape = segmentShape(index = 2, count = segmentCount),
-                    onClick = onCast,
-                    modifier = Modifier.weight(1f),
-                )
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxHeight()
-                        .clickable(enabled = hasLyrics, onClick = onToggleLyrics),
-                    contentAlignment = Alignment.Center,
-                ) {
+                if (artwork.isNotEmpty()) {
+                    AsyncImage(
+                        model = artwork,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                        onSuccess = { result ->
+                            val image = result.result.image
+                            scope.launch {
+                                val argb = withContext(Dispatchers.Default) {
+                                    ImagePalette.seedOf(image)
+                                }
+                                onSeed(argb)
+                            }
+                        },
+                        onError = { onSeed(null) },
+                    )
+                } else {
                     Icon(
                         imageVector = Icons.Filled.MusicNote,
                         contentDescription = null,
-                        tint = when {
-                            lyricsActive -> MaterialTheme.colorScheme.primary
-                            hasLyrics -> MaterialTheme.colorScheme.onSurfaceVariant
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
-                        },
-                        modifier = Modifier.size(24.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(56.dp),
                     )
                 }
-                BottomActionItem(
-                    iconRes = R.drawable.ic_music_queue,
-                    label = stringResource(R.string.music_episodes),
-                    active = false,
-                    activeColor = MaterialTheme.colorScheme.primary,
-                    onActiveColor = MaterialTheme.colorScheme.onPrimary,
-                    shape = segmentShape(index = 4, count = segmentCount),
-                    onClick = onOpenQueue,
-                    modifier = Modifier.weight(1f),
+            }
+            // 中心轴点
+            Box(
+                modifier = Modifier
+                    .size(12.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFE8E4DE)),
+            )
+        }
+        // 唱针：以右上转轴为原点摆动
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    rotationZ = armAngle
+                    transformOrigin = TransformOrigin(0.94f, 0.06f)
+                },
+        ) {
+            val pivot = Offset(size.width * 0.94f, size.height * 0.06f)
+            val elbow = Offset(size.width * 0.86f, size.height * 0.48f)
+            val head = Offset(size.width * 0.76f, size.height * 0.63f)
+            drawLine(
+                color = Color(0xFFF2F5F8),
+                start = pivot,
+                end = elbow,
+                strokeWidth = size.minDimension * 0.016f,
+                cap = StrokeCap.Round,
+            )
+            drawLine(
+                color = Color(0xFFF2F5F8),
+                start = elbow,
+                end = head,
+                strokeWidth = size.minDimension * 0.016f,
+                cap = StrokeCap.Round,
+            )
+            // 唱头
+            drawLine(
+                color = Color.White,
+                start = head,
+                end = Offset(head.x - size.width * 0.055f, head.y + size.height * 0.045f),
+                strokeWidth = size.minDimension * 0.045f,
+                cap = StrokeCap.Round,
+            )
+        }
+        // 转轴座（不随唱针转）
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val pivot = Offset(size.width * 0.94f, size.height * 0.06f)
+            drawCircle(color = Color(0xFFC9D4DE), radius = size.minDimension * 0.052f, center = pivot)
+            drawCircle(color = Color.White, radius = size.minDimension * 0.038f, center = pivot)
+            drawCircle(
+                color = Color(0xFF9FB2C4),
+                radius = size.minDimension * 0.038f,
+                center = pivot,
+                style = Stroke(width = 2f),
+            )
+        }
+    }
+}
+
+/** 唱片页标题上方两行歌词（当前句 + 下一句），没有歌词时留等高空位不跳动。 */
+@Composable
+private fun MusicLyricPeek(lines: List<LyricLine>, positionMs: Long) {
+    val current = remember(lines, positionMs) { lyricIndex(lines, positionMs) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .padding(horizontal = 28.dp),
+        verticalArrangement = Arrangement.Bottom,
+    ) {
+        if (current >= 0) {
+            Text(
+                text = lines[current].text,
+                fontSize = 15.sp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val next = lines.getOrNull(current + 1)
+            if (next != null) {
+                Text(
+                    text = next.text,
+                    fontSize = 15.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 3.dp),
                 )
             }
         }
@@ -448,145 +647,93 @@ private fun MusicBottomActions(
 }
 
 @Composable
-private fun BottomActionItem(
-    @DrawableRes iconRes: Int,
-    label: String,
-    active: Boolean,
-    activeColor: Color,
-    onActiveColor: Color,
-    shape: Shape,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
+private fun MusicInfo(
+    title: String,
+    subtitle: String,
+    collected: Boolean,
+    sleepLeftSec: Int,
+    onOpenTimer: () -> Unit,
+    onToggleCollect: () -> Unit,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.94f else 1f,
-        animationSpec = spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMediumLow),
-        label = "bottomActionScale",
-    )
-    val background by animateColorAsState(
-        targetValue = Color.Transparent,
-        animationSpec = tween(durationMillis = 250),
-        label = "bottomActionColor",
-    )
-    Box(
-        modifier = modifier
-            .fillMaxHeight()
-            .scale(scale)
-            .clip(shape)
-            .background(background)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = ripple(),
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            painter = painterResource(iconRes),
-            contentDescription = label,
-            tint = if (active) activeColor else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(24.dp),
-        )
-    }
-}
-
-private val SegmentCornerLarge = CornerSize(percent = 50)
-
-private val SegmentCornerSmall = CornerSize(8.dp)
-
-private fun segmentShape(index: Int, count: Int): Shape = when (index) {
-    0 -> RoundedCornerShape(
-        topStart = SegmentCornerLarge,
-        topEnd = SegmentCornerSmall,
-        bottomEnd = SegmentCornerSmall,
-        bottomStart = SegmentCornerLarge,
-    )
-
-    count - 1 -> RoundedCornerShape(
-        topStart = SegmentCornerSmall,
-        topEnd = SegmentCornerLarge,
-        bottomEnd = SegmentCornerLarge,
-        bottomStart = SegmentCornerSmall,
-    )
-
-    else -> RoundedCornerShape(SegmentCornerSmall)
-}
-
-@Composable
-private fun MusicCover(artwork: String, side: Dp, playing: Boolean, onSeed: (Int?) -> Unit) {
-    val scope = rememberCoroutineScope()
-    val coverScale by animateFloatAsState(
-        targetValue = if (playing) 1f else 0.84f,
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessLow),
-        label = "coverScale",
-    )
-    Box(
-        modifier = Modifier
-            .size(side)
-            .scale(coverScale)
-            .shadow(24.dp, RoundedCornerShape(12.dp))
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (artwork.isNotEmpty()) {
-            AsyncImage(
-                model = artwork,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-                onSuccess = { result ->
-                    val image = result.result.image
-                    scope.launch {
-                        val argb = withContext(Dispatchers.Default) { ImagePalette.seedOf(image) }
-                        onSeed(argb)
-                    }
-                },
-                onError = { onSeed(null) },
-            )
-        } else {
-            Icon(
-                imageVector = Icons.Filled.MusicNote,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(72.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun MusicInfo(title: String, subtitle: String) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 28.dp)
-            .padding(bottom = 8.dp),
-        horizontalAlignment = Alignment.Start,
+            .padding(top = 10.dp, bottom = 4.dp),
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = title,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(10.dp))
+            // 睡眠定时：点开选分钟数，倒计时中显示剩余时间
+            Box(
+                modifier = Modifier
+                    .clip(CapsuleShape)
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+                    .clickable(onClick = onOpenTimer)
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (sleepLeftSec > 0) {
+                        "定时 " + formatDuration(sleepLeftSec * 1000L)
+                    } else {
+                        "定时"
+                    },
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (sleepLeftSec > 0) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    maxLines = 1,
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clickable(onClick = onToggleCollect),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(
+                        if (collected) R.drawable.ic_tab_collect_filled else R.drawable.ic_tab_collect,
+                    ),
+                    contentDescription = stringResource(
+                        if (collected) R.string.detail_uncollect else R.string.common_collect,
+                    ),
+                    tint = if (collected) {
+                        MaterialTheme.colorScheme.tertiary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    modifier = Modifier.size(26.dp),
+                )
+            }
+        }
         if (subtitle.isNotEmpty()) {
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.titleMedium,
+                fontSize = 15.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 2.dp),
+                modifier = Modifier.padding(top = 3.dp),
             )
         }
     }
 }
 
+/** 歌词页：居中大字、当前行高亮放大、上下行渐淡、自动滚动到中间、点行跳转。 */
 @Composable
 private fun MusicLyrics(
     lines: List<LyricLine>,
@@ -597,39 +744,50 @@ private fun MusicLyrics(
     val listState = rememberLazyListState()
     val current = remember(lines, positionMs) { lyricIndex(lines, positionMs) }
     LaunchedEffect(current) {
-        if (current >= 0) listState.animateScrollToItem((current - 1).coerceAtLeast(0))
+        if (current >= 0) listState.animateScrollToItem(current)
     }
-    LazyColumn(
-        state = listState,
-        modifier = modifier,
-        horizontalAlignment = Alignment.Start,
-        verticalArrangement = Arrangement.Top,
-    ) {
-        itemsIndexed(lines) { index, line ->
-            val active = index == current
-            Text(
-                text = line.text,
-                style = if (active) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
-                color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                textAlign = TextAlign.Start,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onSeekLine(line.timeMs) }
-                    .padding(vertical = 10.dp),
-            )
+    BoxWithConstraints(modifier = modifier) {
+        // 上下各留半屏，当前行能滚到正中间，第一行和最后一行也一样
+        val pad = (maxHeight / 2 - 30.dp).coerceAtLeast(0.dp)
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            contentPadding = PaddingValues(top = pad, bottom = pad),
+        ) {
+            itemsIndexed(lines) { index, line ->
+                val distance = kotlin.math.abs(index - current)
+                val active = index == current
+                val alpha = when (distance) {
+                    0 -> 1f
+                    1 -> 0.78f
+                    2 -> 0.58f
+                    3 -> 0.42f
+                    else -> 0.30f
+                }
+                Text(
+                    text = line.text,
+                    fontSize = if (active) 22.sp else 19.sp,
+                    lineHeight = 30.sp,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha),
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSeekLine(line.timeMs) }
+                        .padding(horizontal = 8.dp, vertical = 9.dp),
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun MusicWaveProgress(
+private fun MusicProgress(
     positionMs: Long,
     durationMs: Long,
-    waveSeed: Int,
-    playing: Boolean,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -637,6 +795,7 @@ private fun MusicWaveProgress(
     var dragFraction by remember { mutableFloatStateOf(0f) }
     val duration = durationMs.coerceAtLeast(1L)
     val fraction = if (dragging) dragFraction else (positionMs.toFloat() / duration).coerceIn(0f, 1f)
+    val shownPosition = if (dragging) (dragFraction * durationMs).toLong() else positionMs
     Column(modifier = modifier) {
         Slider(
             value = fraction,
@@ -647,8 +806,8 @@ private fun MusicWaveProgress(
             },
             colors = SliderDefaults.colors(
                 thumbColor = MaterialTheme.colorScheme.onSurface,
-                activeTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
-                inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f),
+                activeTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f),
             ),
             modifier = Modifier.fillMaxWidth().height(28.dp),
         )
@@ -657,12 +816,12 @@ private fun MusicWaveProgress(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = formatDuration(if (dragging) (dragFraction * durationMs).toLong() else positionMs),
+                text = formatDuration(shownPosition),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                text = "-" + formatDuration((durationMs - if (dragging) (dragFraction * durationMs).toLong() else positionMs).coerceAtLeast(0L)),
+                text = formatDuration(durationMs),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -670,76 +829,51 @@ private fun MusicWaveProgress(
     }
 }
 
-@Composable
-private fun MusicVolumeBar(modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val audio = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
-    val maxVolume = remember { audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
-    var volume by remember { mutableFloatStateOf(audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVolume) }
-    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
-        Icon(
-            painter = painterResource(R.drawable.player_ic_volume),
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(16.dp),
-        )
-        Slider(
-            value = volume,
-            onValueChange = {
-                volume = it
-                audio.setStreamVolume(AudioManager.STREAM_MUSIC, (it * maxVolume).toInt(), 0)
-            },
-            colors = SliderDefaults.colors(
-                thumbColor = MaterialTheme.colorScheme.onSurface,
-                activeTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
-                inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f),
-            ),
-            modifier = Modifier.weight(1f).padding(horizontal = 10.dp).height(28.dp),
-        )
-        Icon(
-            painter = painterResource(R.drawable.player_ic_volume),
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(22.dp),
-        )
-    }
-}
-
-private val SkipButtonSize = 72.dp
-
-private val PlayButtonWidth = 88.dp
-
-private val PlayButtonHeight = 88.dp
-
-private val SkipToPlayGap = 20.dp
-
-private val PlayToSkipGap = 22.dp
-
-private val PlaybackControlsWidth = SkipButtonSize * 2 + PlayButtonWidth + SkipToPlayGap + PlayToSkipGap
-
+/** 底部五控制：循环模式 / 上一首 / 播放暂停 / 下一首 / 播放列表，全部接现有播放逻辑。 */
 @Composable
 private fun MusicControls(
     playing: Boolean,
     buffering: Boolean,
+    playMode: MusicPlayMode,
     onTogglePlay: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
+    onCyclePlayMode: () -> Unit,
+    onOpenQueue: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val modeIcon = when (playMode) {
+        MusicPlayMode.SINGLE -> R.drawable.ic_repeat_one
+        MusicPlayMode.LIST -> R.drawable.ic_repeat
+        MusicPlayMode.ORDER -> R.drawable.ic_order_play
+    }
     Row(
         modifier = modifier,
-        horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ScallopControlButton(
+        ControlSlot(
+            iconRes = modeIcon,
+            label = stringResource(playMode.labelRes),
+            iconSize = 28.dp,
+            tint = if (playMode != MusicPlayMode.ORDER) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            },
+            onClick = onCyclePlayMode,
+            modifier = Modifier.weight(1f),
+        )
+        ControlSlot(
             iconRes = R.drawable.player_ic_prev,
             label = stringResource(R.string.music_previous),
+            iconSize = 38.dp,
             onClick = onPrevious,
+            modifier = Modifier.weight(1f),
         )
-        Spacer(Modifier.width(SkipToPlayGap))
         Box(
             modifier = Modifier
-                .size(width = PlayButtonWidth, height = PlayButtonHeight)
+                .weight(1f)
+                .height(72.dp)
                 .clickable(onClick = onTogglePlay),
             contentAlignment = Alignment.Center,
         ) {
@@ -747,86 +881,63 @@ private fun MusicControls(
                 CircularProgressIndicator(
                     color = MaterialTheme.colorScheme.onSurface,
                     strokeWidth = 3.dp,
-                    modifier = Modifier.size(34.dp),
+                    modifier = Modifier.size(36.dp),
                 )
             } else {
                 Icon(
                     painter = painterResource(
                         if (playing) R.drawable.player_ic_pause else R.drawable.player_ic_play,
                     ),
-                    contentDescription = stringResource(if (playing) R.string.common_pause else R.string.common_play),
+                    contentDescription = stringResource(
+                        if (playing) R.string.common_pause else R.string.common_play,
+                    ),
                     tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(64.dp),
+                    modifier = Modifier.size(62.dp),
                 )
             }
         }
-        Spacer(Modifier.width(PlayToSkipGap))
-        ScallopControlButton(
+        ControlSlot(
             iconRes = R.drawable.player_ic_next,
             label = stringResource(R.string.music_next),
+            iconSize = 38.dp,
             onClick = onNext,
+            modifier = Modifier.weight(1f),
+        )
+        ControlSlot(
+            iconRes = R.drawable.ic_music_queue,
+            label = stringResource(R.string.music_queue),
+            iconSize = 28.dp,
+            onClick = onOpenQueue,
+            modifier = Modifier.weight(1f),
         )
     }
 }
 
 @Composable
-private fun ScallopControlButton(
+private fun ControlSlot(
     @DrawableRes iconRes: Int,
     label: String,
+    iconSize: Dp,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
 ) {
     Box(
-        modifier = Modifier
-            .size(SkipButtonSize)
+        modifier = modifier
+            .height(64.dp)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             painter = painterResource(iconRes),
             contentDescription = label,
-            tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(44.dp),
+            tint = tint,
+            modifier = Modifier.size(iconSize),
         )
     }
 }
 
 private val CapsuleShape = RoundedCornerShape(percent = 50)
-
-private val PlayButtonShape: Shape = EggShape()
-
-private class EggShape(
-    private val topControl: Float = 0.45f,
-    private val bottomControl: Float = 0.60f,
-) : Shape {
-
-    override fun createOutline(
-        size: Size,
-        layoutDirection: LayoutDirection,
-        density: Density,
-    ): Outline {
-        val w = size.width
-        val h = size.height
-        val cx = w / 2f
-        val rx = w / 2f
-        val path = Path().apply {
-            moveTo(cx, 0f)
-            cubicTo(cx + rx * topControl, 0f, cx + rx, h * 0.18f, cx + rx, h * 0.55f)
-            cubicTo(cx + rx, h * 0.85f, cx + rx * bottomControl, h, cx, h)
-            cubicTo(cx - rx * bottomControl, h, cx - rx, h * 0.85f, cx - rx, h * 0.55f)
-            cubicTo(cx - rx, h * 0.18f, cx - rx * topControl, 0f, cx, 0f)
-            close()
-        }
-        return Outline.Generic(path)
-    }
-}
-
-private val ScallopIconShape: Shape = ScallopShape()
-
-private val TWO_PI = (2f * PI).toFloat()
-
-private const val WAVE_PERIOD_NANOS = 2_000_000_000L
-
-private const val WAVE_FRAME_INTERVAL_NANOS = 1_000_000_000L / 30
 
 @Composable
 private fun MusicTipOverlay(tip: PlayerTipState) {
@@ -852,34 +963,6 @@ private fun MusicTipOverlay(tip: PlayerTipState) {
             }
         }
     }
-}
-
-private class WaveAmplitudeCache {
-    private var seed = Int.MIN_VALUE
-    private var count = -1
-    private var values = FloatArray(0)
-
-    fun get(count: Int, seed: Int): FloatArray {
-        if (count != this.count || seed != this.seed) {
-            this.count = count
-            this.seed = seed
-            values = FloatArray(count) { waveAmplitude(it, seed) }
-        }
-        return values
-    }
-}
-
-private fun waveAmplitude(index: Int, seed: Int): Float {
-    val fine = waveNoise(index, seed)
-    val coarse = waveNoise(index / 5, seed + 17)
-    return (0.35f + 0.65f * (0.6f * fine + 0.4f * coarse)).coerceIn(0.15f, 1f)
-}
-
-private fun waveNoise(value: Int, seed: Int): Float {
-    var x = value * 374761393 + seed * 668265263
-    x = (x xor (x shr 13)) * 1274126177
-    x = x xor (x shr 16)
-    return (x and 0x7FFFFFFF).toFloat() / 0x7FFFFFFF.toFloat()
 }
 
 internal fun lyricIndex(lines: List<LyricLine>, positionMs: Long): Int {

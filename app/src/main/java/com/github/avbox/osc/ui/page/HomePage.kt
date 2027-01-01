@@ -52,6 +52,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -92,6 +94,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
@@ -191,6 +194,13 @@ fun HomePage(
     val rec by vm.rec.collectAsStateWithLifecycle()
     val partitions by vm.partitions.collectAsStateWithLifecycle()
     val sorts by vm.sorts.collectAsStateWithLifecycle()
+    // 音乐源判定（照截图改分类页）：分类里多是歌手/榜单/电台/MV，
+    // 或源名带「音乐」；只换分类胶囊与分区卡片样子，不动加载与数据
+    val musicHome = remember(sorts, currentSource?.name) {
+        val musicWords = listOf("歌手", "榜单", "新歌", "电台", "MV", "音乐", "歌曲", "专辑", "歌单")
+        sorts.count { sort -> musicWords.any { it in (sort.name ?: "") } } >= 2 ||
+            (currentSource?.name?.contains("音乐") == true && sorts.isNotEmpty())
+    }
     val vodMenu = rememberVodCardMenuState(
         lookupCollected = vm::isVideoCollected,
         onCollectToggle = vm::toggleVideoCollect,
@@ -1068,6 +1078,7 @@ fun HomePage(
                                     PartitionListActivity.startForPartition(context, sort)
                                 },
                                 onBrowse = { showBrowseSheet = true },
+                                musicStyle = musicHome,
                                 modifier = Modifier.padding(start = navStart),
                             )
                         }
@@ -1105,6 +1116,7 @@ fun HomePage(
                                             handleCardClick(vm, video, context)
                                         },
                                         onCardLongClick = { video -> vodMenu.show(video) },
+                                        musicStyle = musicHome,
                                         onOpenAll = {
                                             PartitionListActivity.startForSearch(
                                                 context,
@@ -1189,6 +1201,7 @@ fun HomePage(
                                             handleCardClick(vm, video, context)
                                         },
                                         onCardLongClick = { video -> vodMenu.show(video) },
+                                        musicStyle = musicHome,
                                         onOpenAll = {
                                             PartitionListActivity.startForPartition(
                                                 context,
@@ -2086,6 +2099,8 @@ private fun PartitionSection(
     onCardLongClick: (Movie.Video) -> Unit,
     onOpenAll: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
+    // 音乐源分区：歌手大卡横滑 + 更多列表行（照截图），影视分区不受影响
+    musicStyle: Boolean = false,
     cardWidth: Dp = 110.dp,
     modifier: Modifier = Modifier,
 ) {
@@ -2191,7 +2206,16 @@ private fun PartitionSection(
                 }
             }
 
-            HomeViewModel.PartitionState.Ready -> LazyRow(
+            HomeViewModel.PartitionState.Ready -> if (musicStyle) {
+                MusicPartitionBody(
+                    title = title,
+                    videos = visibleVideos,
+                    onLoadMore = onLoadMore,
+                    onCardClick = onCardClick,
+                    onCardLongClick = onCardLongClick,
+                    onOpenAll = onOpenAll,
+                )
+            } else LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -2223,6 +2247,192 @@ private fun PartitionSection(
                 }
                 item(key = "more_$title") {
                     LaunchedEffect(visibleVideos.size) { onLoadMore() }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 音乐分区（照截图）：前排歌手大卡横滑（深红棕大圆角卡、照片居中、左下箭头、名字在卡下），
+ * 后面「更多+分类名」列表行（小圆角图 + 名字 + 右箭头圆钮）。
+ * 数据与点击都走源站分区原路，不造假、不内置音乐源。
+ */
+@Composable
+private fun MusicPartitionBody(
+    title: String,
+    videos: List<Movie.Video>,
+    onLoadMore: () -> Unit,
+    onCardClick: (Movie.Video) -> Unit,
+    onCardLongClick: (Movie.Video) -> Unit,
+    onOpenAll: (() -> Unit)?,
+) {
+    val bigCards = videos.take(8)
+    val moreRows = videos.drop(8).take(12)
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        itemsIndexed(bigCards) { _, video ->
+            Column(
+                modifier = Modifier
+                    .width(168.dp)
+                    .pointerInput(video) {
+                        detectTapGestures(
+                            onTap = { onCardClick(video) },
+                            onLongPress = { onCardLongClick(video) },
+                        )
+                    },
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(168.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color(0xFF6E3B44), Color(0xFF3B2329)),
+                            ),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (!video.pic.isNullOrBlank()) {
+                        AsyncImage(
+                            model = video.pic,
+                            contentDescription = video.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(104.dp)
+                                .clip(RoundedCornerShape(16.dp)),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(14.dp)
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.35f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = video.name ?: "",
+                    fontSize = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 4.dp, top = 8.dp),
+                )
+            }
+        }
+        item(key = "music_more_$title") {
+            LaunchedEffect(videos.size) { onLoadMore() }
+        }
+    }
+    if (moreRows.isNotEmpty()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 22.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "更多$title",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .weight(1f)
+                    .then(
+                        if (onOpenAll != null) {
+                            Modifier.clickable { onOpenAll() }
+                        } else {
+                            Modifier
+                        },
+                    ),
+            )
+            if (onOpenAll != null) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = "更多$title",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clickable { onOpenAll() },
+                )
+            }
+        }
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            moreRows.forEach { video ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(
+                            MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.65f),
+                        )
+                        .pointerInput(video) {
+                            detectTapGestures(
+                                onTap = { onCardClick(video) },
+                                onLongPress = { onCardLongClick(video) },
+                            )
+                        }
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (!video.pic.isNullOrBlank()) {
+                            AsyncImage(
+                                model = video.pic,
+                                contentDescription = video.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                    Text(
+                        text = video.name ?: "",
+                        fontSize = 17.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 16.dp),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                                    .copy(alpha = 0.8f),
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
             }
         }
@@ -2450,6 +2660,8 @@ private fun HomeCategoryChips(
     postersOf: (MovieSort.SortData) -> List<Movie.Video>,
     onOpenSort: (MovieSort.SortData) -> Unit,
     onBrowse: () -> Unit = {},
+    // 音乐分类：无大卡底、胶囊选中白底黑字（照截图）
+    musicStyle: Boolean = false,
     modifier: Modifier = Modifier,
     // 分类平台与榜单大小：全部分类小 0.85/中 1/大 1.2
     sizeScale: Float = 1f,
@@ -2458,11 +2670,15 @@ private fun HomeCategoryChips(
     // 全部分类整个塞进一张大卡：标题 + 横滑一行收纳，高度克制，
     // 不摊下来占太大地方（用户 2026-12-31 要求）
     Column(
-        modifier = modifier
-            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f))
-            .padding(vertical = 12.dp),
+        modifier = if (musicStyle) {
+            modifier.padding(top = 12.dp, bottom = 8.dp)
+        } else {
+            modifier
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f))
+                .padding(vertical = 12.dp)
+        },
     ) {
         Row(
             modifier = Modifier
@@ -2471,8 +2687,16 @@ private fun HomeCategoryChips(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
+                text = if (musicStyle && (title == "全部分类" || title == "分类")) {
+                    "音乐分类"
+                } else {
+                    title
+                },
+                style = if (musicStyle) {
+                    MaterialTheme.typography.titleLarge
+                } else {
+                    MaterialTheme.typography.titleMedium
+                },
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier
@@ -2488,7 +2712,44 @@ private fun HomeCategoryChips(
                     .clickable { onBrowse() },
             )
         }
-        when (style) {
+        if (musicStyle) {
+            // 音乐分类胶囊：第一个（下方第一个分区）白底黑字选中态，其余深色
+            LazyRow(
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                itemsIndexed(sorts) { index, sort ->
+                    val selected = index == 0
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(percent = 50))
+                            .background(
+                                if (selected) {
+                                    Color.White
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                        .copy(alpha = 0.75f)
+                                },
+                            )
+                            .clickable { onOpenSort(sort) }
+                            .padding(horizontal = 20.dp, vertical = 11.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = sort.name ?: "",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (selected) {
+                                Color.Black
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        } else when (style) {
             // 自动：保持原来的文字胶囊按钮
             HomeSettings.CategoryStyle.Auto -> LazyRow(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp),
