@@ -684,6 +684,19 @@ class ConfigManageViewModel(
         refreshSets()
     }
 
+    /** 手动保存草稿：关掉/调序只在按保存时才写入，不自动保存。 */
+    fun applyCustomDraft(orderedUrls: List<String>, disabledUrls: Set<String>) {
+        val setId = activeSourceSetId()
+        val prefix = setId + SUBSCRIBE_SPLIT
+        val others = KV.get(KVKeys.SOURCE_SET_MEMBERS, ArrayList<String>())
+            .filterNot { it.startsWith(prefix) }
+        KV.put(KVKeys.SOURCE_SET_MEMBERS, ArrayList(others + orderedUrls.map { prefix + it }))
+        val otherDisabled = KV.get(KVKeys.SOURCE_SET_DISABLED, ArrayList<String>())
+            .filterNot { it.startsWith(prefix) }
+        KV.put(KVKeys.SOURCE_SET_DISABLED, ArrayList(otherDisabled + disabledUrls.map { prefix + it }))
+        refreshSets()
+    }
+
     /**
      * 保存并使用自定义站源：启用的 PY/JS 全部合成一个合集站源再切过去，
      * 每个 PY/JS 是合集里的一条线路，不再一个个单独用。合不了才退回第一个。

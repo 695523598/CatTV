@@ -974,7 +974,18 @@ private fun CustomSourceSheet(
         SourceCategory.Js -> customItems.filter { sourceCategory(it) == SourceCategory.Js }
         else -> customItems
     }
-    val enabledCount = customItems.count { it.url !in setDisabledUrls }
+    // 草稿：关掉/调序先只改这里，按保存才写入，不自动保存。取消就丢弃。
+    var draftOrder by remember(activeSetId) { mutableStateOf(customItems.map { it.url }) }
+    var draftDisabled by remember(activeSetId) { mutableStateOf(setDisabledUrls) }
+    val byUrl = customItems.associateBy { it.url }
+    val orderedItems = (draftOrder.filter { it in byUrl } +
+        customItems.map { it.url }.filter { it !in draftOrder }).mapNotNull { byUrl[it] }
+    val shownOrdered = when (category) {
+        SourceCategory.Py -> orderedItems.filter { sourceCategory(it) == SourceCategory.Py }
+        SourceCategory.Js -> orderedItems.filter { sourceCategory(it) == SourceCategory.Js }
+        else -> orderedItems
+    }
+    val enabledCount = orderedItems.count { it.url !in draftDisabled }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -989,6 +1000,23 @@ private fun CustomSourceSheet(
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                 )
+                Surface(
+                    modifier = Modifier.clip(RoundedCornerShape(28.dp)).clickable {
+                        vm.applyCustomDraft(orderedItems.map { it.url }, draftDisabled)
+                        vm.saveAndUseCombinedCustom(orderedItems.filter { it.url !in draftDisabled })
+                        onDismiss()
+                    },
+                    shape = RoundedCornerShape(28.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                ) {
+                    Text(
+                        text = "保存",
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
                 Surface(
                     modifier = Modifier.clip(RoundedCornerShape(28.dp)).clickable { batchOpen = true },
                     shape = RoundedCornerShape(28.dp),
@@ -1133,7 +1161,7 @@ private fun CustomSourceSheet(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(if (linesExpanded) shown else emptyList(), key = { it.url }) { item ->
+                items(if (linesExpanded) shownOrdered else emptyList(), key = { it.url }) { item ->
                     val isPy = sourceCategory(item) == SourceCategory.Py
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -1171,12 +1199,18 @@ private fun CustomSourceSheet(
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.clip(CircleShape)
-                                    .clickable { vm.moveSetItemUp(item.url) }
+                                    .clickable {
+                                        val urls = orderedItems.map { it.url }.toMutableList()
+                                        val i = urls.indexOf(item.url)
+                                        if (i > 0) { urls[i] = urls[i - 1]; urls[i - 1] = item.url; draftOrder = urls }
+                                    }
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                             )
                             SettingsSwitch(
-                                checked = item.url !in setDisabledUrls,
-                                onCheckedChange = { vm.toggleSetItemEnabled(item.url, it) },
+                                checked = item.url !in draftDisabled,
+                                onCheckedChange = { on ->
+                                    draftDisabled = if (on) draftDisabled - item.url else draftDisabled + item.url
+                                },
                             )
                         }
                     }
@@ -1203,8 +1237,9 @@ private fun CustomSourceSheet(
                 Surface(
                     modifier = Modifier.weight(1f).clip(RoundedCornerShape(28.dp)).clickable {
                         // 启用的线路合成一个合集站源使用，不再只用第一个。
+                        vm.applyCustomDraft(orderedItems.map { it.url }, draftDisabled)
                         vm.saveAndUseCombinedCustom(
-                            customItems.filter { it.url !in setDisabledUrls },
+                            orderedItems.filter { it.url !in draftDisabled },
                         )
                         onDismiss()
                     },
