@@ -86,6 +86,7 @@ import com.github.avbox.osc.ui.player.PLAYER_PRESS_SCALE
 import com.github.avbox.osc.ui.player.playerPressEffect
 import com.github.avbox.osc.ui.components.HeroImageSizes
 import com.github.avbox.osc.ui.components.ImagePalette
+import com.github.avbox.osc.ui.components.PosterVividFilter
 import com.github.avbox.osc.ui.components.LocalTopBarGlassBackdrop
 import com.github.avbox.osc.ui.components.PressMorphButtonShapes
 import com.github.avbox.osc.ui.components.AgeRatingBadge
@@ -1084,6 +1085,7 @@ private fun DetailHeroFallbackImage(
                 model = url,
                 contentDescription = title,
                 contentScale = ContentScale.Crop,
+                colorFilter = PosterVividFilter,
                 onState = { state ->
                     when (state) {
                         is coil3.compose.AsyncImagePainter.State.Success -> onImage(state.result.image)

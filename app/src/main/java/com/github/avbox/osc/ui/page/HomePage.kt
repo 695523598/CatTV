@@ -118,6 +118,7 @@ import com.github.avbox.osc.ui.components.HomeBackdrop
 import com.github.avbox.osc.ui.components.HomeCategoryCard
 import com.github.avbox.osc.ui.components.HomeCategoryGlassCapsule
 import com.github.avbox.osc.ui.components.HomeHeroBackdrop
+import com.github.avbox.osc.ui.components.PosterVividFilter
 import com.github.avbox.osc.ui.components.LoadState
 import com.github.avbox.osc.ui.components.ProvideTmdbPosterLookup
 import com.github.avbox.osc.ui.components.homeHeroBackdropSupported
@@ -1905,6 +1906,7 @@ private fun HomeWatchHistorySection(
                                 model = item.pic,
                                 contentDescription = item.name,
                                 contentScale = ContentScale.Crop,
+                                colorFilter = PosterVividFilter,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }

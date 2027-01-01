@@ -83,6 +83,7 @@ import com.github.avbox.osc.bean.TMDB_SOURCE_KEY
 import com.github.avbox.osc.bean.TmdbSearchHit
 import com.github.avbox.osc.ui.ConfigManageActivity
 import com.github.avbox.osc.ui.components.AppTopBarScaffold
+import com.github.avbox.osc.ui.components.PosterVividFilter
 import com.github.avbox.osc.ui.components.RatingBadgesInline
 import com.github.avbox.osc.ui.components.SkeletonBox
 import com.github.avbox.osc.ui.components.posterEntrance
@@ -908,6 +909,7 @@ private fun RankRow(
                     model = TmdbImages.imageUrl(hit.posterPath, false),
                     contentDescription = hit.title,
                     contentScale = ContentScale.Crop,
+                    colorFilter = PosterVividFilter,
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
@@ -1038,6 +1040,7 @@ private fun HotCard(
                         model = TmdbImages.imageUrl(hit.posterPath, false),
                         contentDescription = hit.title,
                         contentScale = ContentScale.Crop,
+                        colorFilter = PosterVividFilter,
                         modifier = Modifier
                             .size(width = 28.dp, height = 40.dp)
                             .clip(RoundedCornerShape(4.dp)),
@@ -1601,6 +1604,7 @@ private fun FilmCard(hit: TmdbSearchHit, modifier: Modifier = Modifier, onClick:
                     model = TmdbImages.imageUrl(hit.posterPath, false),
                     contentDescription = hit.title,
                     contentScale = ContentScale.Crop,
+                    colorFilter = PosterVividFilter,
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
@@ -2637,6 +2641,7 @@ private fun HomePlatformCard(
                                 model = TmdbImages.imageUrl(hit.posterPath, false),
                                 contentDescription = hit.title,
                                 contentScale = ContentScale.Crop,
+                                colorFilter = PosterVividFilter,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -2822,6 +2827,7 @@ private fun HomeRankCard(
                                 model = TmdbImages.imageUrl(imagePath, index == 0),
                                 contentDescription = hit.title,
                                 contentScale = ContentScale.Crop,
+                                colorFilter = PosterVividFilter,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -3035,6 +3041,7 @@ private fun ChartCard(
                     model = TmdbImages.imageUrl(hit.posterPath, false),
                     contentDescription = hit.title,
                     contentScale = ContentScale.Crop,
+                    colorFilter = PosterVividFilter,
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {

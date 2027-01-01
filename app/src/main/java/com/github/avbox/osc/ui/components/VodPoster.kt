@@ -243,6 +243,7 @@ internal fun VodPoster(
                 model = baseRequest,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                colorFilter = PosterVividFilter,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -250,6 +251,7 @@ internal fun VodPoster(
             model = request,
             contentDescription = name,
             contentScale = ContentScale.Crop,
+            colorFilter = PosterVividFilter,
             onState = { state ->
                 if (state is AsyncImagePainter.State.Error) {
                     val fallback = when {
