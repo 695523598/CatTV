@@ -24,13 +24,13 @@ private const val BackdropScale = 1.3f
 // 深浅色与自定义主题下都干净，文字对比度也够。
 private val BackdropBlurRadius = 48.dp
 
-private const val BackdropSaturation = 0.45f
+private const val BackdropSaturation = 0.58f
 
 private val BackdropScrimStops = arrayOf(
-    0f to 0.30f,
-    0.45f to 0.62f,
-    0.75f to 0.88f,
-    1f to 0.97f,
+    0f to 0.24f,
+    0.45f to 0.54f,
+    0.75f to 0.82f,
+    1f to 0.95f,
 )
 
 @Composable

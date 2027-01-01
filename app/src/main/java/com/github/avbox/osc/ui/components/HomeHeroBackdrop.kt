@@ -21,15 +21,15 @@ import androidx.compose.ui.unit.dp
 
 private const val HOME_HERO_BACKDROP_SCALE = 1.3f
 
-private const val HOME_HERO_BACKDROP_TOP_SCRIM = 0.54f
+private const val HOME_HERO_BACKDROP_TOP_SCRIM = 0.46f
 
-private const val HOME_HERO_BACKDROP_MIN_SCRIM = 0.6f
+private const val HOME_HERO_BACKDROP_MIN_SCRIM = 0.52f
 
 private val HomeHeroBackdropBlurRadius = 40.dp
 
 private val HomeHeroBackdropRevealStops = arrayOf(
-    0.33f to 0.86f,
-    1f to 0.84f,
+    0.33f to 0.78f,
+    1f to 0.76f,
 )
 
 internal val homeHeroBackdropSupported: Boolean
@@ -59,7 +59,7 @@ internal fun HomeHeroBackdrop(
     ) {
         Crossfade(
             targetState = pic,
-            animationSpec = tween(200),
+            animationSpec = tween(450),
             label = "homeHeroBackdrop",
         ) { target ->
             if (target.isNotEmpty()) {
@@ -85,21 +85,21 @@ internal fun HomeHeroBackdrop(
                     drawRect(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                Color.White.copy(alpha = 0.14f),
+                                Color.White.copy(alpha = 0.18f),
                                 Color.Transparent,
                             ),
                             center = Offset(size.width / 2f, 0f),
-                            radius = size.width * 1.1f,
+                            radius = size.width * 1.25f,
                         ),
                     )
                     drawRect(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                scrimColor.copy(alpha = 0.35f),
+                                scrimColor.copy(alpha = 0.45f),
                                 Color.Transparent,
                             ),
                             center = Offset(size.width / 2f, size.height),
-                            radius = size.width * 1.3f,
+                            radius = size.width * 1.5f,
                         ),
                     )
                 },

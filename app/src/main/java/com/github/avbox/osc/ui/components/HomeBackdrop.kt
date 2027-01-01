@@ -3,9 +3,9 @@ package com.github.avbox.osc.ui.components
 import android.graphics.Color
 
 // 氛围色：饱和度别压太低，否则换海报下面还是灰的，看不出随海报变色
-private const val MAX_SATURATION = 0.42f
-private const val LIGHT_VALUE = 0.96f
-private const val DARK_VALUE = 0.30f
+private const val MAX_SATURATION = 0.50f
+private const val LIGHT_VALUE = 0.94f
+private const val DARK_VALUE = 0.34f
 
 internal object HomeBackdrop {
 
