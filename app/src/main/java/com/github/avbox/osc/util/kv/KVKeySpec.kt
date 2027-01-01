@@ -70,6 +70,7 @@ class KVKeySpec : KVDecoder.TypeRegistry {
             register(KVKeys.TMDB_IMAGE_BASE, "")
 
             register(KVKeys.PLAY_TYPE, 0)
+            register(KVKeys.PLAY_TYPE_AUTO_MIGRATED, false)
             register(KVKeys.PLAY_RENDER, 0)
             register(KVKeys.PLAY_SCALE, 0)
             register(KVKeys.LIVE_PLAY_SCALE, 0)
@@ -115,7 +116,7 @@ class KVKeySpec : KVDecoder.TypeRegistry {
             register(KVKeys.ANIME4K_ENABLED, false)
             register(KVKeys.KERNEL_PREWARM, false)
             register(KVKeys.EXO_VIDEO_DYNAMIC_SCHEDULING, false)
-            register(KVKeys.PRELOAD_NEXT_EPISODE, false)
+            register(KVKeys.PRELOAD_NEXT_EPISODE, true)
             register(KVKeys.AUTO_SKIP_SEGMENTS, false)
             register(KVKeys.SKIP_RECOGNIZE_OPENING, false)
             register(KVKeys.SKIP_RECOGNIZE_ENDING, false)

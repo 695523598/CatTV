@@ -10,7 +10,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -173,17 +177,35 @@ fun SettingsOptionMenuRow(
             showLeadingIcon = showLeadingIcon,
             onClick = if (enabled) ({ expanded = true }) else null,
         )
-        Box(modifier = Modifier.align(Alignment.BottomEnd)) {
-            AVBoxOptionMenu(
-                expanded = expanded,
-                options = options,
-                selectedIndex = selectedIndex,
-                onSelect = { index ->
-                    expanded = false
-                    onSelect(index)
-                },
-                onDismissRequest = { expanded = false },
-            )
+    }
+    // 大弹层选择，不再用下拉框遮挡下面行（播放内核等）
+    if (expanded) {
+        AVBoxBottomSheet(
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.heightIn(max = 720.dp),
+            title = title,
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            isScrollable = false,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                options.forEachIndexed { index, option ->
+                    OptionMenuCard(
+                        label = option,
+                        selected = index == selectedIndex,
+                        onClick = {
+                            expanded = false
+                            onSelect(index)
+                        },
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+            }
         }
     }
 }

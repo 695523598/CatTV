@@ -42,8 +42,22 @@ object PlaybackSettingsState {
 
     val config: PlaybackSettingsConfig get() = current
 
+    // 默认自动（Media3 优先，失败换 MPV）；旧版手动选的 Media3 一次性迁到自动，
+    // 迁移后用户再手动选 Media3/MPV 不再覆盖。
+    private fun loadPlayType(): Int {
+        val stored = PlayerCatalog.normalize(KV.get(KVKeys.PLAY_TYPE, PlayerCatalog.TYPE_AUTO))
+        if (!KV.get(KVKeys.PLAY_TYPE_AUTO_MIGRATED, false)) {
+            KV.put(KVKeys.PLAY_TYPE_AUTO_MIGRATED, true)
+            if (stored == PlayerCatalog.TYPE_MEDIA3) {
+                KV.put(KVKeys.PLAY_TYPE, PlayerCatalog.TYPE_AUTO)
+                return PlayerCatalog.TYPE_AUTO
+            }
+        }
+        return stored
+    }
+
     private fun load(): PlaybackSettingsConfig = PlaybackSettingsConfig(
-        playType = PlayerCatalog.normalize(KV.get(KVKeys.PLAY_TYPE, 6)), // 默认自动；旧值 4=IJK 迁移到自动
+        playType = loadPlayType(),
         playRender = KV.get(KVKeys.PLAY_RENDER, 1),
         playScale = KV.get(KVKeys.PLAY_SCALE, 0),
         exoDecode = KV.get(KVKeys.EXO_DECODE, "硬解码"), // i18n: keep
@@ -61,7 +75,7 @@ object PlaybackSettingsState {
         bufferTimes = KV.get(KVKeys.BUFFER_TIMES, KVKeys.BUFFER_TIMES_DEFAULT),
         playCache = KV.get(KVKeys.PLAY_CACHE, false),
         exoCacheSizeMb = KV.get(KVKeys.EXO_CACHE_SIZE_MB, KVKeys.EXO_CACHE_SIZE_MB_DEFAULT),
-        preloadNextEpisode = KV.get(KVKeys.PRELOAD_NEXT_EPISODE, false),
+        preloadNextEpisode = KV.get(KVKeys.PRELOAD_NEXT_EPISODE, true), // 默认开下一集预载，关过的不覆盖
         autoSkipSegments = KV.get(KVKeys.AUTO_SKIP_SEGMENTS, KVKeys.AUTO_SKIP_SEGMENTS_DEFAULT),
         skipRecognizeOpening = KV.get(KVKeys.SKIP_RECOGNIZE_OPENING, true),
         skipRecognizeEnding = KV.get(KVKeys.SKIP_RECOGNIZE_ENDING, true),

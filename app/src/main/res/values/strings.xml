@@ -397,7 +397,7 @@
     <string name="toast_source_in_use">正在使用的源不能删除</string>
 
     <string name="player_exo">Media3</string>
-    <string name="player_auto">自动（推荐）</string>
+    <string name="player_auto">自动（Media3 优先）</string>
     <string name="player_mpv">MPV</string>
     <string name="player_system">系统播放器</string>
     <string name="player_kernel_fallback">%1$s 播放失败，已自动切换 %2$s 重试</string>

@@ -24,6 +24,7 @@ object KVKeys {
     const val EXO_DECODE = "exo_decode"
     const val SUBTITLE_TEXT_STYLE = "subtitle_text_style"
     const val PLAY_TYPE = "play_type"
+    const val PLAY_TYPE_AUTO_MIGRATED = "play_type_auto_migrated"
     const val PLAY_RENDER = "play_render"
     const val PLAY_SCALE = "play_scale"
     const val PLAY_TUNNEL = "play_tunnel"

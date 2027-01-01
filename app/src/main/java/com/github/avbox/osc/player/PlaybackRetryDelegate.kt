@@ -313,6 +313,16 @@ class PlaybackRetryDelegate(private val host: Host) {
         return true
     }
 
+    private fun exoLastErrorHttpStatus(): Int {
+        try {
+            val live = host.view()?.mediaPlayer()
+            if (live is ExoPlayer) return live.lastErrorHttpStatus()
+        } catch (ignored: Throwable) {
+            AppLog.d("PlaybackController", "exo http status probe failed")
+        }
+        return 0
+    }
+
     private fun exoLastErrorCodeName(): String? {
         try {
             val live = host.view()?.mediaPlayer()
@@ -376,9 +386,16 @@ class PlaybackRetryDelegate(private val host: Host) {
         val exoErrorKind = exoLastErrorKind()
         if (retryWithFreshResolveOnFormatError()) return true
         val webUrl = host.webPlayUrl()
-        if (exoErrorKind != ExoPlayer.ERROR_KIND_DECODE
+        // 403/404/410 是地址失效，原地重试没用，直接往下换内核/换线路；
+        // 网络类瞬时错误等一下再原地重试，避免立刻撞同一故障。
+        val httpStatus = exoLastErrorHttpStatus()
+        val permanentHttp = httpStatus == 401 || httpStatus == 403 || httpStatus == 404 || httpStatus == 410
+        if (!permanentHttp && exoErrorKind != ExoPlayer.ERROR_KIND_DECODE
             && !host.attemptState().hasRetriedSameUrlOnBoot && !TextUtils.isEmpty(webUrl)
         ) {
+            if (exoErrorKind == ExoPlayer.ERROR_KIND_NETWORK) {
+                kotlinx.coroutines.delay(800)
+            }
             host.updateAttemptState { it.copy(hasRetriedSameUrlOnBoot = true) }
             AppLog.i("echo-autoRetry replay same url before decode fallback: " + webUrl)
             host.stopParse()
