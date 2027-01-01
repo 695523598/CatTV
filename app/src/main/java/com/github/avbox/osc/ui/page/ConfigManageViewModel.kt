@@ -11,7 +11,9 @@ import com.github.avbox.osc.R
 import com.github.avbox.osc.api.AppBootstrap
 import com.github.avbox.osc.api.ApiConfig
 import com.github.avbox.osc.api.ConfigRepository
-import com.github.avbox.osc.io.buildCombinedCustomConfig
+import com.github.avbox.osc.io.CustomPyStore
+import com.github.avbox.osc.io.PyLine
+import com.github.avbox.osc.io.PySet
 import com.github.avbox.osc.io.readCombinedLines
 import com.github.avbox.osc.io.removeLocalCopy
 import com.github.avbox.osc.util.ApiLineSignal
@@ -108,121 +110,14 @@ internal fun parseSubscribe(value: String): SubscribeSource {
 
 internal const val SUBSCRIBE_SPLIT = "\t"
 
-internal fun loadSourceSets(): List<SourceSet> =
-    KV.get(KVKeys.SOURCE_SETS, ArrayList<String>()).mapNotNull { entry ->
-        val index = entry.indexOf(SUBSCRIBE_SPLIT)
-        if (index <= 0) null else SourceSet(entry.substring(0, index), entry.substring(index + 1))
-    }
-
-internal fun activeSourceSetId(): String =
-    KV.get(KVKeys.SOURCE_SET_ACTIVE, DEFAULT_SOURCE_SET_ID).ifEmpty { DEFAULT_SOURCE_SET_ID }
-
-internal fun sourceSetMemberUrls(setId: String): List<String> =
-    KV.get(KVKeys.SOURCE_SET_MEMBERS, ArrayList<String>())
-        .filter { it.startsWith(setId + SUBSCRIBE_SPLIT) }
-        .map { it.substring(setId.length + SUBSCRIBE_SPLIT.length) }
-
-internal fun sourceSetDisabledUrls(setId: String): Set<String> =
-    KV.get(KVKeys.SOURCE_SET_DISABLED, ArrayList<String>())
-        .filter { it.startsWith(setId + SUBSCRIBE_SPLIT) }
-        .map { it.substring(setId.length + SUBSCRIBE_SPLIT.length) }
-        .toSet()
-
-/** 是不是自定义 PY/JS 线路（合集入口本身不算，口径和页面分类一致）。 */
-internal fun isCustomSpider(item: SubscribeSource): Boolean {
-    if ("combined_" in item.url) return false
-    val name = item.name.lowercase()
-    val url = item.url.lowercase().substringBefore('?').substringBefore(';')
-    return url.endsWith(".py") || name.endsWith(".py") || "/py/" in url ||
-        name.startsWith("py_") || "/spider_" in url ||
-        url.endsWith(".js") || name.endsWith("js") || "/js/" in url ||
-        name.startsWith("js_")
-}
-
 /**
- * 旧数据自动归入默认套装；无成员关系的站源补进默认套装。
- * 另外把合集配置里面的线路读回订阅列表：批量导入时单个 PY/JS
- * 只写进了 combined.json、没进订阅列表，自定义站源页按订阅列表
- * 数线路就全是 0。读回后线路归合集所在的套装（没有就默认套装），
- * 按地址去重，重复打开不重复添加，旧数据只增不丢。
+ * 点播订阅列表：普通订阅 + 每套自定义 PY 的一个合集入口。
+ * 单条 PY 线路只存在合集的线路清单里，绝不进这个列表，
+ * 所以选源时只看到一个合集源，源里面切换的是 PY 线路。
  */
-internal fun ensureSourceSets(defaultName: String) {
-    var sets = loadSourceSets()
-    if (sets.none { it.id == DEFAULT_SOURCE_SET_ID }) {
-        sets = listOf(SourceSet(DEFAULT_SOURCE_SET_ID, defaultName)) + sets
-        KV.put(KVKeys.SOURCE_SETS, ArrayList(sets.map { it.id + SUBSCRIBE_SPLIT + it.name }))
-    }
-    if (sets.none { it.id == activeSourceSetId() }) {
-        KV.put(KVKeys.SOURCE_SET_ACTIVE, DEFAULT_SOURCE_SET_ID)
-    }
-    val subscribes = ArrayList(KV.get(KVKeys.SUBSCRIBE_LIST, ArrayList<String>()))
-    val members = ArrayList(KV.get(KVKeys.SOURCE_SET_MEMBERS, ArrayList<String>()))
-    var subscribesChanged = false
-    var membersChanged = false
-    // 合集线路读回：线路条目补进订阅列表，成员关系补进合集所在的套装。
-    subscribes.toList().forEach { value ->
-        val combined = parseSubscribe(value)
-        if ("combined_" !in combined.url) return@forEach
-        val ownerSets = members
-            .filter { it.substringAfter(SUBSCRIBE_SPLIT) == combined.url }
-            .map { it.substringBefore(SUBSCRIBE_SPLIT) }
-            .ifEmpty { listOf(DEFAULT_SOURCE_SET_ID) }
-        readCombinedLines(combined.url).forEach { (lineName, lineUrl) ->
-            if (subscribes.none { parseSubscribe(it).url == lineUrl }) {
-                subscribes.add(lineName + SUBSCRIBE_SPLIT + lineUrl)
-                subscribesChanged = true
-            }
-            ownerSets.forEach { setId ->
-                val entry = setId + SUBSCRIBE_SPLIT + lineUrl
-                if (entry !in members) {
-                    members.add(entry)
-                    membersChanged = true
-                }
-            }
-        }
-    }
-    if (subscribesChanged) KV.put(KVKeys.SUBSCRIBE_LIST, subscribes)
-    val knownUrls = members.map { it.substringAfter(SUBSCRIBE_SPLIT) }.toSet()
-    subscribes.forEach { value ->
-        val url = parseSubscribe(value).url
-        if (url.isNotEmpty() && url !in knownUrls) {
-            members.add(DEFAULT_SOURCE_SET_ID + SUBSCRIBE_SPLIT + url)
-            membersChanged = true
-        }
-    }
-    if (membersChanged) KV.put(KVKeys.SOURCE_SET_MEMBERS, members)
-    // 当前停在默认套装、默认套装里一条 PY/JS 都没有、别的套装里有：
-    // 多半是旧版把使用中的套装重置回了默认套装，旧 PY 全在别的套装里，
-    // 打开自定义站源就显示 0。切回有 PY/JS 的那个套装，数据一条不动。
-    // 用户自己新建的空套装不是默认套装，不受影响。
-    if (activeSourceSetId() == DEFAULT_SOURCE_SET_ID) {
-        val byUrl = subscribes.map { parseSubscribe(it) }.associateBy { it.url }
-        fun setHasCustom(setId: String): Boolean =
-            sourceSetMemberUrls(setId).any { url -> byUrl[url]?.let { isCustomSpider(it) } == true }
-        if (!setHasCustom(DEFAULT_SOURCE_SET_ID)) {
-            sets.firstOrNull { it.id != DEFAULT_SOURCE_SET_ID && setHasCustom(it.id) }?.let { target ->
-                KV.put(KVKeys.SOURCE_SET_ACTIVE, target.id)
-            }
-        }
-    }
-}
-
-/** 当前套装内的点播接口（按套装顺序，含已停用的，页面开关用）。 */
-internal fun filteredVodSubscribeValues(): List<String> {
-    val all = KV.get(KVKeys.SUBSCRIBE_LIST, ArrayList<String>()).toList()
-    if (loadSourceSets().isEmpty()) return all
-    val byUrl = all.associateBy { parseSubscribe(it).url }
-    return sourceSetMemberUrls(activeSourceSetId()).mapNotNull { byUrl[it] }
-}
-
 internal fun vodSubscribes(): List<SubscribeSource> {
-    val all = KV.get(KVKeys.SUBSCRIBE_LIST, ArrayList<String>()).map { parseSubscribe(it) }
-    if (loadSourceSets().isEmpty()) return all
-    val disabled = sourceSetDisabledUrls(activeSourceSetId())
-    val byUrl = all.associateBy { it.url }
-    return sourceSetMemberUrls(activeSourceSetId())
-        .filter { it !in disabled }
-        .mapNotNull { byUrl[it] }
+    CustomPyStore.ensureSynced()
+    return KV.get(KVKeys.SUBSCRIBE_LIST, ArrayList<String>()).map { parseSubscribe(it) }
 }
 
 class ConfigManageViewModel(
@@ -235,6 +130,8 @@ class ConfigManageViewModel(
     val activeSetId = _activeSetId.asStateFlow()
     private val _setDisabledUrls = MutableStateFlow<Set<String>>(emptySet())
     val setDisabledUrls = _setDisabledUrls.asStateFlow()
+    private val _pySets = MutableStateFlow<List<PySet>>(emptyList())
+    val pySets = _pySets.asStateFlow()
     private val _vodItems = MutableStateFlow<List<String>>(emptyList())
     val vodItems = _vodItems.asStateFlow()
     private val _liveItems = MutableStateFlow(loadSubscribes(SubscribeMode.Live))
@@ -271,7 +168,7 @@ class ConfigManageViewModel(
     private val copyCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     init {
-        ensureSourceSets(str(R.string.config_source_set_default).ifEmpty { "默认套装" })
+        CustomPyStore.ensureSynced()
         refreshSets()
         viewModelScope.launch {
             ApiLineSignal.version.collect { refreshActiveSnapshot() }
@@ -561,28 +458,30 @@ class ConfigManageViewModel(
             _toastEvent.value = str(R.string.toast_source_in_use)
         }
         val targetUrls = target.map { parseSubscribe(it).url }
-        // 点播删除只移出当前套装；在其他套装里还有的站源本体保留
-        val otherSetUrls = if (vod) {
-            loadSourceSets().filterNot { it.id == activeSourceSetId() }
-                .flatMap { sourceSetMemberUrls(it.id) }.toSet()
-        } else {
-            emptySet()
+        if (vod) {
+            // 删的是合集入口：整套合集一起删（只剩一套时清空它的线路），
+            // 不能只删入口留下线路清单，下次同步又冒出来。
+            val (sets, _) = CustomPyStore.load()
+            targetUrls.forEach { url ->
+                sets.firstOrNull { it.combinedUrl == url }?.let { set ->
+                    if (sets.size > 1) CustomPyStore.deleteSet(set.id)
+                    else CustomPyStore.updateLines(set.id, emptyList())
+                }
+            }
         }
-        val removedUrls = if (vod) targetUrls.filter { it !in otherSetUrls } else targetUrls
-        val remaining = items.filterNot { parseSubscribe(it).url in removedUrls }
+        val remaining = items.filterNot { parseSubscribe(it).url in targetUrls }
         KV.put(subscribeKeyOf(mode), ArrayList(remaining))
-        BootGuard.forgetSources(removedUrls)
-        _disabledUrls.value = _disabledUrls.value - removedUrls
-        val copyUrls = removedUrls.filterNot {
+        BootGuard.forgetSources(targetUrls)
+        _disabledUrls.value = _disabledUrls.value - targetUrls
+        val copyUrls = targetUrls.filterNot {
             activeInEitherMode(it) || referencedBySubscribes(it) || referencedByRepo(it)
         }
         if (copyUrls.isNotEmpty()) {
             copyCleanupScope.launch { copyUrls.forEach { removeLocalCopy(it) } }
         }
         if (vod) {
-            removeSetMemberships(activeSourceSetId(), targetUrls)
             refreshSets()
-            if (remaining.isEmpty()) {
+            if (_vodItems.value.isEmpty()) {
                 ApiConfig.get().clearVodConfig()
                 _activeUrl.value = ""
                 AppBootstrap.retry()
@@ -599,10 +498,15 @@ class ConfigManageViewModel(
     }
 
     fun commitAdd(vod: Boolean, name: String, url: String) {
+        if (vod && (CustomPyStore.isSpiderLine(name, url) || CustomPyStore.isCombinedEntry(url))) {
+            // 单条 PY 或合集都进当前合集的线路清单，不单独进订阅列表。
+            addLinesToActiveSet(name, url)
+            if (_vodItems.value.size == 1) switchToVod(parseSubscribe(_vodItems.value.first()))
+            return
+        }
         val mode = if (vod) SubscribeMode.Vod else SubscribeMode.Live
         val newItems = saveSubscribe(mode, name, url)
         if (vod) {
-            addToActiveSet(url)
             refreshSets()
             if (_vodItems.value.size == 1) switchToVod(parseSubscribe(_vodItems.value.first()))
         } else {
@@ -612,140 +516,78 @@ class ConfigManageViewModel(
     }
 
     fun addLocalSource(name: String, url: String): Boolean {
-        val existed = loadSubscribes(SubscribeMode.Vod).any { parseSubscribe(it).url == url }
-        saveSubscribe(SubscribeMode.Vod, name, url)
-        addToActiveSet(url)
-        refreshSets()
+        val (sets, activeId) = CustomPyStore.load()
+        val existed = sets.firstOrNull { it.id == activeId }
+            ?.lines?.any { it.url == url } == true ||
+            loadSubscribes(SubscribeMode.Vod).any { parseSubscribe(it).url == url }
+        addLinesToActiveSet(name, url)
         return existed
     }
 
-    // ---- 多套自定义站源 ----
+    /** 把一条 PY 线路（或一个合集里的全部线路）加进当前合集清单。 */
+    private fun addLinesToActiveSet(name: String, url: String) {
+        val (_, activeId) = CustomPyStore.load()
+        if (CustomPyStore.isCombinedEntry(url)) {
+            CustomPyStore.addLines(
+                activeId,
+                readCombinedLines(url).map { (n, u) -> PyLine(n, u, true) },
+            )
+        } else {
+            CustomPyStore.addLines(activeId, listOf(PyLine(name.ifEmpty { url }, url, true)))
+        }
+        refreshSets()
+    }
+
+    // ---- 自定义 PY 合集：一套 = 一份线路清单，对外只有一个源 ----
 
     private fun refreshSets() {
-        _sourceSets.value = loadSourceSets()
-        _activeSetId.value = activeSourceSetId()
-        _setDisabledUrls.value = sourceSetDisabledUrls(_activeSetId.value)
-        _vodItems.value = filteredVodSubscribeValues()
-    }
-
-    private fun addToActiveSet(url: String) {
-        val setId = activeSourceSetId()
-        val members = ArrayList(KV.get(KVKeys.SOURCE_SET_MEMBERS, ArrayList<String>()))
-        val entry = setId + SUBSCRIBE_SPLIT + url
-        if (entry !in members) {
-            members.add(entry)
-            KV.put(KVKeys.SOURCE_SET_MEMBERS, members)
-        }
-        val disabled = ArrayList(KV.get(KVKeys.SOURCE_SET_DISABLED, ArrayList<String>()))
-        if (disabled.remove(entry)) KV.put(KVKeys.SOURCE_SET_DISABLED, disabled)
-    }
-
-    private fun removeSetMemberships(setId: String, urls: List<String>) {
-        if (urls.isEmpty()) return
-        val prefix = setId + SUBSCRIBE_SPLIT
-        val members = KV.get(KVKeys.SOURCE_SET_MEMBERS, ArrayList<String>())
-            .filterNot { it.startsWith(prefix) && it.substringAfter(SUBSCRIBE_SPLIT) in urls }
-        KV.put(KVKeys.SOURCE_SET_MEMBERS, ArrayList(members))
-        val disabled = KV.get(KVKeys.SOURCE_SET_DISABLED, ArrayList<String>())
-            .filterNot { it.startsWith(prefix) && it.substringAfter(SUBSCRIBE_SPLIT) in urls }
-        KV.put(KVKeys.SOURCE_SET_DISABLED, ArrayList(disabled))
+        val (sets, activeId) = CustomPyStore.ensureSynced()
+        _pySets.value = sets
+        _sourceSets.value = sets.map { SourceSet(it.id, it.name) }
+        _activeSetId.value = activeId
+        _setDisabledUrls.value = sets.firstOrNull { it.id == activeId }
+            ?.lines?.filterNot { it.enabled }?.map { it.url }?.toSet() ?: emptySet()
+        _vodItems.value = loadSubscribes(SubscribeMode.Vod)
     }
 
     fun createSourceSet(name: String) {
-        val sets = loadSourceSets()
         val cleanName = sanitizeConfigText(name).ifEmpty {
-            str(R.string.config_source_set_numbered, sets.size + 1)
+            str(R.string.config_source_set_numbered, _pySets.value.size + 1)
         }
-        val id = "set_" + System.currentTimeMillis()
-        KV.put(
-            KVKeys.SOURCE_SETS,
-            ArrayList((sets + SourceSet(id, cleanName)).map { it.id + SUBSCRIBE_SPLIT + it.name }),
-        )
-        switchSourceSet(id)
+        CustomPyStore.createSet(cleanName)
+        refreshSets()
     }
 
     fun renameSourceSet(id: String, name: String) {
         val cleanName = sanitizeConfigText(name)
         if (cleanName.isEmpty()) return
-        val sets = loadSourceSets().map { if (it.id == id) it.copy(name = cleanName) else it }
-        KV.put(KVKeys.SOURCE_SETS, ArrayList(sets.map { it.id + SUBSCRIBE_SPLIT + it.name }))
+        CustomPyStore.renameSet(id, cleanName)
         refreshSets()
     }
 
     fun deleteSourceSet(id: String) {
-        if (id == DEFAULT_SOURCE_SET_ID || id == activeSourceSetId()) {
+        if (_pySets.value.size <= 1) {
             _toastEvent.value = str(R.string.config_source_set_delete_denied)
             return
         }
-        val sets = loadSourceSets().filterNot { it.id == id }
-        KV.put(KVKeys.SOURCE_SETS, ArrayList(sets.map { it.id + SUBSCRIBE_SPLIT + it.name }))
-        val memberUrls = sourceSetMemberUrls(id)
-        val otherUrls = sets.flatMap { sourceSetMemberUrls(it.id) }.toSet()
-        val exclusive = memberUrls.filter { it !in otherUrls && it != _activeUrl.value }
-        val remaining = loadSubscribes(SubscribeMode.Vod)
-            .filterNot { parseSubscribe(it).url in exclusive }
-        KV.put(KVKeys.SUBSCRIBE_LIST, ArrayList(remaining))
-        removeSetMemberships(id, memberUrls)
-        BootGuard.forgetSources(exclusive)
-        _disabledUrls.value = _disabledUrls.value - exclusive.toSet()
-        val copyUrls = exclusive.filterNot {
-            activeInEitherMode(it) || referencedBySubscribes(it) || referencedByRepo(it)
-        }
-        if (copyUrls.isNotEmpty()) {
-            copyCleanupScope.launch { copyUrls.forEach { removeLocalCopy(it) } }
-        }
+        val deletedUrl = _pySets.value.firstOrNull { it.id == id }?.combinedUrl.orEmpty()
+        CustomPyStore.deleteSet(id)
         refreshSets()
+        if (deletedUrl.isNotEmpty() && deletedUrl == _activeUrl.value) {
+            _vodItems.value.firstOrNull()?.let { switchToVod(parseSubscribe(it)) }
+        }
     }
 
+    /** 切到另一套编辑（影视一套、音乐一套），不换正在用的源。 */
     fun switchSourceSet(id: String) {
-        if (loadSourceSets().none { it.id == id }) return
-        KV.put(KVKeys.SOURCE_SET_ACTIVE, id)
-        refreshSets()
-        val enabled = _vodItems.value
-            .map { parseSubscribe(it) }
-            .filter { it.url !in _setDisabledUrls.value }
-        when {
-            enabled.isEmpty() -> {
-                if (_activeUrl.value.isNotEmpty()) {
-                    ApiConfig.get().clearVodConfig()
-                    _activeUrl.value = ""
-                    AppBootstrap.retry()
-                }
-            }
-            enabled.none { it.url == _activeUrl.value } -> switchToVod(enabled.first())
-        }
-    }
-
-    fun toggleSetItemEnabled(url: String, enabled: Boolean) {
-        val entry = activeSourceSetId() + SUBSCRIBE_SPLIT + url
-        val disabled = ArrayList(KV.get(KVKeys.SOURCE_SET_DISABLED, ArrayList<String>()))
-        if (enabled) disabled.remove(entry) else if (entry !in disabled) disabled.add(entry)
-        KV.put(KVKeys.SOURCE_SET_DISABLED, disabled)
-        refreshSets()
-    }
-
-    fun moveSetItemUp(url: String) {
-        val setId = activeSourceSetId()
-        val members = ArrayList(KV.get(KVKeys.SOURCE_SET_MEMBERS, ArrayList<String>()))
-        val indices = members.indices.filter { members[it].startsWith(setId + SUBSCRIBE_SPLIT) }
-        val position = indices.indexOfFirst {
-            members[it].substring(setId.length + SUBSCRIBE_SPLIT.length) == url
-        }
-        if (position <= 0) return
-        val a = indices[position]
-        val b = indices[position - 1]
-        val tmp = members[a]
-        members[a] = members[b]
-        members[b] = tmp
-        KV.put(KVKeys.SOURCE_SET_MEMBERS, members)
+        CustomPyStore.switchActive(id)
         refreshSets()
     }
 
     /**
-     * 手动保存草稿：关掉/调序/删除只在按保存时才写入，不自动保存，取消不生效。
-     * removedUrls 是草稿里点删除的线路：保存后从当前套装移除；
-     * 其他套装里还有同一条线路时只移出当前套装，不动别的套装；
-     * 哪个套装都不剩了才把订阅条目一并删掉。
+     * 手动保存草稿：顺序/开关/删除/改名写回当前合集的线路清单，
+     * 然后重新合成一个源。取消不调用，草稿丢弃。
+     * 草稿为空又没删任何线路时不写，防止页面没读到数据时把线路清掉。
      */
     fun applyCustomDraft(
         orderedUrls: List<String>,
@@ -753,115 +595,69 @@ class ConfigManageViewModel(
         removedUrls: Set<String> = emptySet(),
         renames: Map<String, String> = emptyMap(),
     ) {
-        // 草稿是空的又没删任何线路，说明页面没读到线路
-        // （旧数据没读回时点过保存），这时绝不能把当前套装的
-        // 成员关系清掉，旧数据只增不丢。真想关掉全部线路走开关，
-        // orderedUrls 里仍然有地址，不受影响。
         if (orderedUrls.isEmpty() && removedUrls.isEmpty()) return
-        val setId = activeSourceSetId()
-        val prefix = setId + SUBSCRIBE_SPLIT
-        val allMembers = KV.get(KVKeys.SOURCE_SET_MEMBERS, ArrayList<String>())
-        val others = allMembers.filterNot { it.startsWith(prefix) }
-        // 当前套装里非 PY/JS 的成员（合集入口、普通订阅）不在草稿范围，
-        // 保存时保留，不能被线路草稿顺手清掉。
-        val byUrl = loadSubscribes(SubscribeMode.Vod)
-            .map { parseSubscribe(it) }.associateBy { it.url }
-        val preserved = sourceSetMemberUrls(setId).filter { url ->
-            url !in orderedUrls && url !in removedUrls &&
-                (byUrl[url]?.let { !isCustomSpider(it) } ?: true)
-        }
-        KV.put(
-            KVKeys.SOURCE_SET_MEMBERS,
-            ArrayList(others + (orderedUrls + preserved).map { prefix + it }),
-        )
-        val otherDisabled = KV.get(KVKeys.SOURCE_SET_DISABLED, ArrayList<String>())
-            .filterNot { it.startsWith(prefix) }
-        val preservedDisabled = sourceSetDisabledUrls(setId).filter { url ->
-            url !in orderedUrls && url !in removedUrls &&
-                (byUrl[url]?.let { !isCustomSpider(it) } ?: true)
-        }
-        KV.put(
-            KVKeys.SOURCE_SET_DISABLED,
-            ArrayList(
-                otherDisabled +
-                    (disabledUrls.filter { it in orderedUrls } + preservedDisabled)
-                        .map { prefix + it },
-            ),
-        )
-        // 编辑站点里改的名字，保存时写回订阅条目。
-        val cleanRenames = renames.filterKeys { it in orderedUrls }
-            .mapValues { sanitizeConfigText(it.value) }
-            .filterValues { it.isNotEmpty() }
-        if (removedUrls.isNotEmpty() || cleanRenames.isNotEmpty()) {
-            val stillInOtherSets = others
-                .map { it.substringAfter(SUBSCRIBE_SPLIT) }.toSet()
-            val goneUrls = removedUrls.filter { it !in stillInOtherSets }
-            val updated = loadSubscribes(SubscribeMode.Vod)
-                .filterNot { parseSubscribe(it).url in goneUrls }
-                .map { value ->
-                    val item = parseSubscribe(value)
-                    val newName = cleanRenames[item.url]
-                    if (newName != null) newName + SUBSCRIBE_SPLIT + item.url else value
-                }
-            KV.put(KVKeys.SUBSCRIBE_LIST, ArrayList(updated))
-        }
+        val (sets, activeId) = CustomPyStore.load()
+        val set = sets.firstOrNull { it.id == activeId } ?: return
+        val byUrl = set.lines.associateBy { it.url }
+        val lines = orderedUrls
+            .filter { it !in removedUrls }
+            .mapNotNull { url ->
+                byUrl[url]?.copy(
+                    name = renames[url]?.let { sanitizeConfigText(it) }
+                        ?.ifEmpty { null } ?: byUrl[url]!!.name,
+                    enabled = url !in disabledUrls,
+                )
+            }
+        // 草稿里没有的旧线路（比如刚导入还没进草稿的）保留在后面，不丢。
+        val kept = set.lines.filter { it.url !in orderedUrls && it.url !in removedUrls }
+        CustomPyStore.updateLines(activeId, lines + kept)
         refreshSets()
     }
 
     /**
-     * 保存并使用自定义站源：启用的 PY/JS 全部合成一个合集站源再切过去，
-     * 每个 PY/JS 是合集里的一条线路，不再一个个单独用。合不了才退回第一个。
+     * 保存并使用：切到当前合集这一个源。源里面每条 PY 是一条线路，
+     * 详情/播放换线路就是换 PY，和平时一个站源多条线路一个意思。
      */
     fun saveAndUseCombinedCustom(enabledItems: List<SubscribeSource>): Boolean {
-        if (enabledItems.isEmpty()) return false
-        val setLabel = loadSourceSets().firstOrNull { it.id == activeSourceSetId() }?.name.orEmpty()
-        val combined = buildCombinedCustomConfig(enabledItems.map { it.name to it.url }, setLabel)
-        if (combined == null) {
-            requestSwitch(enabledItems.first(), true)
-            return false
-        }
-        val (name, api) = combined
-        saveSubscribe(SubscribeMode.Vod, name, api)
-        addToActiveSet(api)
+        val (sets, activeId) = CustomPyStore.ensureSynced()
+        val set = sets.firstOrNull { it.id == activeId } ?: return false
+        if (set.combinedUrl.isEmpty()) return false
         refreshSets()
-        switchToVod(SubscribeSource(name, api))
+        switchToVod(SubscribeSource(set.combinedName, set.combinedUrl))
         return true
     }
 
-    /** 保存并使用：切到当前套装第一个启用的站源（当前已启用则保持）。 */
-    fun saveAndUseActiveSet(): Int {
-        val enabled = _vodItems.value
-            .map { parseSubscribe(it) }
-            .filter { it.url !in _setDisabledUrls.value }
-        if (enabled.isNotEmpty() && enabled.none { it.url == _activeUrl.value }) {
-            switchToVod(enabled.first())
-        }
-        return enabled.size
-    }
-
-    // ---- 批量导入 ----
+    // ---- 批量导入：PY 文件直接进当前合集的线路清单 ----
 
     fun batchImportOne(name: String, url: String): BatchImportResult {
         val cleanUrl = sanitizeConfigText(url)
         if (!isSupportedSourceUrl(cleanUrl)) {
             return BatchImportResult(name, cleanUrl, false, str(R.string.config_batch_import_bad_url))
         }
-        val existed = loadSubscribes(SubscribeMode.Vod).any { parseSubscribe(it).url == cleanUrl }
-        // 批量导入回调的是合集入口：先把合集里面的每条线路登记进
-        // 订阅列表和当前套装，自定义站源页才能数到条数
-        // （全部/PY/JS 和底部保存并使用 · N 都按线路数），
-        // 不然只剩合集一条、被页面过滤掉，数量永远是 0。
-        if ("combined_" in cleanUrl) {
-            readCombinedLines(cleanUrl).forEach { (lineName, lineUrl) ->
-                saveSubscribe(SubscribeMode.Vod, lineName, lineUrl)
-                addToActiveSet(lineUrl)
+        val (sets, activeId) = CustomPyStore.load()
+        val activeSet = sets.firstOrNull { it.id == activeId }
+        val existed = when {
+            CustomPyStore.isCombinedEntry(cleanUrl) -> {
+                val lines = readCombinedLines(cleanUrl)
+                lines.isNotEmpty() && lines.all { (_, u) ->
+                    activeSet?.lines?.any { it.url == u } == true
+                }
+            }
+            CustomPyStore.isSpiderLine(name, cleanUrl) ->
+                activeSet?.lines?.any { it.url == cleanUrl } == true
+            else -> loadSubscribes(SubscribeMode.Vod).any { parseSubscribe(it).url == cleanUrl }
+        }
+        when {
+            CustomPyStore.isCombinedEntry(cleanUrl) ||
+                CustomPyStore.isSpiderLine(name, cleanUrl) ->
+                addLinesToActiveSet(name.ifEmpty { deriveSourceName(cleanUrl) }, cleanUrl)
+            else -> {
+                saveSubscribe(SubscribeMode.Vod, name.ifEmpty { deriveSourceName(cleanUrl) }, cleanUrl)
+                refreshSets()
             }
         }
-        saveSubscribe(SubscribeMode.Vod, name.ifEmpty { deriveSourceName(cleanUrl) }, cleanUrl)
-        addToActiveSet(cleanUrl)
-        refreshSets()
         if (_activeUrl.value.isEmpty()) {
-            switchToVod(parseSubscribe(_vodItems.value.firstOrNull { parseSubscribe(it).url == cleanUrl } ?: return BatchImportResult(name, cleanUrl, true, "")))
+            _vodItems.value.firstOrNull()?.let { switchToVod(parseSubscribe(it)) }
         }
         return BatchImportResult(
             name.ifEmpty { deriveSourceName(cleanUrl) },
@@ -889,14 +685,27 @@ class ConfigManageViewModel(
                 }
             }
         }
-        // 粘贴的多个 PY/JS 地址也合成一个合集站源，每条是一条线路。
+        // 粘贴的多个 PY/JS 地址直接进当前合集清单，每条是一条线路。
         if (spiderLines.isNotEmpty()) {
-            val setLabel = loadSourceSets().firstOrNull { it.id == activeSourceSetId() }?.name.orEmpty()
-            val combined = buildCombinedCustomConfig(spiderLines.map { it.name to it.url }, setLabel)
-            if (combined == null) {
-                spiderLines.forEach { results.add(batchImportOne(it.name, it.url)) }
-            } else {
-                results.add(batchImportOne(combined.first, combined.second))
+            val (_, activeId) = CustomPyStore.load()
+            val added = CustomPyStore.addLines(
+                activeId,
+                spiderLines.map { PyLine(it.name, it.url, true) },
+            )
+            refreshSets()
+            spiderLines.forEach { line ->
+                results.add(
+                    BatchImportResult(
+                        line.name, line.url, true,
+                        str(
+                            if (added > 0) R.string.config_batch_import_ok
+                            else R.string.config_batch_import_existed
+                        ),
+                    ),
+                )
+            }
+            if (_activeUrl.value.isEmpty()) {
+                _vodItems.value.firstOrNull()?.let { switchToVod(parseSubscribe(it)) }
             }
         }
         return results
@@ -934,21 +743,21 @@ class ConfigManageViewModel(
 
     fun commitEdit(vod: Boolean, target: SubscribeSource, name: String, url: String) {
         if (url.isEmpty()) return
+        if (vod && CustomPyStore.isCombinedEntry(target.url)) {
+            // 合集入口不能改地址；改名就是改套装名，线路在自定义站源里编辑。
+            val (sets, _) = CustomPyStore.load()
+            sets.firstOrNull { it.combinedUrl == target.url }?.let { set ->
+                if (name.isNotBlank()) CustomPyStore.renameSet(set.id, sanitizeConfigText(name))
+            }
+            refreshSets()
+            closeEdit()
+            return
+        }
         val mode = if (vod) SubscribeMode.Vod else SubscribeMode.Live
         val newValue = (name.ifEmpty { url }) + SUBSCRIBE_SPLIT + url
         val oldValue = _selected.value.firstOrNull { parseSubscribe(it).url == target.url }
         val updated = updateSubscribe(mode, target, name, url)
         if (vod) {
-            if (target.url != url) {
-                listOf(KVKeys.SOURCE_SET_MEMBERS, KVKeys.SOURCE_SET_DISABLED).forEach { key ->
-                    val entries = KV.get(key, ArrayList<String>()).map { entry ->
-                        val setId = entry.substringBefore(SUBSCRIBE_SPLIT)
-                        val entryUrl = entry.substringAfter(SUBSCRIBE_SPLIT)
-                        if (entryUrl == target.url) setId + SUBSCRIBE_SPLIT + url else entry
-                    }
-                    KV.put(key, ArrayList(entries.distinct()))
-                }
-            }
             refreshSets()
         } else {
             _liveItems.value = updated

@@ -113,6 +113,7 @@ internal fun sourceCategory(item: SubscribeSource): SourceCategory {
     val name = item.name.lowercase()
     val url = item.url.lowercase().substringBefore('?').substringBefore(';')
     return when {
+        "combined_" in url -> if (name.startsWith("js")) SourceCategory.Js else SourceCategory.Py
         name.startsWith("py合集") -> SourceCategory.Py
         name.startsWith("js合集") -> SourceCategory.Js
         url.endsWith(".py") || name.endsWith(".py") || "/py/" in url ||
@@ -172,6 +173,7 @@ fun ConfigManageScreen(onNavigateBack: () -> Unit, initialMode: String? = null) 
     val sourceSets by vm.sourceSets.collectAsState()
     val activeSetId by vm.activeSetId.collectAsState()
     val setDisabledUrls by vm.setDisabledUrls.collectAsState()
+    val pySets by vm.pySets.collectAsState()
     val tmdbState by vm.tmdbState().collectAsState()
     val tmdbTesting by vm.tmdbTesting().collectAsState()
 
@@ -452,36 +454,12 @@ fun ConfigManageScreen(onNavigateBack: () -> Unit, initialMode: String? = null) 
                     }
                 } else {
                     val ordered = remember(configItems, activeUrl, liveActiveUrl, liveFollow, vodMode, category, sortMode, latencies.toMap()) {
-                        val hasCombined = vodMode && configItems.any {
-                            val parsed = parseSubscribe(it)
-                            "合集" in parsed.name && "combined_" in parsed.url
-                        }
-                        val visibleItems = if (hasCombined) {
-                            // 合集已生成：单独 PY/JS 线路在任何分类都不再一个个列，
-                            // 只留合集一个源，线路去自定义站源里编辑。
-                            configItems.filter {
-                                val parsed = parseSubscribe(it)
-                                "combined_" in parsed.url ||
-                                    (sourceCategory(parsed) != SourceCategory.Py &&
-                                        sourceCategory(parsed) != SourceCategory.Js)
-                            }
-                        } else configItems
+                        // 订阅列表里只有普通订阅和每套一个合集入口，
+                        // 单条 PY 线路不在这里，不用再过滤藏线路。
                         val filtered = if (vodMode && category != SourceCategory.All) {
-                            visibleItems.filter { sourceCategory(parseSubscribe(it)) == category }
-                        } else if (vodMode && visibleItems.any {
-                                val parsed = parseSubscribe(it)
-                                "合集" in parsed.name && "combined_" in parsed.url
-                            }
-                        ) {
-                            // 已有合集站源时，全部列表只留合集一个入口，
-                            // 单独的 PY/JS 线路收进自定义站源里管理。
-                            visibleItems.filter {
-                                val cat = sourceCategory(parseSubscribe(it))
-                                cat != SourceCategory.Py && cat != SourceCategory.Js ||
-                                    "combined_" in parseSubscribe(it).url
-                            }
+                            configItems.filter { sourceCategory(parseSubscribe(it)) == category }
                         } else {
-                            visibleItems
+                            configItems
                         }
                         when {
                             vodMode && sortMode == 1 -> filtered.sortedBy { parseSubscribe(it).name.lowercase() }
@@ -592,7 +570,9 @@ fun ConfigManageScreen(onNavigateBack: () -> Unit, initialMode: String? = null) 
     if (customSheetOpen) {
         CustomSourceSheet(
             vm = vm,
-            items = vodItems,
+            // 编辑页只列当前合集的线路清单；对外只有一个合集源。
+            items = pySets.firstOrNull { it.id == activeSetId }?.lines
+                ?.map { it.name + "\t" + it.url } ?: emptyList(),
             sourceSets = sourceSets,
             activeSetId = activeSetId,
             setDisabledUrls = setDisabledUrls,
@@ -989,8 +969,8 @@ private fun CustomSourceSheet(
     var renameSet by remember { mutableStateOf<SourceSet?>(null) }
     var deleteSet by remember { mutableStateOf<SourceSet?>(null) }
 
+    // items 就是当前合集的线路清单，有什么列什么，不再按分类过滤藏线路。
     val customItems = items.map { parseSubscribe(it) }.filter { "combined_" !in it.url }
-        .filter { sourceCategory(it) == SourceCategory.Py || sourceCategory(it) == SourceCategory.Js }
     // 草稿：关掉/调序/删除先只改这里，按保存才写入，不自动保存。取消就丢弃。
     var draftOrder by remember(activeSetId) { mutableStateOf(customItems.map { it.url }) }
     var draftDisabled by remember(activeSetId) { mutableStateOf(setDisabledUrls) }
@@ -1011,13 +991,13 @@ private fun CustomSourceSheet(
             }
         }
     val shownOrdered = when (category) {
-        SourceCategory.Py -> orderedItems.filter { sourceCategory(it) == SourceCategory.Py }
+        SourceCategory.Py -> orderedItems.filter { sourceCategory(it) != SourceCategory.Js }
         SourceCategory.Js -> orderedItems.filter { sourceCategory(it) == SourceCategory.Js }
         else -> orderedItems
     }
     // 计数按草稿实时算：导入几条、删掉几条，全部/PY/JS 和
     // 底部保存并使用 · N 立刻跟着变，不等保存。
-    val pyCount = orderedItems.count { sourceCategory(it) == SourceCategory.Py }
+    val pyCount = orderedItems.count { sourceCategory(it) != SourceCategory.Js }
     val jsCount = orderedItems.count { sourceCategory(it) == SourceCategory.Js }
     val enabledCount = orderedItems.count { it.url !in draftDisabled }
     val latestShownOrdered by rememberUpdatedState(shownOrdered)
@@ -1151,7 +1131,15 @@ private fun CustomSourceSheet(
                     }
                 }
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
+            // 对外只有一个合集源，下面一条条是源里面的 PY 线路。
+            Text(
+                text = (sourceSets.firstOrNull { it.id == activeSetId }?.name ?: "PY合集") +
+                    "合集 · " + orderedItems.size + "条线路",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.height(8.dp))
             if (shownOrdered.isEmpty() && draftRemoved.isEmpty()) {
                 Text(
                     text = stringResource(R.string.config_custom_empty),
@@ -1165,7 +1153,7 @@ private fun CustomSourceSheet(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(shownOrdered, key = { it.url }) { item ->
-                    val isPy = sourceCategory(item) == SourceCategory.Py
+                    val isPy = sourceCategory(item) != SourceCategory.Js
                     val isDragging = draggingUrl == item.url
                     Surface(
                         modifier = Modifier.fillMaxWidth()

@@ -159,10 +159,14 @@ object KVKeys {
     const val SOURCE_NAME_CACHE = "source_name_cache"
     const val SUBSCRIBE_LIST = "subscribe_list"
     const val LIVE_SUBSCRIBE_LIST = "live_subscribe_list"
+    // 旧自定义站源存储（套装/成员/开关三份），新模型只在首次打开时读它迁移，
+    // 之后不再写。保留键名是为了把旧 PY 线路一条不丢地收进新清单。
     const val SOURCE_SETS = "source_sets"
     const val SOURCE_SET_ACTIVE = "source_set_active"
     const val SOURCE_SET_MEMBERS = "source_set_members"
     const val SOURCE_SET_DISABLED = "source_set_disabled"
+    // 自定义 PY 合集新模型：一份 JSON 存全部套装和各自的线路清单。
+    const val CUSTOM_PY_SETS = "custom_py_sets_v2"
     const val THEME_SOURCE = "theme_source"
     const val THEME_MODE = "theme_mode"
     const val THEME_SEED = "theme_seed"

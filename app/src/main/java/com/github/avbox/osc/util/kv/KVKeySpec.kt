@@ -204,6 +204,7 @@ class KVKeySpec : KVDecoder.TypeRegistry {
             })
             register(KVKeys.SOURCE_SET_DISABLED, object : TypeToken<ArrayList<String>>() {
             })
+            register(KVKeys.CUSTOM_PY_SETS, "")
             register(KVKeys.LOCAL_SOURCE_TREES, object : TypeToken<ArrayList<String>>() {
             })
             register(KVKeys.LIVE_GROUP_LIST, TypeToken.get(JsonArray::class.java))
