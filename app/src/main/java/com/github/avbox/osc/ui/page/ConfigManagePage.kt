@@ -1287,7 +1287,11 @@ private fun CustomSourceSheet(
     if (newSetOpen) {
         SetNameDialog(
             title = stringResource(R.string.config_source_set_new_title),
-            initialName = "PY合集" + (sourceSets.size + 1),
+            initialName = when {
+                sourceSets.none { it.name.contains("影视") } -> "影视PY"
+                sourceSets.none { it.name.contains("音乐") } -> "音乐PY"
+                else -> "PY合集" + (sourceSets.size + 1)
+            },
             onDismiss = { newSetOpen = false },
             onSave = { name ->
                 vm.createSourceSet(name)

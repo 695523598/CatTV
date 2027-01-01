@@ -229,7 +229,7 @@ internal fun combinedSourceName(count: Int, hasJs: Boolean, hasPy: Boolean, labe
         else -> "PY合集"
     }
     // 两套三套合集靠套装名区分：PY合集 · 套装名 · N条线路
-    return if (label.isBlank()) "$base · ${count}条线路" else "$base · $label · ${count}条线路"
+    return when { label.isBlank() -> "$base · ${count}条线路"; label.endsWith("PY") -> "${label}合集 · ${count}条线路"; else -> "$base · $label · ${count}条线路" }
 }
 
 /**
