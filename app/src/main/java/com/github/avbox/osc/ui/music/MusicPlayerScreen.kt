@@ -9,6 +9,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -46,6 +47,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
@@ -73,6 +76,10 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.platform.LocalContext
+import android.content.Context
+import android.media.AudioManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -116,6 +123,7 @@ fun MusicPlayerScreen(
     onCast: () -> Unit,
 ) {
     var queueVisible by remember { mutableStateOf(false) }
+    var showLyrics by remember { mutableStateOf(false) }
     var seed by remember { mutableStateOf<Int?>(null) }
     val darkTheme = AppThemeState.isDark(isSystemInDarkTheme())
     val colorScheme = seed?.let { argb ->
@@ -148,30 +156,47 @@ fun MusicPlayerScreen(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(horizontal = 28.dp, vertical = 8.dp),
+                        .padding(horizontal = 28.dp, vertical = 8.dp)
+                        .pointerInput(state.lyrics.isNotEmpty(), showLyrics) {
+                            var totalDrag = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = { totalDrag = 0f },
+                                onDragEnd = {
+                                    // 苹果播放器式样：向左滑动呈现歌词，向右滑动回到封面
+                                    if (totalDrag < -80f && state.lyrics.isNotEmpty()) {
+                                        showLyrics = true
+                                    } else if (totalDrag > 80f) {
+                                        showLyrics = false
+                                    }
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    totalDrag += dragAmount
+                                    if (kotlin.math.abs(totalDrag) > 24f) change.consume()
+                                },
+                            )
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
-                    val side = minOf(maxWidth * 0.84f, maxHeight)
-                    MusicCover(
-                        artwork = state.artwork,
-                        side = side,
-                        onSeed = { argb -> if (argb != null) seed = argb },
-                    )
+                    if (showLyrics && state.lyrics.isNotEmpty()) {
+                        MusicLyrics(
+                            lines = state.lyrics,
+                            positionMs = state.positionMs,
+                            onSeekLine = onSeek,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        val side = minOf(maxWidth * 0.92f, maxHeight)
+                        MusicCover(
+                            artwork = state.artwork,
+                            side = side,
+                            playing = state.playing,
+                            onSeed = { argb -> if (argb != null) seed = argb },
+                        )
+                    }
                 }
 
                 MusicInfo(title = state.title, subtitle = state.subtitle)
 
-                if (state.lyrics.isNotEmpty()) {
-                    MusicLyrics(
-                        lines = state.lyrics,
-                        positionMs = state.positionMs,
-                        onSeekLine = onSeek,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp),
-                    )
-                }
 
                 MusicWaveProgress(
                     positionMs = state.positionMs,
@@ -196,7 +221,11 @@ fun MusicPlayerScreen(
                         .padding(top = 16.dp),
                 )
 
-                Spacer(Modifier.height(22.dp))
+                MusicVolumeBar(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 36.dp).padding(top = 14.dp),
+                )
+
+                Spacer(Modifier.height(18.dp))
 
                 CompositionLocalProvider(LocalTopBarGlassBackdrop provides backdrop) {
                     MusicBottomActions(
@@ -206,6 +235,9 @@ fun MusicPlayerScreen(
                         onToggleCollect = onToggleCollect,
                         onCast = onCast,
                         onOpenQueue = { queueVisible = true },
+                        lyricsActive = showLyrics && state.lyrics.isNotEmpty(),
+                        hasLyrics = state.lyrics.isNotEmpty(),
+                        onToggleLyrics = { if (state.lyrics.isNotEmpty()) showLyrics = !showLyrics },
                     )
                 }
 
@@ -329,13 +361,16 @@ private fun MusicBottomActions(
     onToggleCollect: () -> Unit,
     onCast: () -> Unit,
     onOpenQueue: () -> Unit,
+    lyricsActive: Boolean = false,
+    hasLyrics: Boolean = false,
+    onToggleLyrics: () -> Unit = {},
 ) {
     val modeIcon = when (playMode) {
         MusicPlayMode.SINGLE -> R.drawable.ic_repeat_one
         MusicPlayMode.LIST -> R.drawable.ic_repeat
         MusicPlayMode.ORDER -> R.drawable.ic_order_play
     }
-    val segmentCount = 4
+    val segmentCount = 5
     Box(
         modifier = Modifier.fillMaxWidth(),
         contentAlignment = Alignment.Center,
@@ -343,10 +378,8 @@ private fun MusicBottomActions(
         Box(
             modifier = Modifier
                 .width(PlaybackControlsWidth)
-                .height(66.dp)
-                .clip(CapsuleShape)
-                .background(MaterialTheme.colorScheme.surfaceContainer)
-                .padding(8.dp),
+                .height(52.dp)
+                .padding(horizontal = 8.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxSize(),
@@ -383,13 +416,29 @@ private fun MusicBottomActions(
                     onClick = onCast,
                     modifier = Modifier.weight(1f),
                 )
+                Box(
+                    modifier = Modifier.weight(1f).fillMaxHeight()
+                        .clickable(enabled = hasLyrics, onClick = onToggleLyrics),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.MusicNote,
+                        contentDescription = null,
+                        tint = when {
+                            lyricsActive -> MaterialTheme.colorScheme.primary
+                            hasLyrics -> MaterialTheme.colorScheme.onSurfaceVariant
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+                        },
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
                 BottomActionItem(
                     iconRes = R.drawable.ic_music_queue,
                     label = stringResource(R.string.music_episodes),
                     active = false,
                     activeColor = MaterialTheme.colorScheme.primary,
                     onActiveColor = MaterialTheme.colorScheme.onPrimary,
-                    shape = segmentShape(index = 3, count = segmentCount),
+                    shape = segmentShape(index = 4, count = segmentCount),
                     onClick = onOpenQueue,
                     modifier = Modifier.weight(1f),
                 )
@@ -417,7 +466,7 @@ private fun BottomActionItem(
         label = "bottomActionScale",
     )
     val background by animateColorAsState(
-        targetValue = if (active) activeColor else MaterialTheme.colorScheme.surfaceBright,
+        targetValue = Color.Transparent,
         animationSpec = tween(durationMillis = 250),
         label = "bottomActionColor",
     )
@@ -437,7 +486,7 @@ private fun BottomActionItem(
         Icon(
             painter = painterResource(iconRes),
             contentDescription = label,
-            tint = if (active) onActiveColor else MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = if (active) activeColor else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(24.dp),
         )
     }
@@ -466,12 +515,19 @@ private fun segmentShape(index: Int, count: Int): Shape = when (index) {
 }
 
 @Composable
-private fun MusicCover(artwork: String, side: Dp, onSeed: (Int?) -> Unit) {
+private fun MusicCover(artwork: String, side: Dp, playing: Boolean, onSeed: (Int?) -> Unit) {
     val scope = rememberCoroutineScope()
+    val coverScale by animateFloatAsState(
+        targetValue = if (playing) 1f else 0.84f,
+        animationSpec = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessLow),
+        label = "coverScale",
+    )
     Box(
         modifier = Modifier
             .size(side)
-            .clip(RoundedCornerShape(16.dp))
+            .scale(coverScale)
+            .shadow(24.dp, RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh),
         contentAlignment = Alignment.Center,
     ) {
@@ -508,11 +564,11 @@ private fun MusicInfo(title: String, subtitle: String) {
             .fillMaxWidth()
             .padding(horizontal = 28.dp)
             .padding(bottom = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+        horizontalAlignment = Alignment.Start,
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.titleLarge,
+            style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
@@ -521,11 +577,11 @@ private fun MusicInfo(title: String, subtitle: String) {
         if (subtitle.isNotEmpty()) {
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 4.dp),
+                modifier = Modifier.padding(top = 2.dp),
             )
         }
     }
@@ -546,23 +602,23 @@ private fun MusicLyrics(
     LazyColumn(
         state = listState,
         modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.Start,
+        verticalArrangement = Arrangement.Top,
     ) {
         itemsIndexed(lines) { index, line ->
             val active = index == current
             Text(
                 text = line.text,
-                style = if (active) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
-                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                style = if (active) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
+                color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
                 fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                textAlign = TextAlign.Center,
+                textAlign = TextAlign.Start,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { onSeekLine(line.timeMs) }
-                    .padding(vertical = 6.dp),
+                    .padding(vertical = 10.dp),
             )
         }
     }
@@ -579,95 +635,25 @@ private fun MusicWaveProgress(
 ) {
     var dragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
-    var widthPx by remember { mutableFloatStateOf(1f) }
-    val amplitudes = remember { WaveAmplitudeCache() }
     val duration = durationMs.coerceAtLeast(1L)
     val fraction = if (dragging) dragFraction else (positionMs.toFloat() / duration).coerceIn(0f, 1f)
-
-    val phaseState = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(playing) {
-        if (!playing) {
-            phaseState.value = 0f
-            return@LaunchedEffect
-        }
-        var startNanos = 0L
-        var lastEmitNanos = 0L
-        while (true) {
-            withFrameNanos { now ->
-                if (startNanos == 0L) {
-                    startNanos = now
-                    lastEmitNanos = now
-                }
-                if (now - lastEmitNanos >= WAVE_FRAME_INTERVAL_NANOS) {
-                    lastEmitNanos = now
-                    val elapsed = (now - startNanos) % WAVE_PERIOD_NANOS
-                    phaseState.value = elapsed.toFloat() / WAVE_PERIOD_NANOS.toFloat() * TWO_PI
-                }
-            }
-        }
-    }
-
-    val playedColor = MaterialTheme.colorScheme.onSurface
-    val idleColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
-
     Column(modifier = modifier) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(40.dp)
-                .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
-                .pointerInput(durationMs) {
-                    detectTapGestures { offset ->
-                        if (durationMs > 0) {
-                            val target = (offset.x / size.width).coerceIn(0f, 1f)
-                            onSeek((target * durationMs).toLong())
-                        }
-                    }
-                }
-                .draggable(
-                    orientation = Orientation.Horizontal,
-                    state = rememberDraggableState { delta ->
-                        dragFraction = (dragFraction + delta / widthPx).coerceIn(0f, 1f)
-                    },
-                    onDragStarted = { offset ->
-                        dragging = true
-                        dragFraction = (offset.x / widthPx).coerceIn(0f, 1f)
-                    },
-                    onDragStopped = {
-                        dragging = false
-                        if (durationMs > 0) onSeek((dragFraction * durationMs).toLong())
-                    },
-                ),
-        ) {
-            val barWidth = 3.dp.toPx()
-            val step = barWidth + 1.5.dp.toPx()
-            val count = (size.width / step).toInt().coerceAtLeast(1)
-            val centerY = size.height / 2f
-            val minHeight = 4.dp.toPx()
-            val maxHeight = (size.height - 2.dp.toPx()).coerceAtLeast(minHeight)
-            val playedX = size.width * fraction
-            val phase = phaseState.value
-            val amplitudeValues = amplitudes.get(count, waveSeed)
-
-            for (index in 0 until count) {
-                val amplitude = amplitudeValues[index] *
-                    (0.84f + 0.16f * sin(phase + index * 0.35f))
-                val barHeight = (minHeight + (maxHeight - minHeight) * amplitude)
-                    .coerceIn(minHeight, maxHeight)
-                val x = index * step + barWidth / 2f
-                drawRoundRect(
-                    color = if (x <= playedX) playedColor else idleColor,
-                    topLeft = Offset(x - barWidth / 2f, centerY - barHeight / 2f),
-                    size = Size(barWidth, barHeight),
-                    cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
-                )
-            }
-        }
-
+        Slider(
+            value = fraction,
+            onValueChange = { dragging = true; dragFraction = it },
+            onValueChangeFinished = {
+                dragging = false
+                if (durationMs > 0) onSeek((dragFraction * durationMs).toLong())
+            },
+            colors = SliderDefaults.colors(
+                thumbColor = MaterialTheme.colorScheme.onSurface,
+                activeTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
+                inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f),
+            ),
+            modifier = Modifier.fillMaxWidth().height(28.dp),
+        )
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 6.dp),
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
@@ -676,7 +662,7 @@ private fun MusicWaveProgress(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                text = formatDuration(durationMs),
+                text = "-" + formatDuration((durationMs - if (dragging) (dragFraction * durationMs).toLong() else positionMs).coerceAtLeast(0L)),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -684,11 +670,46 @@ private fun MusicWaveProgress(
     }
 }
 
-private val SkipButtonSize = 64.dp
+@Composable
+private fun MusicVolumeBar(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val audio = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val maxVolume = remember { audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
+    var volume by remember { mutableFloatStateOf(audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVolume) }
+    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+            painter = painterResource(R.drawable.player_ic_volume),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(16.dp),
+        )
+        Slider(
+            value = volume,
+            onValueChange = {
+                volume = it
+                audio.setStreamVolume(AudioManager.STREAM_MUSIC, (it * maxVolume).toInt(), 0)
+            },
+            colors = SliderDefaults.colors(
+                thumbColor = MaterialTheme.colorScheme.onSurface,
+                activeTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
+                inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f),
+            ),
+            modifier = Modifier.weight(1f).padding(horizontal = 10.dp).height(28.dp),
+        )
+        Icon(
+            painter = painterResource(R.drawable.player_ic_volume),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}
 
-private val PlayButtonWidth = 84.dp
+private val SkipButtonSize = 72.dp
 
-private val PlayButtonHeight = 76.dp
+private val PlayButtonWidth = 88.dp
+
+private val PlayButtonHeight = 88.dp
 
 private val SkipToPlayGap = 20.dp
 
@@ -719,14 +740,12 @@ private fun MusicControls(
         Box(
             modifier = Modifier
                 .size(width = PlayButtonWidth, height = PlayButtonHeight)
-                .clip(PlayButtonShape)
-                .background(MaterialTheme.colorScheme.primary)
                 .clickable(onClick = onTogglePlay),
             contentAlignment = Alignment.Center,
         ) {
             if (buffering) {
                 CircularProgressIndicator(
-                    color = MaterialTheme.colorScheme.onPrimary,
+                    color = MaterialTheme.colorScheme.onSurface,
                     strokeWidth = 3.dp,
                     modifier = Modifier.size(34.dp),
                 )
@@ -736,8 +755,8 @@ private fun MusicControls(
                         if (playing) R.drawable.player_ic_pause else R.drawable.player_ic_play,
                     ),
                     contentDescription = stringResource(if (playing) R.string.common_pause else R.string.common_play),
-                    tint = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(40.dp),
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(64.dp),
                 )
             }
         }
@@ -759,8 +778,6 @@ private fun ScallopControlButton(
     Box(
         modifier = Modifier
             .size(SkipButtonSize)
-            .clip(ScallopIconShape)
-            .background(MaterialTheme.colorScheme.surfaceBright.copy(alpha = 0.5f))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -768,7 +785,7 @@ private fun ScallopControlButton(
             painter = painterResource(iconRes),
             contentDescription = label,
             tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(28.dp),
+            modifier = Modifier.size(44.dp),
         )
     }
 }
