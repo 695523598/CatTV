@@ -78,9 +78,12 @@ class DanmakuApi {
         private val TAG = DanmakuApi::class.java.simpleName
         // 内置默认弹幕 API（LogVar，弹弹play 兼容）：base 含 /steven，后面拼 /api/v2/...
         private const val BUILTIN_API = "https://logvardm.278612356.xyz/steven"
+        // 内置备用弹幕源（自家 Worker，弹弹play 兼容，实测可搜）；自定义源在设置里填，优先用自定义
+        private const val BUILTIN_API_BACKUP = "https://danmu-api.695523598.workers.dev"
         private val BUILTIN_TIMEOUT = TimeUnit.SECONDS.toMillis(20)
         private const val BUILTIN_MAX_RETRY = 2
         private val searchSeq = AtomicInteger()
+        private val bangumiCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, String>>()
 
         private val _matchStatus = MutableStateFlow(DanmuMatchStatus())
 
@@ -161,9 +164,15 @@ class DanmakuApi {
                     primary
                 }
             }
-            if (result != null && result.xml.isNotEmpty()) {
-                setStatus(DanmuMatchState.MATCHED, name ?: "", result.animeTitle, result.episodeTitle)
-                return result.xml
+            val result2 = if ((result == null || result.xml.isEmpty()) && apiUrl != BUILTIN_API_BACKUP) {
+                try {
+                    withContext(Dispatchers.IO) { searchBuiltin(BUILTIN_API_BACKUP, name, episode, altName, seq, force) } ?: result
+                } catch (e: CancellationException) { throw e
+                } catch (th: Throwable) { ensureCurrent(seq); result }
+            } else result
+            if (result2 != null && result2.xml.isNotEmpty()) {
+                setStatus(DanmuMatchState.MATCHED, name ?: "", result2.animeTitle, result2.episodeTitle)
+                return result2.xml
             }
             setStatus(DanmuMatchState.NOT_FOUND, show = name ?: "")
             return null
@@ -256,12 +265,15 @@ class DanmakuApi {
 
         private suspend fun searchBuiltinList(apiUrl: String, name: String?, seq: Int): List<DanmuSearchResult> {
             val baseUrl = normalizeBaseUrl(apiUrl)
-            val keyword = cleanTitle(name ?: "").ifEmpty { name ?: "" }
-            val searchUrl = baseUrl + "/api/v2/search/episodes?anime=" + encode(keyword)
-            val body = requestText(OkHttp.newCall(OkHttp.client(BUILTIN_TIMEOUT), searchUrl, TAG), seq, true)
             val season = parseSeason(name ?: "")
-            return parseBuiltinSearchList(body, baseUrl)
-                .sortedByDescending { scoreTitle(keyword, it.animeTitle, season) }
+            for (keyword in titleVariants(name ?: "", "")) {
+                val searchUrl = baseUrl + "/api/v2/search/episodes?anime=" + encode(keyword)
+                val list = parseBuiltinSearchList(builtinSearchText(searchUrl, seq), baseUrl)
+                    .sortedByDescending { scoreTitle(keyword, it.animeTitle, season) }
+                if (list.isNotEmpty()) return list
+            }
+            if (baseUrl != BUILTIN_API_BACKUP) return searchBuiltinList(BUILTIN_API_BACKUP, name, seq)
+            return emptyList()
         }
 
         private suspend fun searchBuiltin(
@@ -292,7 +304,7 @@ class DanmakuApi {
             for (keyword in titleVariants(rawName, altName)) {
                 val hit = searchBuiltinByKeyword(baseUrl, keyword, simpleEpisode, episodeNumber, season, seq)
                 if (hit != null) {
-                    if (hit.animeId.isNotEmpty()) rememberChoice(rawName, hit.animeId, hit.animeTitle)
+                    if (hit.animeId.isNotEmpty() && hit.score >= 70) rememberChoice(rawName, hit.animeId, hit.animeTitle)
                     return hit.result
                 }
             }
@@ -300,7 +312,7 @@ class DanmakuApi {
             for (keyword in titleVariants(rawName, altName)) {
                 val hit = searchBuiltinAnime(baseUrl, keyword, simpleEpisode, season, seq)
                 if (hit != null) {
-                    if (hit.animeId.isNotEmpty()) rememberChoice(rawName, hit.animeId, hit.animeTitle)
+                    if (hit.animeId.isNotEmpty() && hit.score >= 70) rememberChoice(rawName, hit.animeId, hit.animeTitle)
                     return hit.result
                 }
             }
@@ -308,7 +320,7 @@ class DanmakuApi {
             return null
         }
 
-        private class KeywordHit(val result: MatchResult, val animeId: String, val animeTitle: String)
+        private class KeywordHit(val result: MatchResult, val animeId: String, val animeTitle: String, val score: Int = 100)
 
         private suspend fun searchBuiltinByKeyword(
             baseUrl: String,
@@ -333,13 +345,13 @@ class DanmakuApi {
                 return null
             }
             // 按匹配分从高到低试前 3 部，集号对不上就换下一部，不再只认第一个结果
-            for (candidate in candidates.take(3)) {
+            for (candidate in candidates.take(5)) {
                 val episodes = candidate.episodes ?: continue
                 val match = findEpisodeInList(episodes, candidate.isMovie, episode, episodeNumber)
                     ?: continue
                 val xml = loadBuiltinComment(baseUrl, candidate.animeTitle, episode, match, seq)
                     ?: continue
-                return KeywordHit(MatchResult(xml, candidate.animeTitle, match.title), candidate.animeId, candidate.animeTitle)
+                return KeywordHit(MatchResult(xml, candidate.animeTitle, match.title), candidate.animeId, candidate.animeTitle, candidate.score)
             }
             return null
         }
@@ -368,7 +380,7 @@ class DanmakuApi {
         ): KeywordHit? {
             val searchUrl = baseUrl + "/api/v2/search/anime?keyword=" + encode(keyword)
             val body = try {
-                requestText(OkHttp.newCall(OkHttp.client(BUILTIN_TIMEOUT), searchUrl, TAG), seq)
+                builtinSearchText(searchUrl, seq)
             } catch (e: IOException) {
                 AppLog.e("echo-danmaku builtin anime error: " + e.message)
                 return null
@@ -379,11 +391,11 @@ class DanmakuApi {
                 AppLog.e("echo-danmaku builtin anime parse error: " + th.message)
                 return null
             }
-            for (candidate in candidates.take(3)) {
+            for (candidate in candidates.take(5)) {
                 if (candidate.animeId.isEmpty()) continue
                 val hit = loadBuiltinBangumi(baseUrl, candidate.animeId, candidate.animeTitle, episode, seq)
                     ?: continue
-                return KeywordHit(hit, candidate.animeId, candidate.animeTitle)
+                return KeywordHit(hit, candidate.animeId, candidate.animeTitle, candidate.score)
             }
             return null
         }
@@ -396,11 +408,16 @@ class DanmakuApi {
             seq: Int,
         ): MatchResult? {
             val bangumiUrl = baseUrl + "/api/v2/bangumi/" + animeId
-            val body = try {
-                requestText(OkHttp.newCall(OkHttp.client(BUILTIN_TIMEOUT), bangumiUrl, TAG), seq)
+            val cached = bangumiCache[bangumiUrl]
+            val body = if (cached != null && System.currentTimeMillis() - cached.first < 600_000L) cached.second
+            else try {
+                builtinSearchText(bangumiUrl, seq).also {
+                    if (bangumiCache.size > 50) bangumiCache.clear()
+                    bangumiCache[bangumiUrl] = System.currentTimeMillis() to it
+                }
             } catch (e: IOException) {
                 AppLog.e("echo-danmaku builtin bangumi error: " + e.message)
-                return null
+                cached?.second ?: return null
             }
             val episodeMatch = try {
                 findEpisode(body, episode)
@@ -432,7 +449,7 @@ class DanmakuApi {
                     ", matched number: " + episodeMatch.number +
                     ", episodeId: " + episodeMatch.id)
             val body = try {
-                requestText(OkHttp.newCall(OkHttp.client(BUILTIN_TIMEOUT), commentUrl, TAG), seq)
+                builtinSearchText(commentUrl, seq)
             } catch (e: IOException) {
                 AppLog.e("echo-danmaku builtin comment error: " + e.message)
                 return null
@@ -449,7 +466,7 @@ class DanmakuApi {
         // ---- 片名清理 / 季号集号解析 / 匹配打分 ----
 
         private val TITLE_SUFFIX = Regex(
-            "(国语版?|粤语版?|中字|双字|无字|高清|超清|蓝光|抢先版?|HDTC|TC版|TS版|枪版|完整版|未删减版?|导演剪辑版|修复版|4K|2160P|1080P|720P|HDR|杜比视界?|全集|完结版?|更新至.*|第[0-9一二三四五六七八九十百]+[集话話期回].*)$",
+            "(国语版?|粤语版?|中字|双字|无字|高清|超清|蓝光|抢先版?|HDTC|TC版|TS版|枪版|完整版|未删减版?|导演剪辑版|修复版|重制版|加长版|IMAX版?|国语中字|中英双字|4K|2160P|1080P|720P|HDR|杜比视界?|全集|完结版?|更新至.*|第[0-9一二三四五六七八九十百]+[集话話期回].*)$",
             RegexOption.IGNORE_CASE,
         )
 
@@ -474,6 +491,7 @@ class DanmakuApi {
         private fun stripSeason(title: String): String {
             return title
                 .replace(Regex("第[0-9一二三四五六七八九十]+季"), "")
+                .replace(Regex("第[0-9一二三四五六七八九十]+部分"), "")
                 .replace(Regex("""(?i)season\s*\d+"""), "")
                 .replace(Regex("""(?i)\bS\d{1,2}\b"""), "")
                 .trim().trim('-', '—', '·', ':', '：', ' ', '　')
@@ -565,6 +583,9 @@ class DanmakuApi {
                 a.contains(q) || q.contains(a) ->
                     70 + (25 * minOf(q.length, a.length) / maxOf(q.length, a.length))
                 else -> (bigramSimilarity(q, a) * 70).toInt()
+            }
+            for (bad in listOf("特典", "花絮", "预告", "番外", "剧场版", "电影版")) {
+                if (animeTitle.contains(bad) && !query.contains(bad)) score -= 35
             }
             val animeSeason = parseSeason(animeTitle)
             if (season > 0 && animeSeason > 0) {
@@ -788,6 +809,15 @@ class DanmakuApi {
             if (episodes.length() <= 0) return null
             var first: EpisodeMatch? = null
             var firstPreferred: EpisodeMatch? = null
+            var numberMatch: EpisodeMatch? = null
+            val wantPart = when {
+                episode?.contains("下") == true -> "下"
+                episode?.contains("上") == true -> "上"
+                episode?.contains("中") == true -> "中"
+                else -> ""
+            }
+            val wantDate = episode?.let { Regex("(20\\d\\d)[-/.年]?(\\d{1,2})[-/.月]?(\\d{1,2})").find(it) }
+                ?.let { it.groupValues[1] + it.groupValues[2].padStart(2, '0') + it.groupValues[3].padStart(2, '0') } ?: ""
             val preferCantonese = prefersCantonese(episode)
             for (i in 0 until episodes.length()) {
                 val item = episodes.optJSONObject(i) ?: continue
@@ -800,14 +830,17 @@ class DanmakuApi {
                 if (firstPreferred == null && isPreferredLanguageTitle(title, preferCantonese)) {
                     firstPreferred = match
                 }
+                if (wantDate.isNotEmpty() && title.replace(Regex("\\D"), "").contains(wantDate)) return match
                 if (targetNumber > 0) {
-                    if (number == targetNumber) return match
-                    if (parseEpisodeNumber(title) == targetNumber) return match
+                    if (number == targetNumber || parseEpisodeNumber(title) == targetNumber) {
+                        if (wantPart.isEmpty() || title.contains(wantPart)) return match
+                        if (numberMatch == null) numberMatch = match
+                    }
                 } else if (!episode.isNullOrEmpty() && title.isNotEmpty() && title.contains(episode)) {
                     return match
                 }
             }
-            if (targetNumber > 0) return null
+            if (targetNumber > 0) return numberMatch
             return firstPreferred ?: first
         }
 

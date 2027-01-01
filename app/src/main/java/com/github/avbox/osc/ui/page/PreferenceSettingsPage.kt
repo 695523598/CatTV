@@ -237,6 +237,7 @@ fun PreferenceSettingsScreen(onNavigateBack: () -> Unit) {
                     )
                     SettingsRow(
                         title = stringResource(R.string.settings_danmu_api),
+                        subtitle = stringResource(R.string.settings_danmu_api_subtitle),
                         valueText = stringResource(if (danmuConfig.api.isEmpty()) R.string.settings_danmu_api_builtin else R.string.common_set),
                         onClick = { danmuApiDialog = true },
                     )

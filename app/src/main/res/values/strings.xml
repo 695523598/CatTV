@@ -719,8 +719,9 @@
     <string name="settings_auto_switch_line">自动换线</string>
     <string name="settings_m3u8_purify">M3U8 净化</string>
     <string name="settings_danmu_switch">弹幕开关</string>
-    <string name="settings_danmu_api">弹幕 API</string>
-    <string name="settings_danmu_api_builtin">内置默认</string>
+    <string name="settings_danmu_api">自定义弹幕源</string>
+    <string name="settings_danmu_api_builtin">内置弹幕源</string>
+    <string name="settings_danmu_api_subtitle">留空用内置弹幕源，填了优先用自定义，失败自动回退内置</string>
     <string name="settings_long_press_speed">长按倍速</string>
     <string name="settings_always_show_time">播放时常显时间</string>
     <string name="settings_always_show_time_subtitle">控制栏收起后，仍在右上角显示当前时间</string>
