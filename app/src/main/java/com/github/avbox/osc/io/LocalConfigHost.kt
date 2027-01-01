@@ -287,6 +287,57 @@ fun buildCombinedCustomConfig(
     return combinedSourceName(sites.size, sites.any { it.isJs }, sites.any { !it.isJs }, label) to api
 }
 
+/**
+ * 读回一个合集配置里面的线路（名称 to 线路地址）。
+ * 批量导入时单个 PY/JS 只写进了 combined.json、没进订阅列表，
+ * 自定义站源页就数不到它们（全部/PY/JS 显示 0）；靠这个把线路读回来。
+ * 相对地址（./spider_xxx.py）按合集目录解析成本地 clan 地址。
+ */
+fun readCombinedLines(apiUrl: String): List<Pair<String, String>> {
+    val clean = apiUrl.substringBefore(';').trim()
+    if ("combined_" !in clean) return emptyList()
+    val storageRoot = Environment.getExternalStorageDirectory().absolutePath
+    val path = when {
+        clean.startsWith("clan://localhost/") ->
+            storageRoot + "/" + clean.removePrefix("clan://localhost/")
+        clean.startsWith("file://") -> clean.removePrefix("file://")
+        else -> return emptyList()
+    }
+    val configFile = File(path)
+    if (!configFile.isFile) return emptyList()
+    val text = try {
+        configFile.readText(Charsets.UTF_8)
+    } catch (th: Throwable) {
+        AppLog.e("LocalConfigHelper", th)
+        return emptyList()
+    }
+    val sites = try {
+        org.json.JSONObject(text).optJSONArray("sites")
+    } catch (th: Throwable) {
+        AppLog.e("LocalConfigHelper", th)
+        null
+    } ?: return emptyList()
+    val dir = configFile.parentFile
+    val lines = ArrayList<Pair<String, String>>()
+    for (i in 0 until sites.length()) {
+        val site = sites.optJSONObject(i) ?: continue
+        val name = site.optString("name").trim()
+        val api = site.optString("api").trim()
+        if (api.isEmpty()) continue
+        val resolved = when {
+            api.startsWith("http://") || api.startsWith("https://") ||
+                api.startsWith("clan://") || api.startsWith("file://") -> api
+            dir != null -> toClanApi(
+                File(dir, api.removePrefix("./")).absolutePath,
+                storageRoot,
+            ) ?: continue
+            else -> continue
+        }
+        lines.add(name.ifEmpty { localSourceName(resolved.substringAfterLast('/')) } to resolved)
+    }
+    return lines.distinctBy { it.second }
+}
+
 fun handleLocalSourceTreeResult(activity: Activity, tree: Uri?) {
     val callback = LocalConfigHost.pending
     val name = LocalConfigHost.pendingName

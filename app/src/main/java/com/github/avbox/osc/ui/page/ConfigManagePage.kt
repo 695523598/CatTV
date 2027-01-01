@@ -14,6 +14,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,8 +50,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -59,6 +62,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -94,6 +99,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlin.math.roundToInt
 
 private fun badgeText(name: String, url: String, emptyText: String): String = when {
     name.isNotEmpty() -> name
@@ -977,7 +983,6 @@ private fun CustomSourceSheet(
     ) -> Unit,
 ) {
     var category by remember { mutableStateOf(SourceCategory.All) }
-    var linesExpanded by remember { mutableStateOf(false) }
     var batchOpen by remember { mutableStateOf(false) }
     var newSetOpen by remember { mutableStateOf(false) }
     var manageSet by remember { mutableStateOf<SourceSet?>(null) }
@@ -986,25 +991,37 @@ private fun CustomSourceSheet(
 
     val customItems = items.map { parseSubscribe(it) }.filter { "combined_" !in it.url }
         .filter { sourceCategory(it) == SourceCategory.Py || sourceCategory(it) == SourceCategory.Js }
-    val pyCount = customItems.count { sourceCategory(it) == SourceCategory.Py }
-    val jsCount = customItems.count { sourceCategory(it) == SourceCategory.Js }
-    val shown = when (category) {
-        SourceCategory.Py -> customItems.filter { sourceCategory(it) == SourceCategory.Py }
-        SourceCategory.Js -> customItems.filter { sourceCategory(it) == SourceCategory.Js }
-        else -> customItems
-    }
-    // 草稿：关掉/调序先只改这里，按保存才写入，不自动保存。取消就丢弃。
+    // 草稿：关掉/调序/删除先只改这里，按保存才写入，不自动保存。取消就丢弃。
     var draftOrder by remember(activeSetId) { mutableStateOf(customItems.map { it.url }) }
     var draftDisabled by remember(activeSetId) { mutableStateOf(setDisabledUrls) }
+    var draftRemoved by remember(activeSetId) { mutableStateOf(emptySet<String>()) }
+    var draftRenames by remember(activeSetId) { mutableStateOf(emptyMap<String, String>()) }
+    // 点名字弹「编辑站点」：改名确定保存，移出列表删这条。
+    var lineActionTarget by remember { mutableStateOf<SubscribeSource?>(null) }
+    // 长按拖动排序：拖动中的线路跟手走，松手落位，顺序记在草稿里。
+    var draggingUrl by remember { mutableStateOf<String?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
     val byUrl = customItems.associateBy { it.url }
     val orderedItems = (draftOrder.filter { it in byUrl } +
-        customItems.map { it.url }.filter { it !in draftOrder }).mapNotNull { byUrl[it] }
+        customItems.map { it.url }.filter { it !in draftOrder })
+        .filter { it !in draftRemoved }
+        .mapNotNull { url ->
+            byUrl[url]?.let { item ->
+                draftRenames[url]?.let { item.copy(name = it) } ?: item
+            }
+        }
     val shownOrdered = when (category) {
         SourceCategory.Py -> orderedItems.filter { sourceCategory(it) == SourceCategory.Py }
         SourceCategory.Js -> orderedItems.filter { sourceCategory(it) == SourceCategory.Js }
         else -> orderedItems
     }
+    // 计数按草稿实时算：导入几条、删掉几条，全部/PY/JS 和
+    // 底部保存并使用 · N 立刻跟着变，不等保存。
+    val pyCount = orderedItems.count { sourceCategory(it) == SourceCategory.Py }
+    val jsCount = orderedItems.count { sourceCategory(it) == SourceCategory.Js }
     val enabledCount = orderedItems.count { it.url !in draftDisabled }
+    val latestShownOrdered by rememberUpdatedState(shownOrdered)
+    val latestOrderedItems by rememberUpdatedState(orderedItems)
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -1021,7 +1038,7 @@ private fun CustomSourceSheet(
                 )
                 Surface(
                     modifier = Modifier.clip(RoundedCornerShape(28.dp)).clickable {
-                        vm.applyCustomDraft(orderedItems.map { it.url }, draftDisabled)
+                        vm.applyCustomDraft(orderedItems.map { it.url }, draftDisabled, draftRemoved, draftRenames)
                         vm.saveAndUseCombinedCustom(orderedItems.filter { it.url !in draftDisabled })
                         // 保存后留在本页，想再添加可以继续添加。
                     },
@@ -1107,7 +1124,7 @@ private fun CustomSourceSheet(
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 listOf(
-                    SourceCategory.All to (stringResource(R.string.config_cat_all) + " " + customItems.size),
+                    SourceCategory.All to (stringResource(R.string.config_cat_all) + " " + orderedItems.size),
                     SourceCategory.Py to (stringResource(R.string.config_cat_py) + " " + pyCount),
                     SourceCategory.Js to (stringResource(R.string.config_cat_js) + " " + jsCount),
                 ).forEach { (cat, label) ->
@@ -1135,7 +1152,7 @@ private fun CustomSourceSheet(
                 }
             }
             Spacer(Modifier.height(16.dp))
-            if (shown.isEmpty()) {
+            if (shownOrdered.isEmpty() && draftRemoved.isEmpty()) {
                 Text(
                     text = stringResource(R.string.config_custom_empty),
                     style = MaterialTheme.typography.bodyMedium,
@@ -1143,66 +1160,83 @@ private fun CustomSourceSheet(
                     modifier = Modifier.padding(vertical = 32.dp),
                 )
             }
-            if (customItems.isNotEmpty()) {
-                // 多个 PY/JS 不再一个个列：合成一个合集入口，里面是线路，点开才展开。
-                Surface(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
-                        .clickable { linesExpanded = !linesExpanded },
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.config_custom_combined_title, enabledCount),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                            Text(
-                                text = stringResource(R.string.config_custom_combined_hint),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        }
-                        Text(
-                            text = if (linesExpanded) "⌃" else "›",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-            }
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(if (linesExpanded) shownOrdered else emptyList(), key = { it.url }) { item ->
+                items(shownOrdered, key = { it.url }) { item ->
                     val isPy = sourceCategory(item) == SourceCategory.Py
+                    val isDragging = draggingUrl == item.url
                     Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.cardContainer,
+                        modifier = Modifier.fillMaxWidth()
+                            .animateItem()
+                            .zIndex(if (isDragging) 1f else 0f)
+                            .graphicsLayer {
+                                if (isDragging) {
+                                    translationY = dragOffsetY
+                                    scaleX = 1.02f
+                                    scaleY = 1.02f
+                                    shadowElevation = 12f
+                                }
+                            }
+                            .pointerInput(item.url, category) {
+                                // 长按拖动排序：跟手走，拖过一行就换位，
+                                // 松手落位；顺序只记草稿，保存后才生效。
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = {
+                                        draggingUrl = item.url
+                                        dragOffsetY = 0f
+                                    },
+                                    onDragEnd = {
+                                        draggingUrl = null
+                                        dragOffsetY = 0f
+                                    },
+                                    onDragCancel = {
+                                        draggingUrl = null
+                                        dragOffsetY = 0f
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        dragOffsetY += dragAmount.y
+                                        val shown = latestShownOrdered
+                                        val current = shown.indexOfFirst { it.url == item.url }
+                                        if (current >= 0 && shown.size > 1) {
+                                            val stepPx = 64.dp.toPx()
+                                            val target = (current +
+                                                (dragOffsetY / stepPx).roundToInt())
+                                                .coerceIn(0, shown.lastIndex)
+                                            if (target != current) {
+                                                val urls = latestOrderedItems
+                                                    .map { it.url }.toMutableList()
+                                                urls.remove(item.url)
+                                                val targetUrl = shown[target].url
+                                                val insertAt = if (target > current) {
+                                                    urls.indexOf(targetUrl) + 1
+                                                } else {
+                                                    urls.indexOf(targetUrl)
+                                                }.coerceIn(0, urls.size)
+                                                urls.add(insertAt, item.url)
+                                                draftOrder = urls
+                                                dragOffsetY -= (target - current) * stepPx
+                                            }
+                                        }
+                                    },
+                                )
+                            },
+                        shape = RoundedCornerShape(4.dp),
+                        color = MaterialTheme.colorScheme.background,
                     ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                            ) {
-                                Text(
-                                    text = if (isPy) "PY" else "JS",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                )
-                            }
-                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = if (isPy) "PY" else "JS",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.width(40.dp),
+                            )
                             Text(
                                 text = item.name,
                                 style = MaterialTheme.typography.titleSmall,
@@ -1210,7 +1244,8 @@ private fun CustomSourceSheet(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
-                                    .clickable { onEditItem(item) }
+                                    // 点名字弹「编辑站点」，改名或移出列表，不直接删。
+                                    .clickable { lineActionTarget = item }
                                     .padding(vertical = 6.dp),
                             )
                             Text(
@@ -1223,7 +1258,7 @@ private fun CustomSourceSheet(
                                         val i = urls.indexOf(item.url)
                                         if (i > 0) { urls[i] = urls[i - 1]; urls[i - 1] = item.url; draftOrder = urls }
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
                             )
                             SettingsSwitch(
                                 checked = item.url !in draftDisabled,
@@ -1231,6 +1266,11 @@ private fun CustomSourceSheet(
                                     draftDisabled = if (on) draftDisabled - item.url else draftDisabled + item.url
                                 },
                             )
+                        }
+                        Box(
+                            modifier = Modifier.fillMaxWidth().height(1.dp)
+                                .background(MaterialTheme.colorScheme.outlineVariant),
+                        )
                         }
                     }
                 }
@@ -1256,7 +1296,7 @@ private fun CustomSourceSheet(
                 Surface(
                     modifier = Modifier.weight(1f).clip(RoundedCornerShape(28.dp)).clickable {
                         // 启用的线路合成一个合集站源使用，不再只用第一个。
-                        vm.applyCustomDraft(orderedItems.map { it.url }, draftDisabled)
+                        vm.applyCustomDraft(orderedItems.map { it.url }, draftDisabled, draftRemoved, draftRenames)
                         vm.saveAndUseCombinedCustom(
                             orderedItems.filter { it.url !in draftDisabled },
                         )
@@ -1277,6 +1317,45 @@ private fun CustomSourceSheet(
         }
     }
 
+    // 点名字弹「编辑站点」：改名点确定，删这条点移出列表，点外面取消。
+    lineActionTarget?.let { target ->
+        var editName by remember(target.url) { mutableStateOf(target.name) }
+        AVBoxAlertDialog(
+            onDismissRequest = { lineActionTarget = null },
+            title = { Text("编辑站点") },
+            text = {
+                OutlinedTextField(
+                    value = editName,
+                    onValueChange = { editName = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val cleanName = editName.trim()
+                    if (cleanName.isNotEmpty()) {
+                        draftRenames = draftRenames + (target.url to cleanName)
+                    }
+                    lineActionTarget = null
+                }) { Text("确定") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    // 先从草稿移出，计数立刻变；点保存/保存并使用才真删，
+                    // 点底部取消丢弃草稿，这条线路还在。
+                    draftRemoved = draftRemoved + target.url
+                    draftDisabled = draftDisabled - target.url
+                    lineActionTarget = null
+                }) {
+                    Text(
+                        text = "移出列表",
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+        )
+    }
     if (batchOpen) {
         BatchImportDialog(
             vm = vm,

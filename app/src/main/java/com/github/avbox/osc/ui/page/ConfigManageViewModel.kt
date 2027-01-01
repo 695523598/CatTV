@@ -12,6 +12,7 @@ import com.github.avbox.osc.api.AppBootstrap
 import com.github.avbox.osc.api.ApiConfig
 import com.github.avbox.osc.api.ConfigRepository
 import com.github.avbox.osc.io.buildCombinedCustomConfig
+import com.github.avbox.osc.io.readCombinedLines
 import com.github.avbox.osc.io.removeLocalCopy
 import com.github.avbox.osc.util.ApiLineSignal
 import com.github.avbox.osc.boot.BootGuard
@@ -127,7 +128,24 @@ internal fun sourceSetDisabledUrls(setId: String): Set<String> =
         .map { it.substring(setId.length + SUBSCRIBE_SPLIT.length) }
         .toSet()
 
-/** 旧数据自动归入默认套装；无成员关系的站源补进默认套装。 */
+/** 是不是自定义 PY/JS 线路（合集入口本身不算，口径和页面分类一致）。 */
+internal fun isCustomSpider(item: SubscribeSource): Boolean {
+    if ("combined_" in item.url) return false
+    val name = item.name.lowercase()
+    val url = item.url.lowercase().substringBefore('?').substringBefore(';')
+    return url.endsWith(".py") || name.endsWith(".py") || "/py/" in url ||
+        name.startsWith("py_") || "/spider_" in url ||
+        url.endsWith(".js") || name.endsWith("js") || "/js/" in url ||
+        name.startsWith("js_")
+}
+
+/**
+ * 旧数据自动归入默认套装；无成员关系的站源补进默认套装。
+ * 另外把合集配置里面的线路读回订阅列表：批量导入时单个 PY/JS
+ * 只写进了 combined.json、没进订阅列表，自定义站源页按订阅列表
+ * 数线路就全是 0。读回后线路归合集所在的套装（没有就默认套装），
+ * 按地址去重，重复打开不重复添加，旧数据只增不丢。
+ */
 internal fun ensureSourceSets(defaultName: String) {
     var sets = loadSourceSets()
     if (sets.none { it.id == DEFAULT_SOURCE_SET_ID }) {
@@ -137,17 +155,56 @@ internal fun ensureSourceSets(defaultName: String) {
     if (sets.none { it.id == activeSourceSetId() }) {
         KV.put(KVKeys.SOURCE_SET_ACTIVE, DEFAULT_SOURCE_SET_ID)
     }
+    val subscribes = ArrayList(KV.get(KVKeys.SUBSCRIBE_LIST, ArrayList<String>()))
     val members = ArrayList(KV.get(KVKeys.SOURCE_SET_MEMBERS, ArrayList<String>()))
+    var subscribesChanged = false
+    var membersChanged = false
+    // 合集线路读回：线路条目补进订阅列表，成员关系补进合集所在的套装。
+    subscribes.toList().forEach { value ->
+        val combined = parseSubscribe(value)
+        if ("combined_" !in combined.url) return@forEach
+        val ownerSets = members
+            .filter { it.substringAfter(SUBSCRIBE_SPLIT) == combined.url }
+            .map { it.substringBefore(SUBSCRIBE_SPLIT) }
+            .ifEmpty { listOf(DEFAULT_SOURCE_SET_ID) }
+        readCombinedLines(combined.url).forEach { (lineName, lineUrl) ->
+            if (subscribes.none { parseSubscribe(it).url == lineUrl }) {
+                subscribes.add(lineName + SUBSCRIBE_SPLIT + lineUrl)
+                subscribesChanged = true
+            }
+            ownerSets.forEach { setId ->
+                val entry = setId + SUBSCRIBE_SPLIT + lineUrl
+                if (entry !in members) {
+                    members.add(entry)
+                    membersChanged = true
+                }
+            }
+        }
+    }
+    if (subscribesChanged) KV.put(KVKeys.SUBSCRIBE_LIST, subscribes)
     val knownUrls = members.map { it.substringAfter(SUBSCRIBE_SPLIT) }.toSet()
-    var changed = false
-    KV.get(KVKeys.SUBSCRIBE_LIST, ArrayList<String>()).forEach { value ->
+    subscribes.forEach { value ->
         val url = parseSubscribe(value).url
         if (url.isNotEmpty() && url !in knownUrls) {
             members.add(DEFAULT_SOURCE_SET_ID + SUBSCRIBE_SPLIT + url)
-            changed = true
+            membersChanged = true
         }
     }
-    if (changed) KV.put(KVKeys.SOURCE_SET_MEMBERS, members)
+    if (membersChanged) KV.put(KVKeys.SOURCE_SET_MEMBERS, members)
+    // 当前停在默认套装、默认套装里一条 PY/JS 都没有、别的套装里有：
+    // 多半是旧版把使用中的套装重置回了默认套装，旧 PY 全在别的套装里，
+    // 打开自定义站源就显示 0。切回有 PY/JS 的那个套装，数据一条不动。
+    // 用户自己新建的空套装不是默认套装，不受影响。
+    if (activeSourceSetId() == DEFAULT_SOURCE_SET_ID) {
+        val byUrl = subscribes.map { parseSubscribe(it) }.associateBy { it.url }
+        fun setHasCustom(setId: String): Boolean =
+            sourceSetMemberUrls(setId).any { url -> byUrl[url]?.let { isCustomSpider(it) } == true }
+        if (!setHasCustom(DEFAULT_SOURCE_SET_ID)) {
+            sets.firstOrNull { it.id != DEFAULT_SOURCE_SET_ID && setHasCustom(it.id) }?.let { target ->
+                KV.put(KVKeys.SOURCE_SET_ACTIVE, target.id)
+            }
+        }
+    }
 }
 
 /** 当前套装内的点播接口（按套装顺序，含已停用的，页面开关用）。 */
@@ -684,16 +741,70 @@ class ConfigManageViewModel(
         refreshSets()
     }
 
-    /** 手动保存草稿：关掉/调序只在按保存时才写入，不自动保存。 */
-    fun applyCustomDraft(orderedUrls: List<String>, disabledUrls: Set<String>) {
+    /**
+     * 手动保存草稿：关掉/调序/删除只在按保存时才写入，不自动保存，取消不生效。
+     * removedUrls 是草稿里点删除的线路：保存后从当前套装移除；
+     * 其他套装里还有同一条线路时只移出当前套装，不动别的套装；
+     * 哪个套装都不剩了才把订阅条目一并删掉。
+     */
+    fun applyCustomDraft(
+        orderedUrls: List<String>,
+        disabledUrls: Set<String>,
+        removedUrls: Set<String> = emptySet(),
+        renames: Map<String, String> = emptyMap(),
+    ) {
+        // 草稿是空的又没删任何线路，说明页面没读到线路
+        // （旧数据没读回时点过保存），这时绝不能把当前套装的
+        // 成员关系清掉，旧数据只增不丢。真想关掉全部线路走开关，
+        // orderedUrls 里仍然有地址，不受影响。
+        if (orderedUrls.isEmpty() && removedUrls.isEmpty()) return
         val setId = activeSourceSetId()
         val prefix = setId + SUBSCRIBE_SPLIT
-        val others = KV.get(KVKeys.SOURCE_SET_MEMBERS, ArrayList<String>())
-            .filterNot { it.startsWith(prefix) }
-        KV.put(KVKeys.SOURCE_SET_MEMBERS, ArrayList(others + orderedUrls.map { prefix + it }))
+        val allMembers = KV.get(KVKeys.SOURCE_SET_MEMBERS, ArrayList<String>())
+        val others = allMembers.filterNot { it.startsWith(prefix) }
+        // 当前套装里非 PY/JS 的成员（合集入口、普通订阅）不在草稿范围，
+        // 保存时保留，不能被线路草稿顺手清掉。
+        val byUrl = loadSubscribes(SubscribeMode.Vod)
+            .map { parseSubscribe(it) }.associateBy { it.url }
+        val preserved = sourceSetMemberUrls(setId).filter { url ->
+            url !in orderedUrls && url !in removedUrls &&
+                (byUrl[url]?.let { !isCustomSpider(it) } ?: true)
+        }
+        KV.put(
+            KVKeys.SOURCE_SET_MEMBERS,
+            ArrayList(others + (orderedUrls + preserved).map { prefix + it }),
+        )
         val otherDisabled = KV.get(KVKeys.SOURCE_SET_DISABLED, ArrayList<String>())
             .filterNot { it.startsWith(prefix) }
-        KV.put(KVKeys.SOURCE_SET_DISABLED, ArrayList(otherDisabled + disabledUrls.map { prefix + it }))
+        val preservedDisabled = sourceSetDisabledUrls(setId).filter { url ->
+            url !in orderedUrls && url !in removedUrls &&
+                (byUrl[url]?.let { !isCustomSpider(it) } ?: true)
+        }
+        KV.put(
+            KVKeys.SOURCE_SET_DISABLED,
+            ArrayList(
+                otherDisabled +
+                    (disabledUrls.filter { it in orderedUrls } + preservedDisabled)
+                        .map { prefix + it },
+            ),
+        )
+        // 编辑站点里改的名字，保存时写回订阅条目。
+        val cleanRenames = renames.filterKeys { it in orderedUrls }
+            .mapValues { sanitizeConfigText(it.value) }
+            .filterValues { it.isNotEmpty() }
+        if (removedUrls.isNotEmpty() || cleanRenames.isNotEmpty()) {
+            val stillInOtherSets = others
+                .map { it.substringAfter(SUBSCRIBE_SPLIT) }.toSet()
+            val goneUrls = removedUrls.filter { it !in stillInOtherSets }
+            val updated = loadSubscribes(SubscribeMode.Vod)
+                .filterNot { parseSubscribe(it).url in goneUrls }
+                .map { value ->
+                    val item = parseSubscribe(value)
+                    val newName = cleanRenames[item.url]
+                    if (newName != null) newName + SUBSCRIBE_SPLIT + item.url else value
+                }
+            KV.put(KVKeys.SUBSCRIBE_LIST, ArrayList(updated))
+        }
         refreshSets()
     }
 
@@ -736,6 +847,16 @@ class ConfigManageViewModel(
             return BatchImportResult(name, cleanUrl, false, str(R.string.config_batch_import_bad_url))
         }
         val existed = loadSubscribes(SubscribeMode.Vod).any { parseSubscribe(it).url == cleanUrl }
+        // 批量导入回调的是合集入口：先把合集里面的每条线路登记进
+        // 订阅列表和当前套装，自定义站源页才能数到条数
+        // （全部/PY/JS 和底部保存并使用 · N 都按线路数），
+        // 不然只剩合集一条、被页面过滤掉，数量永远是 0。
+        if ("combined_" in cleanUrl) {
+            readCombinedLines(cleanUrl).forEach { (lineName, lineUrl) ->
+                saveSubscribe(SubscribeMode.Vod, lineName, lineUrl)
+                addToActiveSet(lineUrl)
+            }
+        }
         saveSubscribe(SubscribeMode.Vod, name.ifEmpty { deriveSourceName(cleanUrl) }, cleanUrl)
         addToActiveSet(cleanUrl)
         refreshSets()
