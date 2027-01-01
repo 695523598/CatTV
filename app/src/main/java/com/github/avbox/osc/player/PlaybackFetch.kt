@@ -26,6 +26,7 @@ class PlaybackFetch(private val controller: PlaybackController) {
     private var sourceViewModel: SourceViewModel? = null
     private var collectJob: Job? = null
     private var danmuJob: Job? = null
+    private var danmuToastedKey: String? = null
 
     fun init() {
         val vm = SourceViewModel()
@@ -212,13 +213,25 @@ class PlaybackFetch(private val controller: PlaybackController) {
         danmuJob = scope.launch {
             var url = DanmakuApi.search(vod.name, if (series == null) "" else series.name, vod.en ?: "")
             if (url.isNullOrEmpty()) {
-                // 自动匹配失败隔 4 秒再试一次（API 偶发超时/抖动），仍失败静默无弹幕不打扰播放
+                // 一个弹幕源失败不提示（search 内部已静默换另一个源）；
+                // 全部失败隔 4 秒再整轮试一次，中间不提示。
                 kotlinx.coroutines.delay(4000L)
                 if (!TextUtils.equals(key, controller.progressKey())) return@launch
                 url = DanmakuApi.search(vod.name, if (series == null) "" else series.name, vod.en ?: "")
             }
             if (!TextUtils.equals(key, controller.progressKey())) return@launch
             checkDanmu(url ?: "", null)
+            // 成功提示一次、两个源都失败也只提示一次；同一集不重复弹。
+            val toastKey = (key ?: "") + "|" + vod.name + "|" + (series?.name ?: "")
+            if (danmuToastedKey != toastKey) {
+                danmuToastedKey = toastKey
+                controller.viewBridge()?.toast(
+                    PlaybackController.str(
+                        if (url.isNullOrEmpty()) R.string.toast_danmu_not_found
+                        else R.string.toast_danmu_match_ok
+                    )
+                )
+            }
         }
     }
 

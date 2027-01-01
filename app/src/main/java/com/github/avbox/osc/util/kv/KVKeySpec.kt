@@ -89,6 +89,7 @@ class KVKeySpec : KVDecoder.TypeRegistry {
             register(KVKeys.PRELOAD_DURATION, 0)
             register(KVKeys.EXO_CACHE_SIZE_MB, 0)
             register(KVKeys.DANMU_MAX_LINE, 0)
+            register(KVKeys.DANMU_SOURCE_PRIORITY, 0)
             register(KVKeys.THEME_SOURCE, 0)
             register(KVKeys.THEME_MODE, 0)
             register(KVKeys.THEME_SEED, 0)

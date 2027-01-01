@@ -139,6 +139,7 @@ object KVKeys {
     const val DANMU_RANDOM_COLOR = "danmu_random_color"
     const val DANMU_API = "danmu_api"
     const val DANMU_API_USE_DEFAULT = "danmu_api_use_default"
+    const val DANMU_SOURCE_PRIORITY = "danmu_source_priority"
     const val DANMU_COLOR_MODE = "danmu_color_mode"
     const val DANMU_BOLD = "danmu_bold"
     const val DANMU_MERGE_DUPLICATE = "danmu_merge_duplicate"

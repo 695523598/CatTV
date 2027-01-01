@@ -111,6 +111,19 @@ class DanmakuApi {
             return KV.get(KVKeys.DANMU_API_USE_DEFAULT, false)
         }
 
+        /** 两个内置弹幕源的优先顺序：0=源一(LogVar)优先，1=源二(备用)优先，用户在设置里选。 */
+        @JvmStatic
+        fun sourcePriority(): Int = KV.get(KVKeys.DANMU_SOURCE_PRIORITY, 0)
+
+        @JvmStatic
+        fun setSourcePriority(priority: Int) {
+            KV.put(KVKeys.DANMU_SOURCE_PRIORITY, if (priority == 1) 1 else 0)
+        }
+
+        private fun builtinOrder(): List<String> =
+            if (sourcePriority() == 1) listOf(BUILTIN_API_BACKUP, BUILTIN_API)
+            else listOf(BUILTIN_API, BUILTIN_API_BACKUP)
+
         /**
          * 开播自动匹配：片名清理后多关键词重试、按集号选集、匹配打分选最像的，
          * 手动选过的番剧 id 记住下次直接用。force=true 为手动重新匹配（忽略自动开关与记忆）。
@@ -133,43 +146,31 @@ class DanmakuApi {
             if (TextUtils.isEmpty(apiUrl)) return null
             val seq = nextSearch()
             setStatus(DanmuMatchState.SEARCHING, show = name ?: "")
-            val result = withContext(Dispatchers.IO) {
-                val primary = try {
-                    if (!hasPlaceholder(apiUrl) && !isDanmakuSearchApi(apiUrl)) {
-                        searchBuiltin(apiUrl, name, episode, altName, seq, force)
-                    } else {
-                        searchRemote(apiUrl, name, episode, seq)?.let {
-                            MatchResult(it, cleanTitle(name ?: ""), episode ?: "")
+            // 依次试：自定义源（填了才有）→ 两个内置源（按用户选的优先顺序）。
+            // 一个源失败不提示、静默换下一个；全部失败或成功都只由调用方提示一次。
+            val candidates = (listOf(apiUrl) + builtinOrder()).distinct()
+            var result: MatchResult? = null
+            for (candidate in candidates) {
+                if (result != null && result.xml.isNotEmpty()) break
+                result = try {
+                    withContext(Dispatchers.IO) {
+                        if (!hasPlaceholder(candidate) && !isDanmakuSearchApi(candidate)) {
+                            searchBuiltin(candidate, name, episode, altName, seq, force)
+                        } else {
+                            searchRemote(candidate, name, episode, seq)?.let {
+                                MatchResult(it, cleanTitle(name ?: ""), episode ?: "")
+                            }
                         }
-                    }
+                    } ?: result
                 } catch (e: CancellationException) {
                     throw e
                 } catch (th: Throwable) {
                     ensureCurrent(seq)
-                    AppLog.e("echo-danmaku search start error: " + th.message)
-                    null
-                }
-                // 自定义/订阅配置的弹幕 API 挂了或没匹配上时，回退内置 API 再自动匹配一次
-                if ((primary == null || primary.xml.isEmpty()) && apiUrl != BUILTIN_API) {
-                    try {
-                        searchBuiltin(BUILTIN_API, name, episode, altName, seq, force) ?: primary
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (th: Throwable) {
-                        ensureCurrent(seq)
-                        AppLog.e("echo-danmaku builtin fallback error: " + th.message)
-                        primary
-                    }
-                } else {
-                    primary
+                    AppLog.e("echo-danmaku source failed, try next: " + th.message)
+                    result
                 }
             }
-            val result2 = if ((result == null || result.xml.isEmpty()) && apiUrl != BUILTIN_API_BACKUP) {
-                try {
-                    withContext(Dispatchers.IO) { searchBuiltin(BUILTIN_API_BACKUP, name, episode, altName, seq, force) } ?: result
-                } catch (e: CancellationException) { throw e
-                } catch (th: Throwable) { ensureCurrent(seq); result }
-            } else result
+            val result2 = result
             if (result2 != null && result2.xml.isNotEmpty()) {
                 setStatus(DanmuMatchState.MATCHED, name ?: "", result2.animeTitle, result2.episodeTitle)
                 return result2.xml
@@ -199,18 +200,26 @@ class DanmakuApi {
             return withContext(Dispatchers.IO) {
                 val apiUrl = getApiUrl()
                 if (TextUtils.isEmpty(apiUrl)) throw DanmakuException(str(R.string.danmu_search_api_empty))
-                try {
-                    if (!hasPlaceholder(apiUrl) && !isDanmakuSearchApi(apiUrl)) {
-                        searchBuiltinList(apiUrl, name, seq)
-                    } else {
-                        parseSearchList(requestText(newCall(apiUrl, name, episode), seq, true))
+                // 一个源失败不提示、静默换下一个（自定义→两个内置按优先顺序），全失败才抛给界面提示一次
+                var lastError: Throwable? = null
+                for (candidate in (listOf(apiUrl) + builtinOrder()).distinct()) {
+                    try {
+                        val list = if (!hasPlaceholder(candidate) && !isDanmakuSearchApi(candidate)) {
+                            searchBuiltinList(candidate, name, seq)
+                        } else {
+                            parseSearchList(requestText(newCall(candidate, name, episode), seq, true))
+                        }
+                        if (list.isNotEmpty()) return@withContext list
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (th: Throwable) {
+                        ensureCurrent(seq)
+                        lastError = th
+                        AppLog.e("echo-danmaku search list source failed, try next: " + th.message)
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (th: Throwable) {
-                    ensureCurrent(seq)
-                    throw DanmakuException(errorMessage(th))
                 }
+                if (lastError != null) throw DanmakuException(errorMessage(lastError))
+                emptyList()
             }
         }
 
@@ -272,7 +281,7 @@ class DanmakuApi {
                     .sortedByDescending { scoreTitle(keyword, it.animeTitle, season) }
                 if (list.isNotEmpty()) return list
             }
-            if (baseUrl != BUILTIN_API_BACKUP) return searchBuiltinList(BUILTIN_API_BACKUP, name, seq)
+            // 换另一个内置源由 searchList 按优先顺序循环处理，这里不递归避免重复试
             return emptyList()
         }
 
@@ -757,12 +766,12 @@ class DanmakuApi {
         }
 
         private fun getApiUrl(): String {
-            if (isUseDefault()) return BUILTIN_API
+            if (isUseDefault()) return builtinOrder().first()
             val custom = KV.get(KVKeys.DANMU_API, "")
             if (!TextUtils.isEmpty(custom)) return custom.trim { it <= ' ' }
             val config = ApiConfig.get().getDanmaku().trim { it <= ' ' }
             if (!TextUtils.isEmpty(config)) return config
-            return BUILTIN_API
+            return builtinOrder().first()
         }
 
         private fun hasPlaceholder(apiUrl: String?): Boolean {

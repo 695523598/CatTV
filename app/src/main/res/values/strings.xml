@@ -140,6 +140,11 @@
     <string name="danmu_search_hint">请输入弹幕名称</string>
     <string name="toast_input_empty">输入内容不能为空</string>
     <string name="toast_danmu_not_found">未查询到匹配弹幕</string>
+    <string name="toast_danmu_match_ok">弹幕匹配成功</string>
+    <string name="settings_danmu_source_priority">弹幕源优先</string>
+    <string name="settings_danmu_source_priority_subtitle">一个失败自动换另一个，两个都失败才提示</string>
+    <string name="settings_danmu_source_one_first">内置源一优先</string>
+    <string name="settings_danmu_source_two_first">内置源二优先</string>
 
     <string name="home_subscription_source">订阅源</string>
     <string name="home_site_search_hint">搜索站点名称或地址</string>

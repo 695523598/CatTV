@@ -58,6 +58,7 @@ import com.github.avbox.osc.ui.components.SettingsSwitchRow
 import com.github.avbox.osc.ui.components.TopBarActionBox
 import com.github.avbox.osc.ui.settings.UiSettingsState
 import com.github.avbox.osc.util.AppLanguage
+import com.github.avbox.osc.api.DanmakuApi
 import com.github.avbox.osc.util.DanmuSettingsState
 import com.github.avbox.osc.util.LanguageManager
 import com.github.avbox.osc.util.PlaybackPrefs
@@ -78,6 +79,7 @@ fun PreferenceSettingsScreen(onNavigateBack: () -> Unit) {
     var sliderBuffer by remember(playbackConfig.bufferTimes) { mutableStateOf(playbackConfig.bufferTimes) }
     var sliderThreads by remember(searchConfig.searchThreads) { mutableStateOf(searchConfig.searchThreads) }
     var danmuApiDialog by remember { mutableStateOf(false) }
+    var danmuSourcePriority by remember { mutableStateOf(DanmakuApi.sourcePriority()) }
     var buttonLayoutDialog by remember { mutableStateOf(false) }
 
     val listState = rememberScrollState()
@@ -240,6 +242,23 @@ fun PreferenceSettingsScreen(onNavigateBack: () -> Unit) {
                         subtitle = stringResource(R.string.settings_danmu_api_subtitle),
                         valueText = stringResource(if (danmuConfig.api.isEmpty()) R.string.settings_danmu_api_builtin else R.string.common_set),
                         onClick = { danmuApiDialog = true },
+                    )
+                    SettingsOptionMenuRow(
+                        title = stringResource(R.string.settings_danmu_source_priority),
+                        subtitle = stringResource(R.string.settings_danmu_source_priority_subtitle),
+                        options = listOf(
+                            stringResource(R.string.settings_danmu_source_one_first),
+                            stringResource(R.string.settings_danmu_source_two_first),
+                        ),
+                        selectedIndex = danmuSourcePriority,
+                        valueText = stringResource(
+                            if (danmuSourcePriority == 1) R.string.settings_danmu_source_two_first
+                            else R.string.settings_danmu_source_one_first
+                        ),
+                        onSelect = { idx ->
+                            danmuSourcePriority = idx
+                            DanmakuApi.setSourcePriority(idx)
+                        },
                     )
                     SettingsSliderRow(
                         title = stringResource(R.string.settings_buffer_time),
