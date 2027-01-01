@@ -194,12 +194,32 @@ fun HomePage(
     val rec by vm.rec.collectAsStateWithLifecycle()
     val partitions by vm.partitions.collectAsStateWithLifecycle()
     val sorts by vm.sorts.collectAsStateWithLifecycle()
-    // 音乐源判定（照截图改分类页）：分类里多是歌手/榜单/电台/MV，
-    // 或源名带「音乐」；只换分类胶囊与分区卡片样子，不动加载与数据
+    // 音乐源判定（照截图改分类页）：宁可漏判不可误判。
+    // 旧判定任意两个分类带榜单/MV/音乐就整页切音乐样子，影视源
+    // 常有这些分类被误判，推荐与源站分区全变列表行（1.3.55 真机）。
+    // 现在：分类或源名只要出现影视词一律按影视；剩下再要求源名
+    // 明确带「音乐」，或强音乐分类（歌手/新歌/歌曲/专辑/歌单/
+    // 电台等）至少两个且占分类一半以上，才整页用音乐样子。
     val musicHome = remember(sorts, currentSource?.name) {
-        val musicWords = listOf("歌手", "榜单", "新歌", "电台", "MV", "音乐", "歌曲", "专辑", "歌单")
-        sorts.count { sort -> musicWords.any { it in (sort.name ?: "") } } >= 2 ||
-            (currentSource?.name?.contains("音乐") == true && sorts.isNotEmpty())
+        val names = sorts.mapNotNull { it.name }.filter { it.isNotBlank() }
+        val sourceName = currentSource?.name.orEmpty()
+        val filmWords = listOf(
+            "电影", "电视剧", "剧集", "连续剧", "综艺", "动漫", "动画",
+            "番剧", "纪录", "短剧", "影视", "美剧", "韩剧", "日剧",
+            "国产剧", "港剧", "台剧", "泰剧", "英剧", "影院", "院线",
+        )
+        val hasFilm = names.any { name -> filmWords.any { it in name } } ||
+            filmWords.any { it in sourceName }
+        val strongMusicWords = listOf(
+            "歌手", "新歌", "歌曲", "专辑", "歌单", "电台", "听歌", "唱片",
+        )
+        val musicCount = names.count { name ->
+            strongMusicWords.any { it in name }
+        }
+        !hasFilm && names.isNotEmpty() && (
+            "音乐" in sourceName ||
+                (musicCount >= 2 && musicCount * 2 >= names.size)
+            )
     }
     val vodMenu = rememberVodCardMenuState(
         lookupCollected = vm::isVideoCollected,
