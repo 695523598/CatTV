@@ -40,6 +40,7 @@ import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.request.transitionFactory
+import coil3.size.Precision
 import coil3.transition.Transition
 import com.github.avbox.osc.api.TmdbPoster
 import com.github.avbox.osc.bean.TMDB_SOURCE_KEY
@@ -74,14 +75,9 @@ internal const val HERO_IMAGE_WIDE_MAX_WIDTH_PX = 1400
 
 internal data class HeroImageSizes(val poster: PosterSize, val backdrop: PosterSize)
 
-internal fun heroPosterSize(widthPx: Int): PosterSize =
-    if (widthPx <= HERO_IMAGE_LARGE_MAX_WIDTH_PX) PosterSize.LARGE else PosterSize.FULL
+internal fun heroPosterSize(widthPx: Int): PosterSize = PosterSize.FULL // 首页大海报一律原图高清
 
-internal fun heroBackdropSize(widthPx: Int): PosterSize = when {
-    widthPx <= HERO_IMAGE_LARGE_MAX_WIDTH_PX -> PosterSize.LARGE
-    widthPx <= HERO_IMAGE_WIDE_MAX_WIDTH_PX -> PosterSize.WIDE
-    else -> PosterSize.FULL
-}
+internal fun heroBackdropSize(widthPx: Int): PosterSize = PosterSize.FULL // 背景大图一律原图高清
 
 @Composable
 internal fun rememberHeroImageSizes(): HeroImageSizes {
@@ -222,7 +218,12 @@ internal fun VodPoster(
         ImageRequest.Builder(context)
             .data(posterUrl)
             .apply {
-                if (preferLarge) crossfade(true) else transitionFactory(Transition.Factory.NONE)
+                if (preferLarge) {
+                    crossfade(true)
+                    // 大海报按高清尺寸解码，别被控件尺寸压糊
+                    size(1600, 2400)
+                    precision(Precision.INEXACT)
+                } else transitionFactory(Transition.Factory.NONE)
             }
             .build()
     }

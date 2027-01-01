@@ -67,6 +67,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
+import coil3.request.ImageRequest
+import coil3.size.Precision
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -93,7 +96,7 @@ private val HeroSpotlightMaxHeight = 600.dp
 
 // 信息区固定槽位高度：异步数据（logo/徽章/简介）到没到都占同样高度，
 // 加载完成只淡入、不改布局尺寸，海报区不跳（仿参考视频）。
-private val HeroTitleSlotHeight = 48.dp
+private val HeroTitleSlotHeight = 88.dp // 艺术字加大，照人家大字
 private val HeroOverviewSlotHeight = 42.dp // 顶部间距 4 + 两行简介 38，照模板紧凑
 private val HeroDotsSlotHeight = 20.dp // 顶部间距 6 + 点高 6 + 底部留白 8
 
@@ -288,10 +291,10 @@ fun HeroSpotlight(
                 LaunchedEffect(page, settledPage) {
                     if (page == settledPage) {
                         kenBurns.snapTo(1f)
-                        // 推近幅度加大一点（1.08→1.13），时长收到 5 秒内，
+                        // 推近收小（1.05），放大太多海报会糊，时长 5 秒内，
                         // 赶在自动轮播翻页前推完，效果更明显
                         kenBurns.animateTo(
-                            targetValue = 1.13f,
+                            targetValue = 1.05f,
                             animationSpec = tween(5000, easing = LinearEasing),
                         )
                     } else {
@@ -304,7 +307,7 @@ fun HeroSpotlight(
                         .graphicsLayer {
                             val offset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
                             val distance = abs(offset).coerceIn(0f, 1f)
-                            val scale = (1.10f - 0.04f * distance) * kenBurns.value
+                            val scale = (1.02f - 0.02f * distance) * kenBurns.value // 少放大保清晰
                             scaleX = scale
                             scaleY = scale
                             translationX = offset * size.width * 0.08f
@@ -444,7 +447,7 @@ private fun HeroSpotlightCaption(
             if (logoAlpha < 1f) {
                 Text(
                     text = video.name ?: "",
-                    style = MaterialTheme.typography.headlineSmall.copy(
+                    style = MaterialTheme.typography.headlineMedium.copy(
                         shadow = Shadow(
                             color = Color.Black.copy(alpha = 0.55f),
                             offset = Offset(0f, 2f),
@@ -573,10 +576,17 @@ private fun HeroSpotlightLogoTitle(
     onError: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val model = TmdbImages.logoUrl(logoPath)
+    val context = LocalPlatformContext.current
+    val model = remember(logoPath) {
+        ImageRequest.Builder(context)
+            .data(TmdbImages.logoUrl(logoPath))
+            .size(1400, 500)
+            .precision(Precision.INEXACT)
+            .build()
+    }
     Box(
         modifier = modifier
-            .fillMaxWidth(0.72f)
+            .fillMaxWidth(0.88f)
             .height(HeroTitleSlotHeight),
         contentAlignment = Alignment.Center,
     ) {
