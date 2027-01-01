@@ -107,8 +107,12 @@ internal fun sourceCategory(item: SubscribeSource): SourceCategory {
     val name = item.name.lowercase()
     val url = item.url.lowercase().substringBefore('?').substringBefore(';')
     return when {
-        url.endsWith(".py") || name.endsWith(".py") || "/py/" in url -> SourceCategory.Py
-        url.endsWith(".js") || name.endsWith("js") || "/js/" in url -> SourceCategory.Js
+        name.startsWith("py合集") -> SourceCategory.Py
+        name.startsWith("js合集") -> SourceCategory.Js
+        url.endsWith(".py") || name.endsWith(".py") || "/py/" in url ||
+            name.startsWith("py_") || "/spider_" in url -> SourceCategory.Py
+        url.endsWith(".js") || name.endsWith("js") || "/js/" in url ||
+            name.startsWith("js_") -> SourceCategory.Js
         "猫源" in item.name || "catvod" in url || "/cat/" in url -> SourceCategory.Cat
         else -> SourceCategory.TvBox
     }
@@ -442,21 +446,36 @@ fun ConfigManageScreen(onNavigateBack: () -> Unit, initialMode: String? = null) 
                     }
                 } else {
                     val ordered = remember(configItems, activeUrl, liveActiveUrl, liveFollow, vodMode, category, sortMode, latencies.toMap()) {
+                        val hasCombined = vodMode && configItems.any {
+                            val parsed = parseSubscribe(it)
+                            "合集" in parsed.name && "combined_" in parsed.url
+                        }
+                        val visibleItems = if (hasCombined) {
+                            // 合集已生成：单独 PY/JS 线路在任何分类都不再一个个列，
+                            // 只留合集一个源，线路去自定义站源里编辑。
+                            configItems.filter {
+                                val parsed = parseSubscribe(it)
+                                "combined_" in parsed.url ||
+                                    (sourceCategory(parsed) != SourceCategory.Py &&
+                                        sourceCategory(parsed) != SourceCategory.Js)
+                            }
+                        } else configItems
                         val filtered = if (vodMode && category != SourceCategory.All) {
-                            configItems.filter { sourceCategory(parseSubscribe(it)) == category }
-                        } else if (vodMode && configItems.any {
+                            visibleItems.filter { sourceCategory(parseSubscribe(it)) == category }
+                        } else if (vodMode && visibleItems.any {
                                 val parsed = parseSubscribe(it)
                                 "合集" in parsed.name && "combined_" in parsed.url
                             }
                         ) {
                             // 已有合集站源时，全部列表只留合集一个入口，
                             // 单独的 PY/JS 线路收进自定义站源里管理。
-                            configItems.filter {
+                            visibleItems.filter {
                                 val cat = sourceCategory(parseSubscribe(it))
-                                cat != SourceCategory.Py && cat != SourceCategory.Js
+                                cat != SourceCategory.Py && cat != SourceCategory.Js ||
+                                    "combined_" in parseSubscribe(it).url
                             }
                         } else {
-                            configItems
+                            visibleItems
                         }
                         when {
                             vodMode && sortMode == 1 -> filtered.sortedBy { parseSubscribe(it).name.lowercase() }
@@ -965,7 +984,7 @@ private fun CustomSourceSheet(
     var renameSet by remember { mutableStateOf<SourceSet?>(null) }
     var deleteSet by remember { mutableStateOf<SourceSet?>(null) }
 
-    val customItems = items.map { parseSubscribe(it) }
+    val customItems = items.map { parseSubscribe(it) }.filter { "combined_" !in it.url }
         .filter { sourceCategory(it) == SourceCategory.Py || sourceCategory(it) == SourceCategory.Js }
     val pyCount = customItems.count { sourceCategory(it) == SourceCategory.Py }
     val jsCount = customItems.count { sourceCategory(it) == SourceCategory.Js }
