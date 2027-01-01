@@ -223,13 +223,9 @@ private fun importCombinedSpiders(context: Context, uris: List<Uri>): Pair<Strin
 }
 
 internal fun combinedSourceName(count: Int, hasJs: Boolean, hasPy: Boolean, label: String = ""): String {
-    val base = when {
-        hasPy && hasJs -> "自定义合集"
-        hasJs -> "JS合集"
-        else -> "PY合集"
-    }
-    // 两套三套合集靠套装名区分：PY合集 · 套装名 · N条线路
-    return when { label.isBlank() -> "$base · ${count}条线路"; label.endsWith("PY") -> "${label}合集 · ${count}条线路"; else -> "$base · $label · ${count}条线路" }
+    // 对外就叫「自定义站源」一个源，里面多条 PY/JS 线路，
+    // 不再带合集条数和套装名（照模板的样子）。
+    return CustomPyStore.CUSTOM_SOURCE_NAME
 }
 
 /**

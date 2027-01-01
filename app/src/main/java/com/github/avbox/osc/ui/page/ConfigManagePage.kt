@@ -170,7 +170,6 @@ fun ConfigManageScreen(onNavigateBack: () -> Unit, initialMode: String? = null) 
     val manageMode by vm.manageMode.collectAsState()
     val editTarget by vm.editTarget.collectAsState()
     val toastEvent by vm.toastEvent.collectAsState()
-    val sourceSets by vm.sourceSets.collectAsState()
     val activeSetId by vm.activeSetId.collectAsState()
     val setDisabledUrls by vm.setDisabledUrls.collectAsState()
     val pySets by vm.pySets.collectAsState()
@@ -570,10 +569,9 @@ fun ConfigManageScreen(onNavigateBack: () -> Unit, initialMode: String? = null) 
     if (customSheetOpen) {
         CustomSourceSheet(
             vm = vm,
-            // 编辑页只列当前合集的线路清单；对外只有一个合集源。
+            // 编辑页列自定义站源的线路清单；对外只有一个源。
             items = pySets.firstOrNull { it.id == activeSetId }?.lines
                 ?.map { it.name + "\t" + it.url } ?: emptyList(),
-            sourceSets = sourceSets,
             activeSetId = activeSetId,
             setDisabledUrls = setDisabledUrls,
             onDismiss = { customSheetOpen = false },
@@ -952,7 +950,6 @@ private fun AddSubscribeDialog(
 private fun CustomSourceSheet(
     vm: ConfigManageViewModel,
     items: List<String>,
-    sourceSets: List<SourceSet>,
     activeSetId: String,
     setDisabledUrls: Set<String>,
     onDismiss: () -> Unit,
@@ -964,12 +961,33 @@ private fun CustomSourceSheet(
 ) {
     var category by remember { mutableStateOf(SourceCategory.All) }
     var batchOpen by remember { mutableStateOf(false) }
-    var newSetOpen by remember { mutableStateOf(false) }
-    var manageSet by remember { mutableStateOf<SourceSet?>(null) }
-    var renameSet by remember { mutableStateOf<SourceSet?>(null) }
-    var deleteSet by remember { mutableStateOf<SourceSet?>(null) }
+    val context = LocalContext.current
+    var picking by remember { mutableStateOf(false) }
+    // 点「+ 导入」直接进系统文件选择多选 .py/.js，选完回到本页，
+    // 计数和列表立刻变（照模板的流程，不先弹一层框）。
+    fun pickImportFiles() {
+        if (picking) return
+        picking = true
+        var okCount = 0
+        var failCount = 0
+        onPickFiles(
+            { name, api, ok ->
+                if (ok && vm.batchImportOne(name, api).ok) okCount++ else failCount++
+            },
+            {
+                picking = false
+                if (failCount > 0) {
+                    Toast.makeText(
+                        context,
+                        "已导入 " + okCount + " 条，失败 " + failCount + " 条",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            },
+        )
+    }
 
-    // items 就是当前合集的线路清单，有什么列什么，不再按分类过滤藏线路。
+    // items 就是自定义站源的线路清单，有什么列什么。
     val customItems = items.map { parseSubscribe(it) }.filter { "combined_" !in it.url }
     // 草稿：关掉/调序/删除先只改这里，按保存才写入，不自动保存。取消就丢弃。
     var draftOrder by remember(activeSetId) { mutableStateOf(customItems.map { it.url }) }
@@ -1008,7 +1026,55 @@ private fun CustomSourceSheet(
         color = MaterialTheme.colorScheme.background,
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(16.dp))
+            // 照模板：左上返回圆钮，右上四格和加号圆钮。
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier.size(40.dp)
+                        .glassSurface(CircleShape, MaterialTheme.colorScheme.surfaceBright)
+                        .clickable { onDismiss() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_arrow_left),
+                        contentDescription = stringResource(R.string.common_back),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                Box(
+                    modifier = Modifier.size(40.dp)
+                        .glassSurface(CircleShape, MaterialTheme.colorScheme.surfaceBright)
+                        .clickable { batchOpen = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_episode_grid_all),
+                        contentDescription = stringResource(R.string.config_batch_import_title),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Box(
+                    modifier = Modifier.size(40.dp)
+                        .glassSurface(CircleShape, MaterialTheme.colorScheme.surfaceBright)
+                        .clickable { pickImportFiles() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_subscribe_add),
+                        contentDescription = stringResource(R.string.config_batch_import),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(18.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = stringResource(R.string.config_custom_source_title),
@@ -1017,24 +1083,8 @@ private fun CustomSourceSheet(
                     modifier = Modifier.weight(1f),
                 )
                 Surface(
-                    modifier = Modifier.clip(RoundedCornerShape(28.dp)).clickable {
-                        vm.applyCustomDraft(orderedItems.map { it.url }, draftDisabled, draftRemoved, draftRenames)
-                        vm.saveAndUseCombinedCustom(orderedItems.filter { it.url !in draftDisabled })
-                        // 保存后留在本页，想再添加可以继续添加。
-                    },
-                    shape = RoundedCornerShape(28.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                ) {
-                    Text(
-                        text = "保存",
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp),
-                    )
-                }
-                Spacer(Modifier.width(10.dp))
-                Surface(
-                    modifier = Modifier.clip(RoundedCornerShape(28.dp)).clickable { batchOpen = true },
+                    modifier = Modifier.clip(RoundedCornerShape(28.dp))
+                        .clickable { pickImportFiles() },
                     shape = RoundedCornerShape(28.dp),
                     color = MaterialTheme.colorScheme.primary,
                 ) {
@@ -1053,55 +1103,6 @@ private fun CustomSourceSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(16.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                sourceSets.forEach { set ->
-                    val selectedSet = set.id == activeSetId
-                    Surface(
-                        modifier = Modifier.clip(RoundedCornerShape(28.dp))
-                            .combinedClickable(
-                                onClick = { vm.switchSourceSet(set.id) },
-                                onLongClick = { manageSet = set },
-                            ),
-                        shape = RoundedCornerShape(28.dp),
-                        color = if (selectedSet) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.surfaceBright
-                        },
-                    ) {
-                        Text(
-                            text = if (selectedSet) {
-                                set.name + " · " + stringResource(R.string.config_source_set_in_use)
-                            } else {
-                                set.name
-                            },
-                            color = if (selectedSet) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                            style = MaterialTheme.typography.titleSmall,
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                        )
-                    }
-                }
-                Surface(
-                    modifier = Modifier.clip(RoundedCornerShape(28.dp)).clickable { newSetOpen = true },
-                    shape = RoundedCornerShape(28.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                ) {
-                    Text(
-                        text = stringResource(R.string.config_source_set_new),
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                    )
-                }
-            }
-            Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 listOf(
                     SourceCategory.All to (stringResource(R.string.config_cat_all) + " " + orderedItems.size),
@@ -1126,20 +1127,12 @@ private fun CustomSourceSheet(
                                 MaterialTheme.colorScheme.onSurface
                             },
                             style = MaterialTheme.typography.titleSmall,
-                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 9.dp),
                         )
                     }
                 }
             }
-            Spacer(Modifier.height(12.dp))
-            // 对外只有一个合集源，下面一条条是源里面的 PY 线路。
-            Text(
-                text = (sourceSets.firstOrNull { it.id == activeSetId }?.name ?: "PY合集") +
-                    "合集 · " + orderedItems.size + "条线路",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
             if (shownOrdered.isEmpty() && draftRemoved.isEmpty()) {
                 Text(
                     text = stringResource(R.string.config_custom_empty),
@@ -1150,7 +1143,6 @@ private fun CustomSourceSheet(
             }
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(shownOrdered, key = { it.url }) { item ->
                     val isPy = sourceCategory(item) != SourceCategory.Js
@@ -1266,24 +1258,21 @@ private fun CustomSourceSheet(
             Spacer(Modifier.height(14.dp))
             Row(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+                Text(
+                    text = stringResource(R.string.common_cancel),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.clip(RoundedCornerShape(12.dp))
+                        .clickable { onDismiss() }
+                        .padding(horizontal = 8.dp, vertical = 14.dp),
+                )
+                Spacer(Modifier.weight(1f))
                 Surface(
-                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(28.dp)).clickable { onDismiss() },
-                    shape = RoundedCornerShape(28.dp),
-                    color = MaterialTheme.colorScheme.surfaceBright,
-                ) {
-                    Text(
-                        text = stringResource(R.string.common_cancel),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        style = MaterialTheme.typography.titleMedium,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                        modifier = Modifier.padding(vertical = 16.dp),
-                    )
-                }
-                Surface(
-                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(28.dp)).clickable {
-                        // 启用的线路合成一个合集站源使用，不再只用第一个。
+                    modifier = Modifier.width(190.dp).clip(RoundedCornerShape(28.dp)).clickable {
+                        // 启用的线路合成一个自定义站源使用，点播接口列表
+                        // 里只有一个自定义站源入口。
                         vm.applyCustomDraft(orderedItems.map { it.url }, draftDisabled, draftRemoved, draftRenames)
                         vm.saveAndUseCombinedCustom(
                             orderedItems.filter { it.url !in draftDisabled },
@@ -1291,11 +1280,11 @@ private fun CustomSourceSheet(
                         onDismiss()
                     },
                     shape = RoundedCornerShape(28.dp),
-                    color = MaterialTheme.colorScheme.primary,
+                    color = MaterialTheme.colorScheme.primaryContainer,
                 ) {
                     Text(
                         text = stringResource(R.string.config_custom_save_use, enabledCount),
-                        color = MaterialTheme.colorScheme.onPrimary,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                         style = MaterialTheme.typography.titleMedium,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         modifier = Modifier.padding(vertical = 16.dp),
@@ -1351,100 +1340,6 @@ private fun CustomSourceSheet(
             onPickFiles = onPickFiles,
         )
     }
-    if (newSetOpen) {
-        SetNameDialog(
-            title = stringResource(R.string.config_source_set_new_title),
-            initialName = when {
-                sourceSets.none { it.name.contains("影视") } -> "影视PY"
-                sourceSets.none { it.name.contains("音乐") } -> "音乐PY"
-                else -> "PY合集" + (sourceSets.size + 1)
-            },
-            onDismiss = { newSetOpen = false },
-            onSave = { name ->
-                vm.createSourceSet(name)
-                newSetOpen = false
-            },
-        )
-    }
-    manageSet?.let { set ->
-        AVBoxAlertDialog(
-            onDismissRequest = { manageSet = null },
-            title = { Text(set.name) },
-            text = { Text(stringResource(R.string.config_custom_source_hint)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    manageSet = null
-                    renameSet = set
-                }) { Text(stringResource(R.string.config_source_set_rename)) }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    manageSet = null
-                    deleteSet = set
-                }) { Text(stringResource(R.string.config_source_set_delete)) }
-            },
-        )
-    }
-    renameSet?.let { set ->
-        SetNameDialog(
-            title = stringResource(R.string.config_source_set_rename),
-            initialName = set.name,
-            onDismiss = { renameSet = null },
-            onSave = { name ->
-                vm.renameSourceSet(set.id, name)
-                renameSet = null
-            },
-        )
-    }
-    deleteSet?.let { set ->
-        AVBoxAlertDialog(
-            onDismissRequest = { deleteSet = null },
-            title = { Text(stringResource(R.string.config_source_set_delete)) },
-            text = { Text(stringResource(R.string.config_source_set_delete_message, set.name)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    vm.deleteSourceSet(set.id)
-                    deleteSet = null
-                }) { Text(stringResource(R.string.common_delete)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteSet = null }) {
-                    Text(stringResource(R.string.common_cancel))
-                }
-            },
-        )
-    }
-}
-
-@Composable
-private fun SetNameDialog(
-    title: String,
-    initialName: String,
-    onDismiss: () -> Unit,
-    onSave: (String) -> Unit,
-) {
-    var name by remember { mutableStateOf(initialName) }
-    AVBoxAlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                label = { Text(stringResource(R.string.config_source_set_name_hint)) },
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = { onSave(name.trim()) }) {
-                Text(stringResource(R.string.common_save))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("保存") }
-        },
-    )
 }
 
 @Composable

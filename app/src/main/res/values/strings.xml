@@ -147,6 +147,11 @@
     <string name="settings_danmu_source_two_first">内置源二优先</string>
 
     <string name="home_subscription_source">订阅源</string>
+    <string name="home_resource_switch">资源切换</string>
+    <string name="home_tab_site">站点</string>
+    <string name="home_tab_interface">接口</string>
+    <string name="home_manage">管理</string>
+    <string name="home_custom_source_sites">自定义站源 · %1$d 个站点</string>
     <string name="home_site_search_hint">搜索站点名称或地址</string>
     <string name="home_site_search_empty">没有匹配的站点</string>
     <string name="home_no_source">尚未配置订阅接口</string>
@@ -905,7 +910,7 @@
     <string name="config_latency_ms">%1$d ms</string>
     <string name="config_site_count"> · %1$d 个站点</string>
     <string name="config_custom_source_title">自定义站源</string>
-    <string name="config_custom_source_hint">可多选 .py 和 .js，仅导入可信脚本。点击名称编辑，长按拖动排序。</string>
+    <string name="config_custom_source_hint">可多选 .py 和 .js，仅导入可信脚本。点击名称编辑。</string>
     <string name="config_custom_combined_title">PY合集 · %1$d条线路</string>
     <string name="config_custom_combined_hint">已合成一个站源，点开看里面的线路，可开关每条线路</string>
     <string name="config_batch_import">+ 导入</string>

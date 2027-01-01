@@ -114,7 +114,6 @@ import com.github.avbox.osc.net.SiteSearch
 import com.github.avbox.osc.ui.ConfigManageActivity
 import com.github.avbox.osc.ui.PartitionListActivity
 import com.github.avbox.osc.ui.components.AVBoxBottomSheet
-import com.github.avbox.osc.ui.components.AVBoxOptionMenuAction
 import com.github.avbox.osc.ui.components.AppTopBarScaffold
 import com.github.avbox.osc.ui.components.HeroSpotlight
 import com.github.avbox.osc.ui.components.HomeBackdrop
@@ -140,7 +139,6 @@ import com.github.avbox.osc.ui.components.SettingsCard
 import com.github.avbox.osc.ui.components.SettingsCardPosition
 import com.github.avbox.osc.ui.components.SettingsGroup
 import com.github.avbox.osc.ui.components.SettingsOptionRow
-import com.github.avbox.osc.ui.components.SettingsRow
 import com.github.avbox.osc.ui.components.SkeletonBox
 import com.github.avbox.osc.ui.components.VodCard
 import com.github.avbox.osc.ui.components.VodCardMenu
@@ -187,9 +185,9 @@ fun HomePage(
     val sources by vm.sources.collectAsStateWithLifecycle()
     val subscribeItemsTop by vm.subscribeItems.collectAsStateWithLifecycle()
     val activeSubscribeIndexTop by vm.activeSubscribeIndex.collectAsStateWithLifecycle()
-    // 一源多线路：当前是合集源时顶部只显示合集一个入口，不显示单个线路名。
+    // 当前是自定义站源时，顶部胶囊照模板显示「PY · 当前线路名」。
     val activeCombined = subscribeItemsTop.getOrNull(activeSubscribeIndexTop)
-        ?.takeIf { "合集" in it.name || "combined_" in it.url }
+        ?.takeIf { it.name == "自定义站源" || "合集" in it.name || "combined_" in it.url }
     val subscribeItems by vm.subscribeItems.collectAsStateWithLifecycle()
     val rec by vm.rec.collectAsStateWithLifecycle()
     val partitions by vm.partitions.collectAsStateWithLifecycle()
@@ -200,9 +198,8 @@ fun HomePage(
     // 现在：分类或源名只要出现影视词一律按影视；剩下再要求源名
     // 明确带「音乐」，或强音乐分类（歌手/新歌/歌曲/专辑/歌单/
     // 电台等）至少两个且占分类一半以上，才整页用音乐样子。
-    // 合集源当前线路名未必带音乐/影视（如 py_xxx），把合集名
-    // （音乐PY合集/影视PY合集）一并算进源名：音乐套装判得到，
-    // 影视套装有影视词一票否决，不会误判。
+    // 自定义站源当前线路名未必带音乐/影视，把源名一并算进去：
+    // 音乐线路判得到，影视词一票否决，不会误判。
     val musicHome = remember(sorts, currentSource?.name, activeCombined?.name) {
         val names = sorts.mapNotNull { it.name }.filter { it.isNotBlank() }
         val sourceName = currentSource?.name.orEmpty() + " " +
@@ -463,7 +460,13 @@ fun HomePage(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = activeCombined?.name?.takeIf { it.isNotEmpty() } ?: currentSource?.name?.takeIf { it.isNotEmpty() } ?: stringResource(R.string.home_subscription_source),
+                        text = if (activeCombined != null && !currentSource?.name.isNullOrEmpty()) {
+                            (if (currentSource?.key?.startsWith("js_") == true) "JS · " else "PY · ") +
+                                currentSource?.name.orEmpty()
+                        } else {
+                            currentSource?.name?.takeIf { it.isNotEmpty() }
+                                ?: stringResource(R.string.home_subscription_source)
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -1265,10 +1268,13 @@ fun HomePage(
     }
 
     if (showSourceSheet) {
+        // 资源切换（照模板）：标题资源切换、右上管理，站点/接口/Emby
+        // 三段，搜索框，小字「自定义站源 · N 个站点」，下面两列网格
+        // 胶囊「PY · 名字」，当前选中粉底打勾。切换就是换 PY 线路。
         AVBoxBottomSheet(
             onDismissRequest = { showSourceSheet = false },
             modifier = Modifier.heightIn(max = (screenHeightDp * 0.9f).dp),
-            title = stringResource(R.string.home_subscription_source),
+            title = stringResource(R.string.home_resource_switch),
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
             isScrollable = false,
         ) {
@@ -1279,11 +1285,11 @@ fun HomePage(
             val activeSubscribeIndex by vm.activeSubscribeIndex.collectAsStateWithLifecycle()
             var query by remember { mutableStateOf("") }
             val filtered = remember(sources, query) { SiteSearch.filter(sources, query) }
-            val subscribeOptions = remember(subscribes) { subscribes.map { it.name.ifEmpty { it.url } } }
             val listState = rememberLazyListState()
-            val selectedIndex = filtered.indexOfFirst { it.key == currentSource?.key }
+            val selectedRow = filtered.chunked(2)
+                .indexOfFirst { row -> row.any { it.key == currentSource?.key } }
             LaunchedEffect(query.isEmpty()) {
-                if (query.isEmpty() && selectedIndex > 0) listState.scrollToItem(selectedIndex)
+                if (query.isEmpty() && selectedRow > 0) listState.scrollToItem(selectedRow)
             }
             fun switchSubscribe(item: SubscribeSource) {
                 if (vm.isSubscribeDisabled(item)) {
@@ -1293,19 +1299,28 @@ fun HomePage(
                     vm.switchSubscribe(item)
                 }
             }
-            // 页签：订阅源（单选切源）/ 搜索站点（精准搜索+全选反选多选，
-            // 原在右边 … 弹层，现迁到左边源选择里，状态同一份不丢已选）
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 4.dp),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                Text(
+                    text = stringResource(R.string.home_manage),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            dismissAnimated()
+                            ConfigManageActivity.start(context)
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+            }
             var sourceTab by remember { mutableStateOf(0) }
             CapsuleSegmentedButton(
                 options = listOf(
-                    SegmentOption(
-                        label = stringResource(R.string.home_subscription_source),
-                        value = 0,
-                    ),
-                    SegmentOption(
-                        label = stringResource(R.string.search_sites),
-                        value = 1,
-                    ),
+                    SegmentOption(label = stringResource(R.string.home_tab_site), value = 0),
+                    SegmentOption(label = stringResource(R.string.home_tab_interface), value = 1),
+                    SegmentOption(label = "Emby", value = 2),
                 ),
                 selectedValue = sourceTab,
                 onOptionSelected = { sourceTab = it },
@@ -1316,59 +1331,82 @@ fun HomePage(
                     .fillMaxWidth()
                     .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
             )
-            if (sourceTab == 1) {
-                val searchSources by SearchSourcesState.state.collectAsStateWithLifecycle()
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 520.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    SearchSitesSection(
-                        sources = searchSources.sources,
-                        selected = searchSources.pickedKeys,
-                        onApplySelection = { SearchSourcesState.applySelection(it) },
+            when (sourceTab) {
+                2 -> {
+                    // 没有 Emby 功能就不造假入口，如实写暂无。
+                    Text(
+                        text = "暂无 Emby 服务器",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
                     )
                 }
-            } else {
-            SearchField(
-                query = query,
-                onQueryChange = { query = it },
-                onSearch = { keyboard?.hide() },
-                hint = stringResource(R.string.home_site_search_hint),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
-                trailing = if (subscribeOptions.isEmpty()) {
-                    null
-                } else {
-                    {
-                        AVBoxOptionMenuAction(
-                            options = subscribeOptions,
-                            selectedIndex = activeSubscribeIndex,
-                            onSelect = { index -> subscribes.getOrNull(index)?.let(::switchSubscribe) },
-                            contentDescription = stringResource(R.string.home_subscription_source),
+                1 -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 520.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(bottom = 16.dp),
+                    ) {
+                        SettingsGroup(
+                            title = null,
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp),
+                        ) {
+                            subscribes.forEachIndexed { index, item ->
+                                SettingsCard(
+                                    position = when {
+                                        subscribes.size == 1 -> SettingsCardPosition.SINGLE
+                                        index == 0 -> SettingsCardPosition.FIRST
+                                        index == subscribes.lastIndex -> SettingsCardPosition.LAST
+                                        else -> SettingsCardPosition.MIDDLE
+                                    },
+                                    color = MaterialTheme.colorScheme.surfaceBright,
+                                ) {
+                                    SettingsOptionRow(
+                                        title = item.name.ifEmpty { item.url },
+                                        selected = index == activeSubscribeIndex,
+                                        onClick = { switchSubscribe(item) },
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(16.dp))
+                        val searchSources by SearchSourcesState.state.collectAsStateWithLifecycle()
+                        SearchSitesSection(
+                            sources = searchSources.sources,
+                            selected = searchSources.pickedKeys,
+                            onApplySelection = { SearchSourcesState.applySelection(it) },
                         )
                     }
-                },
-            )
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 420.dp)
-                    .clearFocusOnDrag(focusManager)
-                    .pointerInput(focusManager) {
-                        detectTapGestures(onTap = { focusManager.clearFocus() })
-                    },
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
-            ) {
-                if (filtered.isEmpty()) {
-                    item {
+                }
+                else -> {
+                    SearchField(
+                        query = query,
+                        onQueryChange = { query = it },
+                        onSearch = { keyboard?.hide() },
+                        hint = stringResource(R.string.home_site_search_hint),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                    )
+                    Text(
+                        text = if (activeCombined != null) {
+                            stringResource(R.string.home_custom_source_sites, sources.size)
+                        } else {
+                            (subscribes.getOrNull(activeSubscribeIndex)?.name.orEmpty()) +
+                                " · " + sources.size + " 个站点"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+                    )
+                    if (filtered.isEmpty()) {
                         LoadStateBox(
                             state = LoadState.Empty,
                             emptyText = stringResource(
-                                if (query.isEmpty()) R.string.config_empty_subscribe else R.string.home_site_search_empty,
+                                if (query.isEmpty()) R.string.config_empty_subscribe
+                                else R.string.home_site_search_empty,
                             ),
                             errorText = "",
                             retryText = "",
@@ -1378,64 +1416,101 @@ fun HomePage(
                                 .height(160.dp),
                         )
                     }
-                }
-                if (activeCombined != null && query.isEmpty()) {
-                    item {
-                        SettingsGroup(title = null, modifier = Modifier.padding(bottom = 12.dp)) {
-                            SettingsCard(position = SettingsCardPosition.SINGLE, color = MaterialTheme.colorScheme.surfaceBright) {
-                                SettingsRow(
-                                    title = activeCombined.name,
-                                    subtitle = "一源多线路 · 当前线路：" + (currentSource?.name ?: "") + " · 点下面线路切换，点这里编辑",
-                                    onClick = {
-                                        dismissAnimated()
-                                        ConfigManageActivity.start(context)
-                                    },
-                                )
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp)
+                            .clearFocusOnDrag(focusManager)
+                            .pointerInput(focusManager) {
+                                detectTapGestures(onTap = { focusManager.clearFocus() })
+                            },
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(filtered.chunked(2)) { row ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                row.forEach { bean ->
+                                    val selected = bean.key == currentSource?.key
+                                    val isJs = bean.key?.startsWith("js_") == true
+                                    val label = when {
+                                        activeCombined != null && isJs ->
+                                            "JS · " + (bean.name ?: bean.key.orEmpty())
+                                        activeCombined != null ->
+                                            "PY · " + (bean.name ?: bean.key.orEmpty())
+                                        else -> bean.name ?: bean.key.orEmpty()
+                                    }
+                                    Surface(
+                                        modifier = Modifier.weight(1f)
+                                            .clip(RoundedCornerShape(28.dp))
+                                            .clickable {
+                                                if (!selected) vm.switchSource(bean)
+                                                dismissAnimated()
+                                            },
+                                        shape = RoundedCornerShape(28.dp),
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceBright
+                                        },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(
+                                                horizontal = 12.dp,
+                                                vertical = 12.dp,
+                                            ),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.size(28.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        MaterialTheme.colorScheme.primary
+                                                            .copy(alpha = 0.55f),
+                                                    ),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = when {
+                                                        activeCombined != null && isJs -> "J"
+                                                        activeCombined != null -> "P"
+                                                        else -> label.firstOrNull()
+                                                            ?.toString() ?: "?"
+                                                    },
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onPrimary,
+                                                )
+                                            }
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = if (selected) {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                },
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (selected) {
+                                                Text(
+                                                    text = "✓",
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    color = MaterialTheme.colorScheme
+                                                        .onPrimaryContainer,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (row.size == 1) Spacer(Modifier.weight(1f))
                             }
                         }
                     }
                 }
-                itemsIndexed(filtered) { index, bean ->
-                    val selected = bean.key == currentSource?.key
-                    SettingsCard(
-                        position = when {
-                            filtered.size == 1 -> SettingsCardPosition.SINGLE
-                            index == 0 -> SettingsCardPosition.FIRST
-                            index == filtered.size - 1 -> SettingsCardPosition.LAST
-                            else -> SettingsCardPosition.MIDDLE
-                        },
-                        modifier = Modifier.padding(bottom = if (index == filtered.lastIndex) 0.dp else 2.dp),
-                        color = MaterialTheme.colorScheme.surfaceBright,
-                    ) {
-                        SettingsOptionRow(
-                            title = if (activeCombined != null) "线路" + (index + 1) + " · " + (bean.name ?: bean.key.orEmpty()) else bean.name ?: bean.key.orEmpty(),
-                            selected = selected,
-                            onClick = {
-                                if (!selected) {
-                                    vm.switchSource(bean)
-                                }
-                                dismissAnimated()
-                            },
-                        )
-                    }
-                }
-                item {
-                    SettingsGroup(title = null, modifier = Modifier.padding(top = 20.dp)) {
-                        SettingsCard(
-                            position = SettingsCardPosition.SINGLE,
-                            color = MaterialTheme.colorScheme.surfaceBright,
-                        ) {
-                            SettingsRow(
-                                title = stringResource(R.string.settings_config_manage),
-                                onClick = {
-                                    dismissAnimated()
-                                    ConfigManageActivity.start(context)
-                                },
-                            )
-                        }
-                    }
-                }
-            }
             }
         }
     }

@@ -6,14 +6,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * 自定义 PY 合集（重写版，替代旧的套装/成员/展开登记三套存储）。
+ * 自定义站源（照模板的样子：一个源，里面多条 PY/JS 线路）。
  *
- * 数据模型只有一份：一个合集 = 一份线路清单（名字、地址、开关、顺序），
- * 可多套（影视一套、音乐一套），整份清单存一个 JSON。
- * 订阅列表里只放每个合集的一个入口（combined.json 地址），
- * 单条 PY 线路绝不进订阅列表，所以点播页、首页顶部、资源切换
- * 永远只看到一个合集入口，不会散成一个个 PY。
- * 线路只在自定义站源编辑页里列出来。
+ * 数据模型只有一份线路清单（名字、地址、开关、顺序），存一个 JSON，
+ * 没有套装概念。订阅列表里只放一个「自定义站源」入口
+ * （combined.json 地址），单条 PY 线路绝不进订阅列表，所以点播页
+ * 接口列表里只有一个自定义站源，资源切换里一条条是源里面的站点。
+ * 旧版本多套的数据首次打开自动合并进这一份清单，一条不丢。
  */
 data class PyLine(val name: String, val url: String, val enabled: Boolean = true)
 
@@ -29,6 +28,7 @@ data class PySet(
 object CustomPyStore {
 
     private const val DEFAULT_SET_ID = "default"
+    const val CUSTOM_SOURCE_NAME = "自定义站源"
     private const val SPLIT = "\t"
 
     /** 是不是单条 PY/JS 线路（合集入口本身不算）。 */
@@ -46,15 +46,43 @@ object CustomPyStore {
 
     // ---- 读写 ----
 
-    /** 读全部合集和当前编辑套装；首次打开自动把旧数据收进新模型。 */
+    /**
+     * 读自定义站源的线路清单；首次打开自动把旧数据收进来，
+     * 旧版本分了多套的也合并成一份清单，对外只有一个源。
+     */
     fun load(): Pair<List<PySet>, String> {
         val raw = KV.get(KVKeys.CUSTOM_PY_SETS, "")
         if (raw.isNotBlank()) {
-            parse(raw)?.let { return it }
+            parse(raw)?.let { (sets, _) ->
+                val single = mergeToSingle(sets)
+                if (sets.size != 1 || sets.first().id != DEFAULT_SET_ID ||
+                    sets.first().name != CUSTOM_SOURCE_NAME
+                ) {
+                    save(single, DEFAULT_SET_ID)
+                }
+                return single to DEFAULT_SET_ID
+            }
         }
         val migrated = migrateOld()
-        save(migrated.first, migrated.second)
-        return migrated
+        val single = mergeToSingle(migrated.first)
+        save(single, DEFAULT_SET_ID)
+        return single to DEFAULT_SET_ID
+    }
+
+    /** 多套合并成一份清单：线路按地址去重，顺序和开关保留。 */
+    private fun mergeToSingle(sets: List<PySet>): List<PySet> {
+        val lines = sets.flatMap { it.lines }.distinctBy { it.url }
+        val first = sets.firstOrNull()
+        return listOf(
+            PySet(
+                id = DEFAULT_SET_ID,
+                name = CUSTOM_SOURCE_NAME,
+                lines = lines,
+                combinedName = first?.combinedName.orEmpty(),
+                combinedUrl = first?.combinedUrl.orEmpty(),
+                linesDigest = first?.linesDigest.orEmpty(),
+            ),
+        )
     }
 
     fun save(sets: List<PySet>, activeId: String) {
@@ -106,7 +134,7 @@ object CustomPyStore {
             sets.add(
                 PySet(
                     id = obj.optString("id").ifEmpty { DEFAULT_SET_ID },
-                    name = obj.optString("name").ifEmpty { "默认套装" },
+                    name = obj.optString("name").ifEmpty { CUSTOM_SOURCE_NAME },
                     lines = lines.distinctBy { it.url },
                     combinedName = obj.optString("combinedName"),
                     combinedUrl = obj.optString("combinedUrl"),
@@ -139,7 +167,7 @@ object CustomPyStore {
 
         val sets = ArrayList<PySet>()
         val claimed = HashSet<String>()
-        val baseSets = oldSets.ifEmpty { listOf(DEFAULT_SET_ID to "默认套装") }
+        val baseSets = oldSets.ifEmpty { listOf(DEFAULT_SET_ID to CUSTOM_SOURCE_NAME) }
         baseSets.forEach { (setId, setName) ->
             val lines = ArrayList<PyLine>()
             fun addLine(name: String, url: String) {
@@ -286,34 +314,4 @@ object CustomPyStore {
         return added
     }
 
-    fun createSet(name: String): Pair<List<PySet>, String> {
-        val (sets, _) = load()
-        val id = "set_" + System.currentTimeMillis()
-        val next = sets + PySet(id, name)
-        save(next, id)
-        return ensureSynced()
-    }
-
-    fun renameSet(setId: String, name: String): Pair<List<PySet>, String> {
-        val (sets, activeId) = load()
-        // 套装名进了合集名，改名后 linesDigest 变化会自动重合成。
-        save(sets.map { if (it.id == setId) it.copy(name = name) else it }, activeId)
-        return ensureSynced()
-    }
-
-    fun deleteSet(setId: String): Pair<List<PySet>, String> {
-        val (sets, activeId) = load()
-        if (sets.size <= 1) return sets to activeId
-        val next = sets.filterNot { it.id == setId }
-        val nextActive = if (activeId == setId) next.first().id else activeId
-        save(next, nextActive)
-        return ensureSynced()
-    }
-
-    fun switchActive(setId: String): Pair<List<PySet>, String> {
-        val (sets, _) = load()
-        if (sets.none { it.id == setId }) return ensureSynced()
-        save(sets, setId)
-        return ensureSynced()
-    }
 }

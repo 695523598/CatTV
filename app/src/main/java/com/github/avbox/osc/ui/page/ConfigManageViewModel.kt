@@ -37,8 +37,6 @@ import kotlinx.coroutines.launch
 
 data class SubscribeSource(val name: String, val url: String)
 
-data class SourceSet(val id: String, val name: String)
-
 data class BatchImportResult(val name: String, val url: String, val ok: Boolean, val message: String)
 
 internal const val DEFAULT_SOURCE_SET_ID = "default"
@@ -111,9 +109,9 @@ internal fun parseSubscribe(value: String): SubscribeSource {
 internal const val SUBSCRIBE_SPLIT = "\t"
 
 /**
- * 点播订阅列表：普通订阅 + 每套自定义 PY 的一个合集入口。
- * 单条 PY 线路只存在合集的线路清单里，绝不进这个列表，
- * 所以选源时只看到一个合集源，源里面切换的是 PY 线路。
+ * 点播订阅列表：普通订阅 + 一个「自定义站源」入口。
+ * 单条 PY 线路只存在自定义站源的线路清单里，绝不进这个列表，
+ * 所以接口列表里只有一个自定义站源，源里面切换的是 PY 线路。
  */
 internal fun vodSubscribes(): List<SubscribeSource> {
     CustomPyStore.ensureSynced()
@@ -124,8 +122,6 @@ class ConfigManageViewModel(
     private val tmdbClientFactory: () -> TmdbApi.TmdbClient,
 ) : ViewModel() {
 
-    private val _sourceSets = MutableStateFlow<List<SourceSet>>(emptyList())
-    val sourceSets = _sourceSets.asStateFlow()
     private val _activeSetId = MutableStateFlow(DEFAULT_SOURCE_SET_ID)
     val activeSetId = _activeSetId.asStateFlow()
     private val _setDisabledUrls = MutableStateFlow<Set<String>>(emptySet())
@@ -459,13 +455,12 @@ class ConfigManageViewModel(
         }
         val targetUrls = target.map { parseSubscribe(it).url }
         if (vod) {
-            // 删的是合集入口：整套合集一起删（只剩一套时清空它的线路），
-            // 不能只删入口留下线路清单，下次同步又冒出来。
+            // 删的是自定义站源入口：线路清单一起清空，
+            // 不能只删入口留下清单，下次同步又冒出来。
             val (sets, _) = CustomPyStore.load()
             targetUrls.forEach { url ->
                 sets.firstOrNull { it.combinedUrl == url }?.let { set ->
-                    if (sets.size > 1) CustomPyStore.deleteSet(set.id)
-                    else CustomPyStore.updateLines(set.id, emptyList())
+                    CustomPyStore.updateLines(set.id, emptyList())
                 }
             }
         }
@@ -524,7 +519,7 @@ class ConfigManageViewModel(
         return existed
     }
 
-    /** 把一条 PY 线路（或一个合集里的全部线路）加进当前合集清单。 */
+    /** 把一条 PY 线路（或一个合集里的全部线路）加进自定义站源清单。 */
     private fun addLinesToActiveSet(name: String, url: String) {
         val (_, activeId) = CustomPyStore.load()
         if (CustomPyStore.isCombinedEntry(url)) {
@@ -538,54 +533,19 @@ class ConfigManageViewModel(
         refreshSets()
     }
 
-    // ---- 自定义 PY 合集：一套 = 一份线路清单，对外只有一个源 ----
+    // ---- 自定义站源：一份线路清单，对外只有一个源 ----
 
     private fun refreshSets() {
         val (sets, activeId) = CustomPyStore.ensureSynced()
         _pySets.value = sets
-        _sourceSets.value = sets.map { SourceSet(it.id, it.name) }
         _activeSetId.value = activeId
         _setDisabledUrls.value = sets.firstOrNull { it.id == activeId }
             ?.lines?.filterNot { it.enabled }?.map { it.url }?.toSet() ?: emptySet()
         _vodItems.value = loadSubscribes(SubscribeMode.Vod)
     }
 
-    fun createSourceSet(name: String) {
-        val cleanName = sanitizeConfigText(name).ifEmpty {
-            str(R.string.config_source_set_numbered, _pySets.value.size + 1)
-        }
-        CustomPyStore.createSet(cleanName)
-        refreshSets()
-    }
-
-    fun renameSourceSet(id: String, name: String) {
-        val cleanName = sanitizeConfigText(name)
-        if (cleanName.isEmpty()) return
-        CustomPyStore.renameSet(id, cleanName)
-        refreshSets()
-    }
-
-    fun deleteSourceSet(id: String) {
-        if (_pySets.value.size <= 1) {
-            _toastEvent.value = str(R.string.config_source_set_delete_denied)
-            return
-        }
-        val deletedUrl = _pySets.value.firstOrNull { it.id == id }?.combinedUrl.orEmpty()
-        CustomPyStore.deleteSet(id)
-        refreshSets()
-        if (deletedUrl.isNotEmpty() && deletedUrl == _activeUrl.value) {
-            _vodItems.value.firstOrNull()?.let { switchToVod(parseSubscribe(it)) }
-        }
-    }
-
-    /** 切到另一套编辑（影视一套、音乐一套），不换正在用的源。 */
-    fun switchSourceSet(id: String) {
-        CustomPyStore.switchActive(id)
-        refreshSets()
-    }
-
     /**
-     * 手动保存草稿：顺序/开关/删除/改名写回当前合集的线路清单，
+     * 手动保存草稿：顺序/开关/删除/改名写回自定义站源的线路清单，
      * 然后重新合成一个源。取消不调用，草稿丢弃。
      * 草稿为空又没删任何线路时不写，防止页面没读到数据时把线路清掉。
      */
@@ -615,7 +575,7 @@ class ConfigManageViewModel(
     }
 
     /**
-     * 保存并使用：切到当前合集这一个源。源里面每条 PY 是一条线路，
+     * 保存并使用：切到自定义站源这一个源。源里面每条 PY 是一条线路，
      * 详情/播放换线路就是换 PY，和平时一个站源多条线路一个意思。
      */
     fun saveAndUseCombinedCustom(enabledItems: List<SubscribeSource>): Boolean {
@@ -627,7 +587,7 @@ class ConfigManageViewModel(
         return true
     }
 
-    // ---- 批量导入：PY 文件直接进当前合集的线路清单 ----
+    // ---- 批量导入：PY 文件直接进自定义站源的线路清单 ----
 
     fun batchImportOne(name: String, url: String): BatchImportResult {
         val cleanUrl = sanitizeConfigText(url)
@@ -685,7 +645,7 @@ class ConfigManageViewModel(
                 }
             }
         }
-        // 粘贴的多个 PY/JS 地址直接进当前合集清单，每条是一条线路。
+        // 粘贴的多个 PY/JS 地址直接进自定义站源清单，每条是一条线路。
         if (spiderLines.isNotEmpty()) {
             val (_, activeId) = CustomPyStore.load()
             val added = CustomPyStore.addLines(
@@ -744,11 +704,7 @@ class ConfigManageViewModel(
     fun commitEdit(vod: Boolean, target: SubscribeSource, name: String, url: String) {
         if (url.isEmpty()) return
         if (vod && CustomPyStore.isCombinedEntry(target.url)) {
-            // 合集入口不能改地址；改名就是改套装名，线路在自定义站源里编辑。
-            val (sets, _) = CustomPyStore.load()
-            sets.firstOrNull { it.combinedUrl == target.url }?.let { set ->
-                if (name.isNotBlank()) CustomPyStore.renameSet(set.id, sanitizeConfigText(name))
-            }
+            // 自定义站源入口名字固定、地址不能改，线路在自定义站源页里编辑。
             refreshSets()
             closeEdit()
             return
