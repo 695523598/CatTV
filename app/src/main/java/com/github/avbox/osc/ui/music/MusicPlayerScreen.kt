@@ -162,10 +162,10 @@ fun MusicPlayerScreen(
                             detectHorizontalDragGestures(
                                 onDragStart = { totalDrag = 0f },
                                 onDragEnd = {
-                                    // 苹果播放器式样：向左滑动呈现歌词，向右滑动回到封面
-                                    if (totalDrag < -80f && state.lyrics.isNotEmpty()) {
+                                    // 向右滑动呈现歌词，向左滑动回到封面
+                                    if (totalDrag > 80f && state.lyrics.isNotEmpty()) {
                                         showLyrics = true
-                                    } else if (totalDrag > 80f) {
+                                    } else if (totalDrag < -80f) {
                                         showLyrics = false
                                     }
                                 },
