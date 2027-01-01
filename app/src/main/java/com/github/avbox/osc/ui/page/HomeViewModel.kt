@@ -251,7 +251,16 @@ class HomeViewModel : ViewModel(), TmdbPosterCache {
         _sources.value = ApiConfig.get().switchSourceBeanList()
         refreshSubscribes()
         val home = ApiConfig.get().homeSourceBean()
+        val previousSourceKey = loadingSourceKey
         loadingSourceKey = if (home.key.isNullOrEmpty()) null else home.key
+        if (loadingSourceKey != previousSourceKey) {
+            // 换源先清上一源的分类：不然音乐源切到影视源时，旧的
+            // 歌手/电台分类还在，首页会残留一会儿音乐样子；同源
+            // 刷新/重试 key 不变不清，样子不闪。分类空时音乐判定
+            // 本来就是影视样子，新源分类回来再按新源判。
+            _sorts.value = emptyList()
+            _allSorts.value = emptyList()
+        }
         AppLog.i("echo--sort-loadHome: key=${loadingSourceKey} name=${home.name} srcCount=${_sources.value.size}")
         _currentSource.value = home
         if (_sources.value.isEmpty()) {

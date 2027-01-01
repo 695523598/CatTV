@@ -200,9 +200,13 @@ fun HomePage(
     // 现在：分类或源名只要出现影视词一律按影视；剩下再要求源名
     // 明确带「音乐」，或强音乐分类（歌手/新歌/歌曲/专辑/歌单/
     // 电台等）至少两个且占分类一半以上，才整页用音乐样子。
-    val musicHome = remember(sorts, currentSource?.name) {
+    // 合集源当前线路名未必带音乐/影视（如 py_xxx），把合集名
+    // （音乐PY合集/影视PY合集）一并算进源名：音乐套装判得到，
+    // 影视套装有影视词一票否决，不会误判。
+    val musicHome = remember(sorts, currentSource?.name, activeCombined?.name) {
         val names = sorts.mapNotNull { it.name }.filter { it.isNotBlank() }
-        val sourceName = currentSource?.name.orEmpty()
+        val sourceName = currentSource?.name.orEmpty() + " " +
+            activeCombined?.name.orEmpty()
         val filmWords = listOf(
             "电影", "电视剧", "剧集", "连续剧", "综艺", "动漫", "动画",
             "番剧", "纪录", "短剧", "影视", "美剧", "韩剧", "日剧",
