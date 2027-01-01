@@ -703,7 +703,8 @@ class ConfigManageViewModel(
      */
     fun saveAndUseCombinedCustom(enabledItems: List<SubscribeSource>): Boolean {
         if (enabledItems.isEmpty()) return false
-        val combined = buildCombinedCustomConfig(enabledItems.map { it.name to it.url })
+        val setLabel = loadSourceSets().firstOrNull { it.id == activeSourceSetId() }?.name.orEmpty()
+        val combined = buildCombinedCustomConfig(enabledItems.map { it.name to it.url }, setLabel)
         if (combined == null) {
             requestSwitch(enabledItems.first(), true)
             return false
@@ -769,7 +770,8 @@ class ConfigManageViewModel(
         }
         // 粘贴的多个 PY/JS 地址也合成一个合集站源，每条是一条线路。
         if (spiderLines.isNotEmpty()) {
-            val combined = buildCombinedCustomConfig(spiderLines.map { it.name to it.url })
+            val setLabel = loadSourceSets().firstOrNull { it.id == activeSourceSetId() }?.name.orEmpty()
+            val combined = buildCombinedCustomConfig(spiderLines.map { it.name to it.url }, setLabel)
             if (combined == null) {
                 spiderLines.forEach { results.add(batchImportOne(it.name, it.url)) }
             } else {

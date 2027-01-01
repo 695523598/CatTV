@@ -1287,7 +1287,7 @@ private fun CustomSourceSheet(
     if (newSetOpen) {
         SetNameDialog(
             title = stringResource(R.string.config_source_set_new_title),
-            initialName = "",
+            initialName = "PY合集" + (sourceSets.size + 1),
             onDismiss = { newSetOpen = false },
             onSave = { name ->
                 vm.createSourceSet(name)

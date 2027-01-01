@@ -187,7 +187,7 @@ fun importLocalSourcesCombined(
 
 private fun importCombinedSpiders(context: Context, uris: List<Uri>): Pair<String, String>? {
     val storageRoot = Environment.getExternalStorageDirectory().absolutePath
-    val combinedDigest = MD5.encode(uris.joinToString("\n") { it.toString() }) ?: return null
+    val combinedDigest = MD5.encode(System.currentTimeMillis().toString() + "\n" + uris.joinToString("\n") { it.toString() }) ?: return null
     val dir = File(File(FileUtils.externalFilesPath(), "config"), "combined_" + combinedDigest.take(12))
     val sites = ArrayList<PySourcePack.CombinedSite>()
     for (uri in uris) {
@@ -222,10 +222,14 @@ private fun importCombinedSpiders(context: Context, uris: List<Uri>): Pair<Strin
     return name to api
 }
 
-internal fun combinedSourceName(count: Int, hasJs: Boolean, hasPy: Boolean): String = when {
-    hasPy && hasJs -> "自定义合集 · ${count}条线路"
-    hasJs -> "JS合集 · ${count}条线路"
-    else -> "PY合集 · ${count}条线路"
+internal fun combinedSourceName(count: Int, hasJs: Boolean, hasPy: Boolean, label: String = ""): String {
+    val base = when {
+        hasPy && hasJs -> "自定义合集"
+        hasJs -> "JS合集"
+        else -> "PY合集"
+    }
+    // 两套三套合集靠套装名区分：PY合集 · 套装名 · N条线路
+    return if (label.isBlank()) "$base · ${count}条线路" else "$base · $label · ${count}条线路"
 }
 
 /**
@@ -236,6 +240,7 @@ internal fun combinedSourceName(count: Int, hasJs: Boolean, hasPy: Boolean): Str
  */
 fun buildCombinedCustomConfig(
     items: List<Pair<String, String>>,
+    label: String = "",
 ): Pair<String, String>? {
     val storageRoot = Environment.getExternalStorageDirectory().absolutePath
     val sites = ArrayList<PySourcePack.CombinedSite>()
@@ -273,13 +278,13 @@ fun buildCombinedCustomConfig(
         }
     }
     if (sites.isEmpty()) return null
-    val combinedDigest = MD5.encode(items.joinToString("\n") { it.second }) ?: return null
+    val combinedDigest = MD5.encode(label + "\n" + items.joinToString("\n") { it.second }) ?: return null
     val dir = File(File(FileUtils.externalFilesPath(), "config"), "combined_" + combinedDigest.take(12))
     val configFile = File(dir, "combined.json")
     if (!writeBytes(configFile, PySourcePack.packCombined(sites).toByteArray(Charsets.UTF_8))) return null
     val api = toClanApi(configFile.absolutePath, storageRoot) ?: return null
     AppLog.i("echo-local-src combined-existing lines=" + sites.size + " api=" + api)
-    return combinedSourceName(sites.size, sites.any { it.isJs }, sites.any { !it.isJs }) to api
+    return combinedSourceName(sites.size, sites.any { it.isJs }, sites.any { !it.isJs }, label) to api
 }
 
 fun handleLocalSourceTreeResult(activity: Activity, tree: Uri?) {
