@@ -33,7 +33,7 @@ object CustomPyStore {
 
     /** 是不是单条 PY/JS 线路（合集入口本身不算）。 */
     fun isSpiderLine(name: String, url: String): Boolean {
-        if ("combined_" in url) return false
+        if (isCombinedEntry(url)) return false
         val n = name.lowercase()
         val u = url.lowercase().substringBefore('?').substringBefore(';')
         return u.endsWith(".py") || n.endsWith(".py") || "/py/" in u ||
@@ -42,7 +42,15 @@ object CustomPyStore {
             n.startsWith("js_")
     }
 
-    fun isCombinedEntry(url: String): Boolean = "combined_" in url
+    /**
+     * 是不是合集入口本身（combined.json 配置地址）。
+     * 本地导入的线路文件就放在 combined_xxx 目录里，地址里也带
+     * combined_，不能拿它当判据，否则线路会被误认成合集入口、
+     * 在自定义站源页被过滤掉显示 0 条。只认 combined.json 结尾。
+     */
+    fun isCombinedEntry(url: String): Boolean =
+        url.substringBefore(';').substringBefore('?').trim()
+            .lowercase().endsWith("/combined.json")
 
     // ---- 读写 ----
 

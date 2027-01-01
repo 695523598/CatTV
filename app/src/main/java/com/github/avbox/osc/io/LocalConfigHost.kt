@@ -291,7 +291,9 @@ fun buildCombinedCustomConfig(
  */
 fun readCombinedLines(apiUrl: String): List<Pair<String, String>> {
     val clean = apiUrl.substringBefore(';').trim()
-    if ("combined_" !in clean) return emptyList()
+    // 只读合集入口 combined.json；线路文件也在 combined_xxx 目录里，
+    // 地址带 combined_ 但不是合集配置，不能当合集读。
+    if (!clean.substringBefore('?').lowercase().endsWith("/combined.json")) return emptyList()
     val storageRoot = Environment.getExternalStorageDirectory().absolutePath
     val path = when {
         clean.startsWith("clan://localhost/") ->

@@ -113,7 +113,7 @@ internal fun sourceCategory(item: SubscribeSource): SourceCategory {
     val name = item.name.lowercase()
     val url = item.url.lowercase().substringBefore('?').substringBefore(';')
     return when {
-        "combined_" in url -> if (name.startsWith("js")) SourceCategory.Js else SourceCategory.Py
+        url.endsWith("/combined.json") -> if (name.startsWith("js")) SourceCategory.Js else SourceCategory.Py
         name.startsWith("py合集") -> SourceCategory.Py
         name.startsWith("js合集") -> SourceCategory.Js
         url.endsWith(".py") || name.endsWith(".py") || "/py/" in url ||
@@ -988,7 +988,12 @@ private fun CustomSourceSheet(
     }
 
     // items 就是自定义站源的线路清单，有什么列什么。
-    val customItems = items.map { parseSubscribe(it) }.filter { "combined_" !in it.url }
+    // items 就是线路清单本身。本地导入的线路地址在 combined_xxx 目录里，
+    // 不能按 combined_ 过滤，会把刚导入的线路全滤掉显示 0 条；
+    // 只挡合集入口 combined.json 本身（正常不会出现在这里）。
+    val customItems = items.map { parseSubscribe(it) }
+        .filterNot { it.url.substringBefore(';').substringBefore('?')
+            .lowercase().endsWith("/combined.json") }
     // 草稿：关掉/调序/删除先只改这里，按保存才写入，不自动保存。取消就丢弃。
     var draftOrder by remember(activeSetId) { mutableStateOf(customItems.map { it.url }) }
     var draftDisabled by remember(activeSetId) { mutableStateOf(setDisabledUrls) }

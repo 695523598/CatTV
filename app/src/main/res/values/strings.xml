@@ -934,7 +934,7 @@
     <string name="config_source_set_in_use">使用中</string>
     <string name="config_custom_save_use">保存并使用 · %1$d</string>
     <string name="config_custom_move_up">上移</string>
-    <string name="config_custom_empty">这套还没有 PY/JS 站源，点右上「+ 导入」批量添加</string>
+    <string name="config_custom_empty">还没有 PY/JS 站源，点右上「+ 导入」批量添加</string>
     <string name="settings_search_hint">搜索设置</string>
     <string name="settings_search_empty">没有找到相关设置</string>
     <string name="settings_group_resources">资源与服务</string>
