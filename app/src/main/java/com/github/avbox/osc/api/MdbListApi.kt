@@ -693,11 +693,21 @@ object MdbListApi {
             }
         }.orEmpty()
         val candidates = buildList {
-            for (parental in parentalObjects) {
-                for (key in listOf("age", "rating", "certification")) {
-                    parental.get(key)?.takeIf { it.isJsonPrimitive }?.let { add(it) }
+            // parental 里可能再套一层对象/数组，递归找分级字段别漏
+            fun collect(element: com.google.gson.JsonElement, depth: Int) {
+                if (depth > 3) return
+                when {
+                    element.isJsonObject -> {
+                        val o = element.asJsonObject
+                        for (key in listOf("age", "rating", "certification", "age_rating", "content_rating")) {
+                            o.get(key)?.takeIf { it.isJsonPrimitive }?.let { add(it) }
+                        }
+                        o.entrySet().forEach { collect(it.value, depth + 1) }
+                    }
+                    element.isJsonArray -> element.asJsonArray.forEach { collect(it, depth + 1) }
                 }
             }
+            for (parental in parentalObjects) collect(parental, 0)
             for (key in listOf("age_rating", "certification")) {
                 obj.get(key)?.takeIf { it.isJsonPrimitive }?.let { add(it) }
             }

@@ -706,10 +706,26 @@ object TmdbApi {
                 if (cert.isNotEmpty()) found += (country to cert)
             }
         }
-        // 未分级写法不算分级，跳过继续找其他国家（别拿 NR 占位挡住真分级）
+        // 顶层字段兜底（部分条目分级直接挂根上）
+        for (key in listOf("certification", "content_rating", "age_rating")) {
+            root.stringOrNull(key)?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let { found += ("" to it) }
+        }
+        if (root.get("adult")?.takeIf { it.isJsonPrimitive }?.asBoolean == true) {
+            found += ("" to "18+")
+        }
+        // 未分级/认不出的写法不算分级，跳过继续找其他国家，
+        // 别拿 NR 或怪串占位挡住真分级（人家一直有、我们没有多半栽这里）
+        val known = setOf(
+            "G", "PG", "R", "U", "UC", "TP", "ALL", "I", "IIA", "IIB", "III",
+            "M", "MA", "X", "UA", "L", "T", "A", "AO",
+            "普遍級", "普遍级", "保護級", "保护级", "限制級", "限制级",
+            "전체관람가", "청소년관람불가",
+        )
         val usable = found.filter {
-            it.second.trim().uppercase() !in
-                setOf("NR", "N/R", "UNRATED", "NOT RATED", "N/A", "NA", "NONE", "UNKNOWN")
+            val v = it.second.trim().uppercase()
+            v !in setOf("NR", "N/R", "UNRATED", "NOT RATED", "N/A", "NA", "NONE", "UNKNOWN", "0", "0+") &&
+                (v.any { c -> c.isDigit() } || v in known || v.contains("級") || v.contains("级"))
         }
         if (usable.isEmpty()) return null
         // 优先台/港/澳/中/韩/日（与台式口径接近），其次美/英/澳/加/德/法等；

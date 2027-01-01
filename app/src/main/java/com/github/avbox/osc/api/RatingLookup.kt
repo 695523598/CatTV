@@ -341,6 +341,8 @@ object RatingLookup {
             it.label != "豆瓣" && !(result.tmdbFallback && it.label == "TMDB")
         }
         if (mdbMissing) return INCOMPLETE_RETRY_MS
+        // 分级缺失 5 分钟补查（TMDB certification/MDB parental），别等 6 小时
+        if (result.ageRating.isNullOrEmpty()) return DOUBAN_RETRY_MS
         if (result.badges.none { it.label == "豆瓣" }) return DOUBAN_RETRY_MS
         return SLOW_RETRY_MS
     }
@@ -519,7 +521,7 @@ object RatingLookup {
             // （豆瓣自身有 60 秒负缓存，不会连环请求触发风控）
             result.badges.none { it.label == "豆瓣" } ||
             // 分级没查到同样重试补（填了 key 才有分级来源）
-            (apiKey.isNotEmpty() && result.ageRating.isNullOrEmpty()) ||
+            result.ageRating.isNullOrEmpty() || // 无 MDB key 时 TMDB 分级也能补
             // 只有豆瓣 + TMDB 保底徽章仍算不完整：MDBList 其他评分没查到，
             // 60 秒后重试，网络恢复后 IMDb/烂番茄等还能补上
             (apiKey.isNotEmpty() && result.badges.none {
