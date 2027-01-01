@@ -275,10 +275,10 @@ internal fun RatingBadgeIcon(kind: HomeSettings.RatingBadgeKind) {
  */
 private fun gradientBrush(base: Color, end: Color = base): Brush = Brush.linearGradient(
     colorStops = arrayOf(
-        0f to lerp(base, Color.White, 0.5f),
-        0.3f to lerp(base, Color.White, 0.16f),
-        0.52f to base.copy(alpha = 0.94f),
-        1f to lerp(end, Color.Black, 0.16f),
+        0f to lerp(base, Color.White, 0.22f),
+        0.3f to lerp(base, Color.White, 0.06f),
+        0.52f to base,
+        1f to lerp(end, Color.Black, 0.08f),
     ),
     start = Offset(0f, 0f),
     end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY),
@@ -300,8 +300,8 @@ private fun Modifier.gradientBadge(
         .background(
             Brush.linearGradient(
                 colorStops = arrayOf(
-                    0f to Color.White.copy(alpha = 0.34f),
-                    0.42f to Color.White.copy(alpha = 0.1f),
+                    0f to Color.White.copy(alpha = 0.18f),
+                    0.42f to Color.White.copy(alpha = 0.05f),
                     0.55f to Color.Transparent,
                     1f to Color.Transparent,
                 ),
@@ -526,11 +526,11 @@ private fun TaiwanAgeRatingBadge(ageRating: String, metrics: BadgeMetrics) {
     val ageNumber = taiwanAgeNumberOf(ageRating) ?: return
     val ageText = "$ageNumber+"
     val ageColor = when (ageNumber) {
-        0 -> Color(0xFF00B51D)
-        6 -> Color(0xFFF29900)
-        12 -> Color(0xFFF5C518)
-        15 -> Color(0xFFF29900)
-        else -> Color(0xFFE5484D)
+        0 -> Color(0xFF00C853)
+        6 -> Color(0xFF1E88FF)
+        12 -> Color(0xFFFFB300)
+        15 -> Color(0xFFFF6D00)
+        else -> Color(0xFFFF1744)
     }
     val ageTextColor = if (ageNumber == 12) Color.Black else Color.White
     val ageName = when (ageNumber) {
@@ -609,17 +609,17 @@ private class RatingBadgeStyle(
 
 /** 品牌色块：同色系上下渐变底 + 对比色字，和参考截图一致。 */
 private fun ratingBadgeStyle(label: String): RatingBadgeStyle = when (label) {
-    "IMDb" -> RatingBadgeStyle("IMDb", Color(0xFFF5C518), Color.Black)
+    "IMDb" -> RatingBadgeStyle("IMDb", Color(0xFFFFC400), Color.Black, endColor = Color(0xFFFF8F00))
     "TMDB" -> RatingBadgeStyle(
-        "TMDB", Color(0xFF01B4E4), Color.Black, endColor = Color(0xFF90CEA1),
+        "TMDB", Color(0xFF00B0FF), Color.Black, endColor = Color(0xFF00E676),
     )
-    "豆瓣" -> RatingBadgeStyle("豆", Color(0xFF00B51D), Color.White)
+    "豆瓣" -> RatingBadgeStyle("豆", Color(0xFF00C853), Color.White, endColor = Color(0xFF00B248))
     "Trakt" -> RatingBadgeStyle(
-        "✓", Color(0xFF7B2FF7), Color.White, circle = true, endColor = Color(0xFFF107A3),
+        "✓", Color(0xFF651FFF), Color.White, circle = true, endColor = Color(0xFFFF1493),
     )
     "烂番茄" -> RatingBadgeStyle("🍅", Color.Transparent, Color.White, emoji = true)
     "爆米花" -> RatingBadgeStyle("🍿", Color.Transparent, Color.White, emoji = true)
-    "MC" -> RatingBadgeStyle("MC", Color(0xFF66CC33), Color.White)
+    "MC" -> RatingBadgeStyle("MC", Color(0xFF64DD17), Color.White, endColor = Color(0xFF00C853))
     else -> RatingBadgeStyle(label, Color(0xFF555555), Color.White)
 }
 
