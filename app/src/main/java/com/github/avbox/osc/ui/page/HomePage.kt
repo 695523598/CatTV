@@ -337,7 +337,18 @@ fun HomePage(
             ?.videos.orEmpty()
         else -> rec.videos
     }
-    val heroVideos = heroChosenVideos.ifEmpty { rec.videos }.take(heroCount)
+    // 海报随机性加大：从来源前 30 部里按天随机抽轮播张数（同一天稳定不跳、
+    // 每天换一批、换来源换一批），不再永远固定前几部。池子小就全池打乱顺序。
+    val heroPool = heroChosenVideos.ifEmpty { rec.videos }
+    val heroPoolKey = heroPool.take(30).joinToString("|") { it.name.orEmpty() + it.year }
+    val heroVideos = remember(heroSource, heroCount, heroPoolKey) {
+        val daySeed = System.currentTimeMillis() / 86_400_000L
+        val seed = daySeed * 31L + heroSource.hashCode()
+        heroPool.take(30).shuffled(kotlin.random.Random(seed)).take(heroCount)
+    }
+    val heroVideoKeys = heroVideos.map {
+        it.name.orEmpty() + "|" + it.year + "|" + it.pic.orEmpty()
+    }.toSet()
     var backdropSeed by remember { mutableStateOf<Int?>(null) }
     var backdropPic by remember { mutableStateOf("") }
     // 双层氛围背景关时不渲染模糊海报层，只剩主色单层背景，沉浸海报自带渐隐到主色。
@@ -694,7 +705,7 @@ fun HomePage(
                                     HomeMenuHeader("轮播张数") {
                                         menuPage = HomeMenuPage.Carousel
                                     }
-                                    (3..10).forEach { count ->
+                                    (3..12).forEach { count ->
                                         HomeMenuRadioRow(
                                             label = "${count}张",
                                             selected = heroCountNow == count,
@@ -1080,7 +1091,14 @@ fun HomePage(
                                         showYear = section.showYear,
                                         sizeScale = section.cardSize.scale,
                                         state = rec.state,
-                                        videos = rec.videos.drop(recHeroDrop),
+                                        videos = if (recHeroDrop > 0) {
+                                            rec.videos.filterNot {
+                                                (it.name.orEmpty() + "|" + it.year + "|" +
+                                                    it.pic.orEmpty()) in heroVideoKeys
+                                            }
+                                        } else {
+                                            rec.videos
+                                        },
                                         onLoadMore = {},
                                         onCardClick = { video ->
                                             handleCardClick(vm, video, context)
@@ -1158,7 +1176,10 @@ fun HomePage(
                                         videos = if (immersiveHero &&
                                             heroSource == section.id
                                         ) {
-                                            partition.videos.drop(heroCount)
+                                            partition.videos.filterNot {
+                                                (it.name.orEmpty() + "|" + it.year + "|" +
+                                                    it.pic.orEmpty()) in heroVideoKeys
+                                            }
                                         } else {
                                             partition.videos
                                         },

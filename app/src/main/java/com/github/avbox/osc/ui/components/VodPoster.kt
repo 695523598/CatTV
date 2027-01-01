@@ -144,7 +144,8 @@ internal fun VodPoster(
     onImage: ((Image) -> Unit)? = null,
 ) {
     val preferLarge = size != PosterSize.THUMB
-    val tmdbUrl = if (resolveTmdb && !name.isNullOrBlank() && sourceKey != TMDB_SOURCE_KEY) {
+    val tmdbUrl = if (resolveTmdb && (!tmdbPath.isNullOrEmpty() ||
+            (!name.isNullOrBlank() && sourceKey != TMDB_SOURCE_KEY))) {
         val path = tmdbPath ?: if (tmdbCacheOnly) LocalTmdbPosterLookup.current(name, year, altName) else null
         path?.takeIf { it.isNotEmpty() }?.let { tmdbUrlOf(it, size) }
     } else {
@@ -219,9 +220,9 @@ internal fun VodPoster(
             .data(posterUrl)
             .apply {
                 if (preferLarge) {
-                    crossfade(true)
-                    // 大海报按高清尺寸解码，别被控件尺寸压糊
-                    size(1600, 2400)
+                    crossfade(400)
+                    // 大海报原图高清解码（竖版海报/横版剧照都够），别被控件尺寸压糊
+                    size(1920, 2880)
                     precision(Precision.INEXACT)
                 } else transitionFactory(Transition.Factory.NONE)
             }

@@ -682,11 +682,11 @@ object HomeSettings {
 
     val heroSourceFlow: StateFlow<String> = mutableHeroSource
 
-    /** 大海报轮播张数 3-10，默认 5（与此前固定张数一致）。 */
+    /** 大海报轮播张数 3-12，默认 6（多图轮播）。 */
     var heroCount: Int
-        get() = KV.get(KVKeys.HOME_HERO_COUNT, 0).let { if (it in 3..10) it else 5 }
+        get() = KV.get(KVKeys.HOME_HERO_COUNT, 0).let { if (it in 3..12) it else 6 }
         set(value) {
-            val clamped = value.coerceIn(3, 10)
+            val clamped = value.coerceIn(3, 12)
             KV.put(KVKeys.HOME_HERO_COUNT, clamped)
             mutableHeroCount.value = clamped
         }

@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.github.avbox.osc.R
 import com.github.avbox.osc.api.RatingLookup
+import com.github.avbox.osc.api.TmdbPoster
 import com.github.avbox.osc.bean.Movie
 import com.github.avbox.osc.bean.TMDB_SOURCE_KEY
 import com.github.avbox.osc.util.AppLog
@@ -243,6 +244,61 @@ fun HeroSpotlight(
             }
         }
     }
+    // 多图轮播：每部片拉 TMDB 海报+剧照多张（缓存优先、顺序查不抢首屏），
+    // 打乱后随机起一张；轮播每转回来换下一张，停留久（间隔关/长）也定时换图。
+    // 随机性更大：同一部片每次看到的海报不一样，不再只有一张壁纸。
+    val heroImagesByKey = remember { mutableStateMapOf<String, List<String>>() }
+    val heroImageIndexByKey = remember { mutableStateMapOf<String, Int>() }
+    LaunchedEffect(videos) {
+        delay(1_500)
+        for (video in videos) {
+            val name = video.name
+            if (name.isNullOrBlank()) continue
+            val key = heroBaseKey(video)
+            if (heroImagesByKey.containsKey(key)) continue
+            val cached = (TmdbPoster.cachedImages(name, video.year, video.en).orEmpty() +
+                TmdbPoster.cachedBackdrops(name, video.year, video.en).orEmpty())
+                .filter { it.isNotEmpty() }.distinct()
+            val paths = if (cached.size >= 2) {
+                cached
+            } else {
+                runCatching {
+                    (TmdbPoster.resolveImages(name, video.year, video.en) +
+                        TmdbPoster.resolveBackdrops(name, video.year, video.en))
+                        .filter { it.isNotEmpty() }.distinct()
+                }.getOrDefault(cached)
+            }
+            if (paths.isNotEmpty()) {
+                val shuffled = paths.shuffled().take(8)
+                heroImagesByKey[key] = shuffled
+                heroImageIndexByKey[key] = shuffled.indices.random()
+            }
+        }
+    }
+    // 转回同一部片换下一张图；停留超过轮播间隔（关/长间隔）每 6 秒换一张
+    LaunchedEffect(settledPage, autoIntervalSec) {
+        val key = heroBaseKey(videos[settledPage % count])
+        val size = heroImagesByKey[key]?.size ?: 0
+        if (size > 1) {
+            heroImageIndexByKey[key] = ((heroImageIndexByKey[key] ?: 0) + 1) % size
+        }
+        if (autoIntervalSec in 1..8) return@LaunchedEffect
+        while (true) {
+            delay(6_000)
+            val currentSize = heroImagesByKey[key]?.size ?: 0
+            if (currentSize > 1) {
+                heroImageIndexByKey[key] =
+                    ((heroImageIndexByKey[key] ?: 0) + 1) % currentSize
+            }
+        }
+    }
+    fun heroImagePath(video: Movie.Video): String? {
+        val key = heroBaseKey(video)
+        val images = heroImagesByKey[key] ?: return null
+        if (images.isEmpty()) return null
+        return images[(heroImageIndexByKey[key] ?: 0).mod(images.size)]
+    }
+
     val settledPic = settledVideo.pic
     val heroSize = rememberHeroImageSizes().poster
     val settledTmdbPath = if (settledVideo.sourceKey == TMDB_SOURCE_KEY) {
@@ -250,7 +306,7 @@ fun HeroSpotlight(
     } else {
         LocalTmdbPosterLookup.current(settledVideo.name, settledVideo.year, settledVideo.en)
     }
-    val settledUrl = settledTmdbPath
+    val settledUrl = (heroImagePath(settledVideo) ?: settledTmdbPath)
         ?.takeIf { it.isNotEmpty() }
         ?.let { tmdbUrlOf(it, heroSize) }
         ?: settledPic
@@ -340,6 +396,7 @@ fun HeroSpotlight(
                     year = video.year,
                     sourceKey = video.sourceKey,
                     tmdbCacheOnly = true,
+                    tmdbPath = heroImagePath(video),
                     altName = video.en,
                     onImage = { image ->
                         val pic = video.pic
