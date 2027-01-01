@@ -17,8 +17,7 @@ object JsonParseUtil {
 
     @JvmStatic
     fun parse(input: String?, json: String?, endpoint: String?): JSONObject? {
-        val text = stripWrapper(json) ?: plainTextResult(input, json, endpoint)
-            ?: return null
+        val text = stripWrapper(json) ?: return plainTextResult(input, json, endpoint)
         val root = try {
             JSONObject(text)
         } catch (th: Throwable) {
