@@ -22,7 +22,7 @@ android {
         // versionCode 仍随打包次数递增，保证能覆盖安装。
         val buildNumber = System.getenv("BUILD_NUMBER")?.toIntOrNull() ?: 0
         versionCode = 100 + buildNumber
-        versionName = "1.4.0"
+        versionName = "1.4.1"
         multiDexEnabled = true
         ndk {
             abiFilters += setOf("arm64-v8a")
