@@ -181,6 +181,11 @@ fun HomePage(
     val context = LocalContext.current
     val currentSource by vm.currentSource.collectAsStateWithLifecycle()
     val sources by vm.sources.collectAsStateWithLifecycle()
+    val subscribeItemsTop by vm.subscribeItems.collectAsStateWithLifecycle()
+    val activeSubscribeIndexTop by vm.activeSubscribeIndex.collectAsStateWithLifecycle()
+    // 一源多线路：当前是合集源时顶部只显示合集一个入口，不显示单个线路名。
+    val activeCombined = subscribeItemsTop.getOrNull(activeSubscribeIndexTop)
+        ?.takeIf { "合集" in it.name || "combined_" in it.url }
     val subscribeItems by vm.subscribeItems.collectAsStateWithLifecycle()
     val rec by vm.rec.collectAsStateWithLifecycle()
     val partitions by vm.partitions.collectAsStateWithLifecycle()
@@ -412,7 +417,7 @@ fun HomePage(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = currentSource?.name?.takeIf { it.isNotEmpty() } ?: stringResource(R.string.home_subscription_source),
+                        text = activeCombined?.name?.takeIf { it.isNotEmpty() } ?: currentSource?.name?.takeIf { it.isNotEmpty() } ?: stringResource(R.string.home_subscription_source),
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -1315,6 +1320,22 @@ fun HomePage(
                         )
                     }
                 }
+                if (activeCombined != null && query.isEmpty()) {
+                    item {
+                        SettingsGroup(title = null, modifier = Modifier.padding(bottom = 12.dp)) {
+                            SettingsCard(position = SettingsCardPosition.SINGLE, color = MaterialTheme.colorScheme.surfaceBright) {
+                                SettingsRow(
+                                    title = activeCombined.name,
+                                    subtitle = "一源多线路 · 当前线路：" + (currentSource?.name ?: "") + " · 点下面线路切换，点这里编辑",
+                                    onClick = {
+                                        dismissAnimated()
+                                        ConfigManageActivity.start(context)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
                 itemsIndexed(filtered) { index, bean ->
                     val selected = bean.key == currentSource?.key
                     SettingsCard(
@@ -1328,7 +1349,7 @@ fun HomePage(
                         color = MaterialTheme.colorScheme.surfaceBright,
                     ) {
                         SettingsOptionRow(
-                            title = bean.name ?: bean.key.orEmpty(),
+                            title = if (activeCombined != null) "线路" + (index + 1) + " · " + (bean.name ?: bean.key.orEmpty()) else bean.name ?: bean.key.orEmpty(),
                             selected = selected,
                             onClick = {
                                 if (!selected) {
