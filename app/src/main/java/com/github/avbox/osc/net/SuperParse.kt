@@ -85,6 +85,10 @@ object SuperParse {
         var targetKeys = table[flag]
         if (targetKeys.isNullOrEmpty() && flag.isNotEmpty()) {
             val ciKey = table.keys.firstOrNull { it.equals(flag, ignoreCase = true) }
+                // flag 写法不一(qq / v.qq.com / 腾讯)时包含匹配兜底
+                ?: table.keys.firstOrNull {
+                    it.length >= 2 && (flag.contains(it, true) || it.contains(flag, true))
+                }
             if (ciKey != null) targetKeys = table[ciKey]
         }
         val jsonJx = LinkedHashMap<String, String>()
@@ -143,10 +147,12 @@ object SuperParse {
 
     private fun mixUrl(url: String, ext: String): String {
         if (ext.trim { it <= ' ' }.length > 0) {
+            val encoded = Base64.encodeToString(ext.toByteArray(Charset.defaultCharset()), Base64.DEFAULT or Base64.URL_SAFE or Base64.NO_WRAP)
             val idx = url.indexOf("?")
             if (idx > 0) {
-                return url.substring(0, idx + 1) + "cat_ext=" + Base64.encodeToString(ext.toByteArray(Charset.defaultCharset()), Base64.DEFAULT or Base64.URL_SAFE or Base64.NO_WRAP) + "&" + url.substring(idx + 1)
+                return url.substring(0, idx + 1) + "cat_ext=" + encoded + "&" + url.substring(idx + 1)
             }
+            return url
         }
         return url
     }
@@ -192,7 +198,8 @@ object SuperParse {
                     }
                 }
             }
-            html = html.replace("#url#", decodedUrl).replace("#jxs#", jxs.toString())
+            html = html.replace("#url#", decodedUrl.replace("\\", "\\\\").replace("\"", "\\\""))
+                .replace("#jxs#", jxs.toString().replace("\\", "\\\\"))
             val result = arrayOfNulls<Any>(3)
             result[0] = 200
             result[1] = "text/html; charset=\"UTF-8\""

@@ -84,8 +84,19 @@ class PlayUrlResolver(private val host: Host) {
         Looper.getMainLooper(),
         Handler.Callback { msg: Message ->
             if (msg.what == MSG_PARSE_TIMEOUT) {
-                stopParse()
-                host.view()?.showErrorWithRetry(str(R.string.player_error_sniff), false)
+                // 嗅探超时自动换下一个网页解析(FongMi 失败换解析),都试完才报错
+                val next = webFallbackQueue.poll()
+                val target = webUrl
+                if (next != null && next.url != null && target != null) {
+                    AppLog.i("echo-sniff-timeout-next-parse name=" + next.name)
+                    stopLoadWebView(false)
+                    host.view()?.showTip(str(R.string.player_sniffing_url), true, false)
+                    parseHandler.sendEmptyMessageDelayed(MSG_PARSE_TIMEOUT, PARSE_TIMEOUT_MS)
+                    loadWebView(next.url + target)
+                } else {
+                    stopParse()
+                    host.view()?.showErrorWithRetry(str(R.string.player_error_sniff), false)
+                }
                 return@Callback true
             }
             false
@@ -134,6 +145,7 @@ class PlayUrlResolver(private val host: Host) {
     private var loadFoundVideoUrlsHeader: MutableMap<String, HashMap<String, String>> = ConcurrentHashMap()
     private val loadFoundCount = AtomicInteger(0)
     private var parseThreadPool: ExecutorService? = null
+    private val webFallbackQueue: Queue<ParseBean> = ConcurrentLinkedQueue()
 
     fun initParse(flag: String?, useParse: Boolean, playUrl: String, url: String) {
         parseFlag = flag
@@ -173,6 +185,7 @@ class PlayUrlResolver(private val host: Host) {
     }
 
     fun stopParse() {
+        webFallbackQueue.clear()
         parseHandler.removeMessages(MSG_PARSE_TIMEOUT)
         stopLoadWebView(false)
         host.cancelPlayRequest()
@@ -237,6 +250,13 @@ class PlayUrlResolver(private val host: Host) {
                     AppLog.e("PlayUrlResolver", e)
                 }
             }
+            webFallbackQueue.clear()
+            for (other in ApiConfig.get().parseBeanList) {
+                if (other.type == 0 && other.url != null && other.url != pb.url &&
+                    webFallbackQueue.none { it.url == other.url }
+                ) webFallbackQueue.add(other)
+                if (webFallbackQueue.size >= 3) break
+            }
             loadWebView(pb.url + webUrl)
         } else if (pb.type == 1) {
             host.view()?.showTip(str(R.string.player_resolving_url), true, false)
@@ -245,7 +265,7 @@ class PlayUrlResolver(private val host: Host) {
             val candidates = ArrayList<ParseBean>()
             candidates.add(pb)
             for (other in ApiConfig.get().parseBeanList) {
-                if (candidates.size >= 3) break
+                if (candidates.size >= 5) break
                 if (other.type == 1 && other.url != null && other.url != pb.url &&
                     candidates.none { it.url == other.url }
                 ) {
@@ -313,7 +333,19 @@ class PlayUrlResolver(private val host: Host) {
                 }
                 if (isParseResultCurrent(gen)) {
                     if (lastError != null) AppLog.e("PlayUrlResolver", lastError)
-                    errorWithRetry(str(R.string.player_parse_error), false)
+                    // JSON 解析全失败再退网页嗅探,不直接判死
+                    val webPb = ApiConfig.get().parseBeanList.firstOrNull {
+                        it.type == 0 && it.url != null
+                    }
+                    if (webPb != null && web != null) {
+                        AppLog.i("echo-json-parse-fallback-web name=" + webPb.name)
+                        host.view()?.showTip(str(R.string.player_sniffing_url), true, false)
+                        parseHandler.removeMessages(MSG_PARSE_TIMEOUT)
+                        parseHandler.sendEmptyMessageDelayed(MSG_PARSE_TIMEOUT, PARSE_TIMEOUT_MS)
+                        loadWebView(webPb.url + web)
+                    } else {
+                        errorWithRetry(str(R.string.player_parse_error), false)
+                    }
                 }
             }
         } else if (pb.type == 2) {
@@ -330,7 +362,12 @@ class PlayUrlResolver(private val host: Host) {
             }
             pool.execute {
                 if (!isParseResultCurrent(gen)) return@execute
-                val rs = ApiConfig.get().jsonExt(requireNotNull(pb.url), jxs, requireNotNull(webUrl))
+                var rs = ApiConfig.get().jsonExt(requireNotNull(pb.url), jxs, requireNotNull(webUrl))
+                if ((rs == null || !rs.has("url") || rs.optString("url").isEmpty()) && jxs.isNotEmpty()) {
+                    // type2 混合解析失败退并行 JSON 解析
+                    val res = SuperParse.doJsonJx(jxs, requireNotNull(webUrl))
+                    if (res.has("url") && res.optString("url").isNotEmpty()) rs = res
+                }
                 if (rs == null || !rs.has("url") || rs.optString("url").isEmpty()) {
                     val bridge = host.view()
                     if (isParseResultCurrent(gen) && bridge != null) {
@@ -554,7 +591,10 @@ class PlayUrlResolver(private val host: Host) {
 
     fun checkVideoFormat(url: String): Boolean {
         return try {
-            if (url.contains("url=http") || url.contains(".html")) {
+            val pathOnly = url.substringBefore('?').lowercase()
+            if (pathOnly.endsWith(".html") || pathOnly.endsWith(".js") ||
+                pathOnly.endsWith(".css")
+            ) {
                 return false
             }
             val source = host.sourceBean()

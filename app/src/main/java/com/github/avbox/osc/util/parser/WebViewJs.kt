@@ -14,7 +14,7 @@ import java.util.regex.Pattern
 object WebViewJs {
 
     @JvmField
-    val RULE: Pattern = Pattern.compile("http((?!http).){12,}?\\.(m3u8|mp4|flv|avi|mkv|rm|wmv|mpg|m4a|mp3)\\?.*|http((?!http).){12,}\\.(m3u8|mp4|flv|avi|mkv|rm|wmv|mpg|m4a|mp3)|http((?!http).)*?video/tos*")
+    val RULE: Pattern = Pattern.compile("http((?!http).){12,}?\\.(m3u8|mp4|mpd|flv|avi|mkv|mov|m4v|rm|wmv|mpg|m4a|mp3)(\\?.*)?$|http((?!http).)*?(video/tos|/video/|mime=video|\\.m3u8)", Pattern.CASE_INSENSITIVE)
     const val UaWinChrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/94.0.4606.54 Safari/537.36"
     const val UaMobile = "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.1 Mobile/15E148 Safari/604.1"
 
@@ -27,7 +27,11 @@ object WebViewJs {
 
     @JvmStatic
     fun isVideoFormat(url: String): Boolean {
-        if (url.contains("url=http") || url.contains(".js") || url.contains(".css") || url.contains(".html")) return false
+        val path = url.substringBefore('?').lowercase()
+        if (path.endsWith(".js") || path.endsWith(".css") || path.endsWith(".html") ||
+            path.endsWith(".jpg") || path.endsWith(".png") || path.endsWith(".gif")
+        ) return false
+        if (url.contains("url=http") && !url.contains(".m3u8")) return false
         return RULE.matcher(url).find()
     }
 

@@ -17,25 +17,38 @@ object JsonParseUtil {
 
     @JvmStatic
     fun parse(input: String?, json: String?, endpoint: String?): JSONObject? {
-        val text = stripWrapper(json) ?: return null
+        val text = stripWrapper(json) ?: plainTextResult(input, json, endpoint)
+            ?: return null
         val root = try {
             JSONObject(text)
         } catch (th: Throwable) {
             AppLog.d("JsonParseUtil", "parse result not json: " + th.message)
-            return null
+            return plainTextResult(input, json, endpoint)
         }
-        val data = root.optJSONObject("data")
-            ?: root.optJSONArray("data")?.let { arr ->
-                if (arr.length() > 0) arr.optJSONObject(0) else null
+        // 老牌壳子容错:data/result/info/video 多层包裹,data 还可能是 JSON 字符串
+        val nested = ArrayList<JSONObject>()
+        for (key in listOf("data", "result", "info", "video")) {
+            root.optJSONObject(key)?.let { nested.add(it) }
+            root.optJSONArray(key)?.let { arr ->
+                if (arr.length() > 0) arr.optJSONObject(0)?.let { nested.add(it) }
             }
-        val layers = listOfNotNull(data, root)
+            val asText = root.optString(key, "")
+            if (asText.startsWith("{")) {
+                try { nested.add(JSONObject(asText)) } catch (ignored: Throwable) {}
+            }
+        }
+        val data = nested.firstOrNull()
+        val layers = nested + root
 
         var url = ""
         for (layer in layers) {
-            url = urlValue(layer.opt("url"))
-            if (url.isEmpty()) url = urlValue(layer.opt("play_url"))
+            for (key in URL_KEYS) {
+                url = urlValue(layer.opt(key))
+                if (url.isNotEmpty()) break
+            }
             if (url.isNotEmpty()) break
         }
+        if (url.isEmpty()) url = deepUrl(root, 0)
         if (url.isEmpty()) {
             val msg = layers.firstNotNullOfOrNull {
                 it.optString("msg", "").takeIf { m -> m.isNotEmpty() }
@@ -61,7 +74,9 @@ object JsonParseUtil {
         if (input != null && WebViewJs.isBlackVodUrl(input, url)) return null
 
         for (layer in layers) {
-            if (parseFlag(layer.opt("parse"))) parse = true
+            for (key in listOf("parse", "is_parse", "need_parse", "jx")) {
+                if (parseFlag(layer.opt(key))) parse = true
+            }
         }
 
         val headers = JSONObject()
@@ -72,6 +87,8 @@ object JsonParseUtil {
         if (ua.isNotEmpty()) headers.put("User-Agent", " " + ua)
         val referer = firstString(layers, "referer", "referrer")
         if (referer.isNotEmpty()) headers.put("Referer", " " + referer)
+        val cookie = firstString(layers, "cookie", "cookies")
+        if (cookie.isNotEmpty() && !headers.has("Cookie")) headers.put("Cookie", " " + cookie)
         if (input != null) WebViewJs.fixJsonVodHeader(headers, input, url)
 
         val result = JSONObject()
@@ -94,9 +111,69 @@ object JsonParseUtil {
         return text
     }
 
+    private val URL_KEYS = listOf(
+        "url", "play_url", "playurl", "playUrl", "video_url", "videourl",
+        "m3u8", "src", "link", "address"
+    )
+
+    private fun deepUrl(obj: JSONObject, depth: Int): String {
+        if (depth > 3) return ""
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            when (val el = obj.opt(key)) {
+                is JSONObject -> {
+                    for (k in URL_KEYS) {
+                        val v = urlValue(el.opt(k))
+                        if (v.isNotEmpty()) return v
+                    }
+                    val v = deepUrl(el, depth + 1)
+                    if (v.isNotEmpty()) return v
+                }
+                is JSONArray -> for (i in 0 until el.length()) {
+                    val item = el.optJSONObject(i) ?: continue
+                    val v = deepUrl(item, depth + 1)
+                    if (v.isNotEmpty()) return v
+                }
+            }
+        }
+        return ""
+    }
+
+    /** 解析接口直接回纯文本/HTML 时,老牌壳子做法:正则捞第一个视频地址。 */
+    private fun plainTextResult(input: String?, json: String?, endpoint: String?): JSONObject? {
+        val raw = json?.replace("\\/", "/") ?: return null
+        val m = Regex(
+            "https?://[^\\s\"'<>]+?\\.(?:m3u8|mp4|mpd|flv|mkv|mov)(?:\\?[^\\s\"'<>]*)?",
+            RegexOption.IGNORE_CASE
+        ).find(raw) ?: return null
+        var url = m.value
+        url = resolveUrl(url, endpoint, input)
+        url = DefaultConfig.checkReplaceProxy(url)
+        if (input != null && WebViewJs.isBlackVodUrl(input, url)) return null
+        val headers = JSONObject()
+        if (input != null) WebViewJs.fixJsonVodHeader(headers, input, url)
+        return JSONObject().put("header", headers).put("url", url).put("parse", 0)
+    }
+
     private fun urlValue(el: Any?): String {
         return when (el) {
-            is String -> el.trim { it <= ' ' }
+            is String -> {
+                var v = el.trim { it <= ' ' }.trim('"', '\'').replace("\\/", "/")
+                // url 是 base64 包裹时解一层
+                if (!v.startsWith("http") && v.length > 24 &&
+                    v.all { it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' || it == '-' || it == '_' }
+                ) {
+                    try {
+                        val decoded = String(
+                            android.util.Base64.decode(v, android.util.Base64.DEFAULT),
+                            Charsets.UTF_8
+                        ).trim()
+                        if (decoded.startsWith("http")) v = decoded
+                    } catch (ignored: Throwable) {}
+                }
+                v
+            }
             is JSONArray -> {
                 for (i in 0 until el.length()) {
                     val v = urlValue(el.opt(i))
@@ -145,7 +222,14 @@ object JsonParseUtil {
                 is String -> try {
                     collectHeaders(JSONObject().put("header", JSONObject(el)), out)
                 } catch (th: Throwable) {
-                    AppLog.d("JsonParseUtil", "header string not json, skip")
+                    // header 是 "K: V\nK2: V2" 纯文本时逐行收
+                    for (line in el.split("\n")) {
+                        val idx = line.indexOf(':')
+                        if (idx > 0) out.put(
+                            line.substring(0, idx).trim { it <= ' ' },
+                            line.substring(idx + 1).trim { it <= ' ' }
+                        )
+                    }
                 }
                 is JSONArray -> for (i in 0 until el.length()) {
                     val line = el.optString(i, "")
