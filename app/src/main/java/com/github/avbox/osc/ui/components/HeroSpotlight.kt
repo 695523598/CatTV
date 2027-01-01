@@ -224,6 +224,24 @@ fun HeroSpotlight(
                     RatingLookup.mergeResults(heroRatingsByKey[key], result)
             }
         }
+        // 第二轮补查：第一轮只有 TMDB/缺豆瓣等不完整结果，等负缓存过期（65 秒）
+        // 再查一次补全套；旧版查一次就标记已查，补到的全套整会话显示不出来。
+        val incomplete = videos.filter { video ->
+            val name = video.name
+            !name.isNullOrBlank() && !RatingLookup.hasFreshRating(name, video.en, video.year)
+        }
+        if (incomplete.isNotEmpty()) {
+            delay(65_000)
+            for (video in incomplete) {
+                val name = video.name ?: continue
+                val key = heroBaseKey(video)
+                val result = RatingLookup.lookup(name, video.en, video.year)
+                if (!result.isEmpty) {
+                    heroRatingsByKey[key] =
+                        RatingLookup.mergeResults(heroRatingsByKey[key], result)
+                }
+            }
+        }
     }
     val settledPic = settledVideo.pic
     val heroSize = rememberHeroImageSizes().poster

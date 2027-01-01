@@ -300,30 +300,30 @@ object RatingLookup {
             cache[key] = merged
             // 缺豆瓣时 5 分钟后就允许补查（豆瓣自身负缓存 60 秒防风控），
             // 其他缺失仍 6 小时后台补，不整包频繁重查烧额度
-            val refreshAfter = if (merged.badges.none { it.label == "豆瓣" }) {
-                DOUBAN_RETRY_MS
-            } else {
-                REFRESH_AFTER_MS
-            }
+            // 不够用（只有 TMDB/缺豆瓣/缺分级/缺核心来源）时不要只后台刷新就返回旧的：
+            // 首页拿到旧结果就标记已查、整会话不再更新，后台补到的全套永远显示不出来
+            // （用户反馈首页只有 TMDB、人家全套的根因）。超过 60 秒就等补查完成再返回，
+            // MDBList 负缓存/熔断、豆瓣 60 秒负缓存会挡住连环请求，不烧额度。
             if (!isSufficient(merged) &&
-                System.currentTimeMillis() - persisted.at > refreshAfter
+                System.currentTimeMillis() - persisted.at > INCOMPLETE_RETRY_MS
             ) {
                 val refreshing = inFlight.computeIfAbsent(key) {
                     scope.async { fetch(name, altName, year, apiKey, key) }
                 }
-                // 后台刷新完成必须移除 inFlight，否则本进程再不真刷新（泄漏）
                 refreshing.invokeOnCompletion { inFlight.remove(key, refreshing) }
+                return mergeResults(merged, refreshing.await())
             }
             return merged
         }
         readComplete(name, altName, apiKey)?.let { complete ->
             cache[key] = complete
-            // 完整索引缺豆瓣/分级时后台补查，不直接返回锁死（旧版无条件返回）
+            // 完整索引不够用时等补查完成再返回，同上，避免首页拿到部分结果锁死整会话
             if (!isSufficient(complete)) {
                 val refreshing = inFlight.computeIfAbsent(key) {
                     scope.async { fetch(name, altName, year, apiKey, key) }
                 }
                 refreshing.invokeOnCompletion { inFlight.remove(key, refreshing) }
+                return mergeResults(complete, refreshing.await())
             }
             return complete
         }
@@ -398,7 +398,15 @@ object RatingLookup {
                             if (hit == null) {
                                 Triple(MdbListApi.Result(emptyList(), null), null, null)
                             } else {
-                                val byTmdb = MdbListApi.ratings(apiKey, hit.mediaType, hit.id)
+                                var byTmdb = MdbListApi.ratings(apiKey, hit.mediaType, hit.id)
+                                // 媒体类型对不上（电影/剧集标反）时 MDBList 常只回一两枚或查无：
+                                // 缺核心就换另一种类型再查一次合并，人家全套多半是这么补齐的
+                                if (MdbListApi.missingCore(byTmdb)) {
+                                    val altType = if (hit.mediaType == "tv") "movie" else "tv"
+                                    byTmdb = MdbListApi.mergeResults(
+                                        byTmdb, MdbListApi.ratings(apiKey, altType, hit.id),
+                                    )
+                                }
                                 // 全套都要：TMDB id 查到一部分、缺来源或缺分级时，
                                 // 再用 IMDb id 兜底补查并合并缺的，缺一不影响其他显示
                                 val result = if (!MdbListApi.missingCore(byTmdb) &&

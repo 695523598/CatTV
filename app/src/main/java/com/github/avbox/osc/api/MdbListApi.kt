@@ -100,6 +100,7 @@ object MdbListApi {
     // 缓存新鲜期：6 小时内有缓存直接用、不再发请求。免费额度 1000 次/天，
     // 首页轮播+详情反复查同一部片若每次都请求，额度很快烧光（官方允许本地缓存至 7 天）。
     private const val CACHE_FRESH_MS = 6L * 60 * 60 * 1000
+    private const val PARTIAL_FRESH_MS = 30L * 60 * 1000
     // 负缓存时长（按错误分类）：查无此片的片短期内不会突然有数据；
     // 网络失败只退避一小会儿，恢复后能尽快补上。
     private const val NEGATIVE_NOT_FOUND_MS = 12L * 60 * 60 * 1000
@@ -226,9 +227,15 @@ object MdbListApi {
         return Result(cached.ratings.orEmpty(), cached.ageRating)
     }
 
-    private fun isFresh(cached: CachedResult): Boolean =
-        (cached.ratings.orEmpty().isNotEmpty() || cached.ageRating != null) &&
-            System.currentTimeMillis() - cached.at <= CACHE_FRESH_MS
+    private fun isFresh(cached: CachedResult): Boolean {
+        val ratings = cached.ratings.orEmpty()
+        if (ratings.isEmpty() && cached.ageRating == null) return false
+        val age = System.currentTimeMillis() - cached.at
+        // 只查到一两枚（缺核心来源）的部分结果只新鲜 30 分钟，之后允许重查补全；
+        // 旧版部分结果也锁 6 小时，首页长期只有 TMDB。核心齐全才锁 6 小时省额度。
+        val partial = REQUIRED_LABELS.any { label -> ratings.none { it.label == label } }
+        return age <= if (partial) PARTIAL_FRESH_MS else CACHE_FRESH_MS
+    }
 
     /**
      * 最近一次 MDBList 请求的失败分类与时间（设置页状态提示用），成功后清除。
@@ -644,7 +651,9 @@ object MdbListApi {
         for (element in array) {
             if (!element.isJsonObject) continue
             val item = element.asJsonObject
-            val source = item.stringOrNull("source")?.lowercase(Locale.US) ?: continue
+            // 来源名写法不一（rotten-tomatoes / Rotten Tomatoes / tomatoes_audience）先归一再认
+            val source = item.stringOrNull("source")?.lowercase(Locale.US)
+                ?.replace('-', '_')?.replace(' ', '_') ?: continue
             val value = item.doubleOrNull("value") ?: item.doubleOrNull("score") ?: continue
             if (value <= 0.0 || value.isNaN() || value.isInfinite()) continue
             val rating = when (source) {
@@ -653,12 +662,12 @@ object MdbListApi {
                 // 低分 8 就是 0.8，不能当 0-10 的 8.0 显示
                 "tmdb" -> Rating("TMDB", oneDecimal((value / 10.0).coerceIn(0.0, 10.0)))
                 "trakt" -> Rating("Trakt", oneDecimal((value / 10.0).coerceIn(0.0, 10.0)))
-                "tomatoes", "rotten", "rottentomatoes", "rt", "rotten_tomatoes" ->
+                "tomatoes", "rotten", "rottentomatoes", "rt", "rotten_tomatoes", "rotten_tomato" ->
                     Rating("烂番茄", percentText(value))
                 "popcorn", "tomatoesaudience", "audience", "rottentomatoesaudience",
                 "tomatoes_audience", "rt_audience" ->
                     Rating("爆米花", percentText(value))
-                "metacritic", "meta" -> Rating("MC", mcText(value))
+                "metacritic", "meta", "metascore" -> Rating("MC", mcText(value))
                 // Letterboxd 参考图没有，不显示；未知来源打日志攒实证再补别名（不含 key）
                 else -> {
                     if (source != "letterboxd") {
