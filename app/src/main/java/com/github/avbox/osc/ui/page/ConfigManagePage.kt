@@ -1023,7 +1023,7 @@ private fun CustomSourceSheet(
                     modifier = Modifier.clip(RoundedCornerShape(28.dp)).clickable {
                         vm.applyCustomDraft(orderedItems.map { it.url }, draftDisabled)
                         vm.saveAndUseCombinedCustom(orderedItems.filter { it.url !in draftDisabled })
-                        onDismiss()
+                        // 保存后留在本页，想再添加可以继续添加。
                     },
                     shape = RoundedCornerShape(28.dp),
                     color = MaterialTheme.colorScheme.primaryContainer,
@@ -1371,7 +1371,7 @@ private fun SetNameDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+            TextButton(onClick = onDismiss) { Text("保存") }
         },
     )
 }
@@ -1459,7 +1459,7 @@ private fun BatchImportDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+            TextButton(onClick = onDismiss) { Text("保存") }
         },
     )
 }
