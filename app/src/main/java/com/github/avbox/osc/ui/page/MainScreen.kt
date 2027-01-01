@@ -99,6 +99,7 @@ import com.github.avbox.osc.ui.navbar.GlassTabItem
 import com.github.avbox.osc.ui.navbar.NavAxis
 import com.github.avbox.osc.ui.navbar.NavMetrics
 import com.github.avbox.osc.ui.settings.UiSettingsState
+import com.github.avbox.osc.ui.theme.LiquidGlassConfig
 import com.github.avbox.osc.ui.theme.LiquidGlassState
 import com.github.avbox.osc.ui.theme.NavCustomState
 import com.github.avbox.osc.ui.theme.NavEntry
@@ -107,7 +108,15 @@ import androidx.compose.ui.unit.sp
 import com.github.avbox.osc.util.ActivityStack
 import com.github.avbox.osc.boot.BootGuard
 import com.github.avbox.osc.util.HomeSettings
+import androidx.compose.foundation.isSystemInDarkTheme
+import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.colorControls
+import com.kyant.backdrop.effects.lens
+import com.kyant.backdrop.highlight.Highlight
+import com.kyant.backdrop.shadow.Shadow
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.launch
 
@@ -133,26 +142,74 @@ private fun NavEntry.toTab(): AppTab? = when (this) {
 
 /** 底部导航右侧独立圆形搜索按钮（放大镜从首页顶部挪下来）。 */
 @Composable
-private fun SearchCircleButton(sizeDp: Int, modifier: Modifier = Modifier) {
+private fun SearchCircleButton(
+    sizeDp: Int,
+    modifier: Modifier = Modifier,
+    backdrop: Backdrop? = null,
+    config: LiquidGlassConfig? = null,
+) {
     val context = LocalContext.current
-    // 与导航栏同色：跟随主题，自选栏色时搜索圆按钮跟随自选色，图标按深浅适配。
+    // 与导航栏严格同色：液态玻璃时同底色公式+同模糊/高光/阴影，
+    // 实色时与 ShortNavigationBar 完全一致，避免放大镜一颗纯黑、导航栏半透明发棕。
     val barColorArgb = NavCustomState.config.barColorArgb
-    val containerColor = if (barColorArgb != 0) {
+    val isGlass = backdrop != null && config != null && config.navbarEnabled
+    val containerColor = if (isGlass) {
+        if (barColorArgb != 0) {
+            Color(barColorArgb).copy(
+                alpha = (0.55f * config!!.containerAlphaScale).coerceIn(0.35f, 0.85f)
+            )
+        } else {
+            MaterialTheme.colorScheme.surfaceContainer.copy(
+                alpha = 0.4f * config!!.containerAlphaScale
+            )
+        }
+    } else if (barColorArgb != 0) {
         Color(barColorArgb).copy(alpha = 0.92f)
     } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f)
+        MaterialTheme.colorScheme.surfaceContainerHigh
     }
     val contentColor = if (barColorArgb != 0) {
         if (NavCustomState.isLightBarColor(barColorArgb)) Color.Black else Color.White
     } else {
         MaterialTheme.colorScheme.onSurface
     }
+    val isLightTheme = !isSystemInDarkTheme()
     Box(
         modifier = modifier
             .size(sizeDp.dp)
-            .shadow(6.dp, CircleShape)
-            .clip(CircleShape)
-            .background(containerColor)
+            .then(
+                if (isGlass) {
+                    Modifier.drawBackdrop(
+                        backdrop = backdrop!!,
+                        shape = { CircleShape },
+                        effects = {
+                            colorControls(
+                                brightness = config!!.contentBrightness,
+                                contrast = config.contentContrast,
+                                saturation = config.contentSaturation,
+                            )
+                            blur(config.blurDp.dp.toPx())
+                            lens(
+                                config.distortionDp.dp.toPx(),
+                                config.distortionDp.dp.toPx(),
+                                chromaticAberration = config.dispersion,
+                            )
+                        },
+                        highlight = { Highlight.Default },
+                        shadow = {
+                            Shadow.Default.copy(
+                                color = Color.Black.copy(if (isLightTheme) 0.1f else 0.2f)
+                            )
+                        },
+                        onDrawSurface = { drawRect(containerColor) },
+                    )
+                } else {
+                    Modifier
+                        .shadow(6.dp, CircleShape)
+                        .clip(CircleShape)
+                        .background(containerColor)
+                }
+            )
             .clickable {
                 context.startActivity(Intent(context, SearchActivity::class.java))
             },
@@ -612,7 +669,11 @@ private fun MainContent() {
                         iconSizeDp = 24f * navCustom.navIconPct / 100f,
                         iconSpacingDp = navCustom.iconSpacingDp,
                         )
-                        SearchCircleButton(sizeDp = navBarCrossDp.coerceIn(48, 64))
+                        SearchCircleButton(
+                            sizeDp = navBarCrossDp.coerceIn(48, 64),
+                            backdrop = liquidBackdrop,
+                            config = liquidGlassConfig,
+                        )
                       }
                     } else {
                         FloatingNavBar(
