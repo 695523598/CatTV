@@ -2324,6 +2324,7 @@ private fun MusicPartitionBody(
                             model = video.pic,
                             contentDescription = video.name,
                             contentScale = ContentScale.Crop,
+                            colorFilter = PosterVividFilter,
                             modifier = Modifier
                                 .size(104.dp)
                                 .clip(RoundedCornerShape(16.dp)),
@@ -2426,6 +2427,7 @@ private fun MusicPartitionBody(
                                 model = video.pic,
                                 contentDescription = video.name,
                                 contentScale = ContentScale.Crop,
+                                colorFilter = PosterVividFilter,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
